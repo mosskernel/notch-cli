@@ -2,7 +2,7 @@
 
 - **Spec:** [0008](../specs/0008-version-several-projects.md)
 - **Branch:** `feat/workspace-versioning`
-- **Status:** Draft
+- **Status:** Approved
 
 ## Tree
 
