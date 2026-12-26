@@ -9,7 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_set>
+#include <system_error>
 #include <vector>
 
 #include "notch/files.h"
@@ -19,8 +19,11 @@
 #include "notch/qualified_name.h"
 #include "notch/runner.h"
 #include "notch/target_arguments.h"
+#include "notch/target_selection.h"
 #include "notch/version.h"
 #include "notch/version_command.h"
+#include "notch/workspace.h"
+#include "notch/workspace_printer.h"
 
 namespace notch {
 namespace {
@@ -37,9 +40,12 @@ constexpr std::string_view kUsage =
         "\n"
         "Subcommands:\n"
         "  project             print the Project as notch understands it\n"
-        "  run <target>... [-- <arg>...]\n"
+        "  run [--all] <target>... [-- <arg>...]\n"
         "                      run targets and their dependencies;\n"
+        "                      <project>/<target> names a target in another project;\n"
+        "                      --all runs them in every project of the workspace;\n"
         "                      arguments after -- go to the target's last step\n"
+        "  workspace           print the Workspace as notch understands it\n"
         "  version [--dry-run] [--release]\n"
         "                      bump the Version from Conventional Commits;\n"
         "                      --release also commits and tags it\n";
@@ -54,6 +60,12 @@ int unknownArgument(std::string_view argument, std::ostream &err) {
     err << "notch: unknown option or command '" << argument << "'\n\n"
         << kUsage;
     return kExitUsage;
+}
+
+void printDiagnostics(std::span<const Diagnostic> diagnostics, std::ostream &err) {
+    for (const Diagnostic &diagnostic : diagnostics) {
+        err << formatDiagnostic(diagnostic) << '\n';
+    }
 }
 
 // Loads the Project from file, or by Discovery from the current folder when
@@ -77,11 +89,42 @@ std::optional<Project> loadProjectFor(const std::optional<std::filesystem::path>
     try {
         return loadProject(project_file);
     } catch (const ProjectError &error) {
-        for (const Diagnostic &diagnostic : error.diagnostics()) {
-            err << formatDiagnostic(diagnostic) << '\n';
-        }
+        printDiagnostics(error.diagnostics(), err);
         return std::nullopt;
     }
+}
+
+// The folder where the search for the Workspace file starts when no current
+// Project is used: the folder of file, which need not exist, or the current
+// folder when file is std::nullopt or empty.
+std::filesystem::path workspaceSearchStart(const std::optional<std::filesystem::path> &file) {
+    if (!file || file->empty()) return std::filesystem::current_path();
+
+    // The search takes parents from the path's text, so no ".." may be left.
+    return std::filesystem::absolute(*file).lexically_normal().parent_path();
+}
+
+// Loads the Workspace file at file. On failure, prints its diagnostics to err
+// and returns std::nullopt.
+std::optional<Workspace> loadWorkspaceFile(const std::filesystem::path &file, std::ostream &err) {
+    try {
+        return loadWorkspace(file);
+    } catch (const WorkspaceError &error) {
+        printDiagnostics(error.diagnostics(), err);
+        return std::nullopt;
+    }
+}
+
+// Finds the Workspace file from start and loads it. On failure, prints the
+// not-found error or the diagnostics to err and returns std::nullopt.
+std::optional<Workspace> loadWorkspaceFrom(const std::filesystem::path &start, std::ostream &err) {
+    const std::optional<std::filesystem::path> file = findWorkspaceFile(start);
+    if (!file) {
+        err << "notch: no " << kWorkspaceFileName << " found in " << start.string() << " or its parents\n";
+        return std::nullopt;
+    }
+
+    return loadWorkspaceFile(*file, err);
 }
 
 // Runs `notch project`: loads the Project and prints it.
@@ -90,6 +133,15 @@ int runProject(const std::optional<std::filesystem::path> &file, std::ostream &o
     if (!project) return kExitProject;
 
     printProject(*project, out);
+    return kExitOk;
+}
+
+// Runs `notch workspace`: loads the Workspace and prints it.
+int runWorkspace(const std::optional<std::filesystem::path> &file, std::ostream &out, std::ostream &err) {
+    const std::optional<Workspace> workspace = loadWorkspaceFrom(workspaceSearchStart(file), err);
+    if (!workspace) return kExitProject;
+
+    printWorkspace(*workspace, out);
     return kExitOk;
 }
 
@@ -104,48 +156,141 @@ std::optional<Shell> shellFor(std::ostream &err) {
     }
 }
 
-// Runs `notch run <target>... [-- <arg>...]`: splits args at the first `--`
-// into names and Target arguments, checks them, loads the Project, checks the
-// names against its Targets and the arguments against the Shell, then runs the
-// Targets and their Dependencies.
+// What the command line of `notch run` asks for.
+struct RunRequest {
+    bool all = false;
+    std::vector<std::string_view> names;  // at least one; all plain when all is set
+    std::vector<std::string> args;        // the Target arguments; only with exactly one name
+};
+
+// A name that holds a '/' is qualified, also when it is malformed.
+bool isQualified(std::string_view name) {
+    return name.find('/') != std::string_view::npos;
+}
+
+// Splits args at the first `--` into names, with --all among them, and Target
+// arguments. Prints the first usage error to err and returns std::nullopt when
+// there is one.
+std::optional<RunRequest> parseRunRequest(std::span<const std::string_view> args, std::ostream &err) {
+    const auto fail = [&err](std::string_view message) {
+        usageError(message, err);
+        return std::nullopt;
+    };
+
+    const auto separator = std::ranges::find(args, "--");
+    RunRequest request;
+    request.args.assign(separator == args.end() ? separator : separator + 1, args.end());
+
+    for (const std::string_view arg : std::span<const std::string_view>(args.begin(), separator)) {
+        if (arg == "--all") {
+            if (request.all) return fail("--all given more than once");
+
+            request.all = true;
+            continue;
+        }
+
+        if (arg.starts_with('-')) return fail("run takes only target names before '--', got '" + std::string(arg) + "'");
+
+        request.names.push_back(arg);
+    }
+
+    if (request.names.empty()) return fail("run needs at least one target");
+
+    if (request.all) {
+        const auto qualified = std::ranges::find_if(request.names, isQualified);
+        if (qualified != request.names.end()) {
+            return fail("run --all takes only plain target names, got '" + std::string(*qualified) + "'");
+        }
+
+        if (!request.args.empty()) return fail("arguments after '--' cannot be used with --all");
+    }
+
+    if (!request.args.empty() && request.names.size() != 1) {
+        return fail("arguments after '--' need exactly one target, got " + std::to_string(request.names.size()));
+    }
+
+    return request;
+}
+
+// Whether project, the current one, is a Member of workspace: whether its
+// Project file is a Member's on disk. Prints the error to err when it isn't.
+bool checkIsMember(const Project &project, const Workspace &workspace, std::ostream &err) {
+    const bool is_member = std::ranges::any_of(workspace.projects, [&project](const Project &member) {
+        std::error_code error;
+        return std::filesystem::equivalent(project.file, member.file, error);
+    });
+    if (is_member) return true;
+
+    err << "notch: " << project.file.string() << " is not a member of " << workspace.file.string() << '\n';
+    return false;
+}
+
+// Loads the Workspace that dependency of project, the current one, needs. On
+// failure, prints why to err and returns std::nullopt.
+std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, const Project &project, std::ostream &err) {
+    const std::optional<std::filesystem::path> file = findWorkspaceFile(project.root);
+    if (!file) {
+        err << "notch: target '" << dependency.target.target << "' depends on '" << formatQualifiedName(dependency.dependency)
+            << "', but no " << kWorkspaceFileName << " was found in " << project.root.string() << " or its parents\n";
+        return std::nullopt;
+    }
+
+    return loadWorkspaceFile(*file, err);
+}
+
+// Runs `notch run [--all] <target>... [-- <arg>...]`: checks args, loads the
+// current Project and the Workspace, each only when the run needs it, checks
+// the names against their Targets and the arguments against the Shell, then
+// runs the Targets and their Dependencies.
 int runRun(const std::optional<std::filesystem::path> &file, std::span<const std::string_view> args,
            std::ostream &out, std::ostream &err) {
-    const auto separator = std::ranges::find(args, "--");
-    const std::span<const std::string_view> names(args.begin(), separator);
-    const std::vector<std::string> target_args(separator == args.end() ? separator : separator + 1, args.end());
+    const std::optional<RunRequest> request = parseRunRequest(args, err);
+    if (!request) return kExitUsage;
 
-    if (names.empty()) return usageError("run needs at least one target", err);
-
-    for (const std::string_view name : names) {
-        if (name.starts_with('-')) return usageError("run takes only target names before '--', got '" + std::string(name) + "'", err);
+    const bool uses_project = !request->all && !std::ranges::all_of(request->names, isQualified);
+    std::optional<Project> project;
+    if (uses_project) {
+        project = loadProjectFor(file, err);
+        if (!project) return kExitProject;
     }
 
-    if (!target_args.empty() && names.size() != 1) {
-        return usageError("arguments after '--' need exactly one target, got " + std::to_string(names.size()), err);
+    std::optional<Workspace> workspace;
+    if (request->all || std::ranges::any_of(request->names, isQualified)) {
+        workspace = loadWorkspaceFrom(project ? project->root : workspaceSearchStart(file), err);
+        if (!workspace) return kExitProject;
+        if (project && !checkIsMember(*project, *workspace, err)) return kExitProject;
     }
 
-    const std::optional<Project> project = loadProjectFor(file, err);
-    if (!project) return kExitProject;
-
-    std::unordered_set<std::string_view> reported;
-    for (const std::string_view name : names) {
-        if (project->targets.contains(std::string(name))) continue;
-        if (!reported.insert(name).second) continue;
-
-        err << "notch: unknown target '" << name << "'\n";
+    // The Workspace's own copy of the current Project replaces it.
+    std::span<const Project> projects;
+    if (workspace) {
+        projects = workspace->projects;
+    } else {
+        projects = {&*project, 1};
     }
 
-    if (!reported.empty()) return kExitUsage;
+    const std::string_view current = project ? std::string_view(project->name) : std::string_view();
+    const Selection selection = request->all ? selectFromAll(request->names, projects) : selectTargets(request->names, current, projects);
+    for (const std::string &problem : selection.problems) {
+        err << "notch: " << problem << '\n';
+    }
 
-    std::vector<QualifiedName> targets;
-    for (const std::string_view name : names) {
-        targets.push_back(QualifiedName{project->name, std::string(name)});
+    if (!selection.problems.empty()) return kExitUsage;
+
+    if (!workspace) {
+        const std::optional<OutsideDependency> outside = findOutsideDependency(projects, selection.targets);
+        if (outside) {
+            workspace = loadWorkspaceFor(*outside, *project, err);
+            if (!workspace || !checkIsMember(*project, *workspace, err)) return kExitProject;
+
+            projects = workspace->projects;
+        }
     }
 
     const std::optional<Shell> shell = shellFor(err);
     if (!shell) return kExitTargetFailed;
 
-    for (const std::string &arg : target_args) {
+    for (const std::string &arg : request->args) {
         if (canPassArgument(shell->kind, arg)) continue;
 
         err << "notch: cmd.exe cannot pass the argument '" << arg << "': it contains '\"', '%' or a line break\n";
@@ -154,7 +299,8 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
 
     // Nothing of notch's own may interleave with the Steps' output.
     out.flush();
-    return runTargets({&*project, 1}, targets, target_args, NameStyle::kPlain, *shell, err);
+    const NameStyle style = workspace ? NameStyle::kQualified : NameStyle::kPlain;
+    return runTargets(projects, selection.targets, request->args, style, *shell, err);
 }
 
 // Today's date for the Changelog, or nullopt after writing why it can't be
@@ -239,6 +385,12 @@ int run(std::span<const std::string_view> args, std::ostream &out, std::ostream 
     }
 
     if (subcommand == "run") return runRun(file, rest, out, err);
+
+    if (subcommand == "workspace") {
+        if (!rest.empty()) return usageError("workspace takes no arguments, got '" + std::string(rest.front()) + "'", err);
+
+        return runWorkspace(file, out, err);
+    }
 
     if (subcommand == "version") return runVersionSubcommand(file, rest, out, err);
 
