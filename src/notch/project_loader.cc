@@ -4,7 +4,6 @@
 #include "notch/project.h"
 // clang-format on
 
-#include <algorithm>
 #include <filesystem>
 #include <iterator>
 #include <map>
@@ -19,6 +18,7 @@
 
 #include "notch/dependency_graph.h"
 #include "notch/project_rules.h"
+#include "notch/qualified_name.h"
 #include "notch/toml_reader.h"
 
 namespace notch {
@@ -135,38 +135,53 @@ std::map<std::string, std::string> readEnv(const toml::node &env, Problems &prob
     return variables;
 }
 
-// Reads the depends_on of the Target named target. Returns every entry, in
-// file order, and adds the ones that can be part of a cycle to edges.
-// Reports a wrong type, and every self, repeated or unknown Dependency.
-std::vector<Dependency> readDependsOn(const toml::node &depends_on, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
+// Reads the depends_on of the Target named target, in the Project named
+// project, which is empty when the file doesn't give a name. Returns every
+// valid entry, in file order, and adds the ones in the same Project to edges,
+// since only those can be part of a cycle here. Reports a wrong type, and the
+// first problem of every entry: a self or repeated Dependency, a malformed
+// qualified name, one that names this Project, or an unknown Target.
+std::vector<Dependency> readDependsOn(const toml::node &depends_on, const std::string &project, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
     if (!isArrayOfStrings(depends_on)) {
         problems.add(depends_on.source().begin, "depends_on must be an array of strings");
         return {};
     }
 
-    const toml::array *array = depends_on.as_array();
-    std::vector<Dependency> entries;
-    for (const toml::node &entry : *array) {
-        const std::string &name = entry.as_string()->get();
-        const toml::source_position &position = entry.source().begin;
-        const bool repeated = std::ranges::find(entries, name, &Dependency::target) != entries.end();
-        entries.push_back(Dependency{"", name, static_cast<int>(position.line), static_cast<int>(position.column)});
+    std::vector<Dependency> dependencies;
+    std::set<std::string> seen;
+    for (const toml::node &node : *depends_on.as_array()) {
+        const std::string &entry = node.as_string()->get();
+        const toml::source_position &position = node.source().begin;
+        const int line = static_cast<int>(position.line);
+        const int column = static_cast<int>(position.column);
+        const bool repeated = !seen.insert(entry).second;
 
-        if (name == target) {
-            problems.add(position, "target '" + name + "' cannot depend on itself");
+        if (entry == target) {
+            problems.add(position, "target '" + entry + "' cannot depend on itself");
         } else if (repeated) {
-            problems.add(position, "depends_on lists '" + name + "' more than once");
-        } else if (!declared.contains(name)) {
-            problems.add(position, "depends_on names unknown target '" + name + "'");
+            problems.add(position, "depends_on lists '" + entry + "' more than once");
+        } else if (entry.find('/') != std::string::npos) {
+            const std::optional<QualifiedName> name = parseQualifiedName(entry);
+            if (!name) {
+                problems.add(position, "invalid dependency '" + entry + "': expected <target> or <project>/<target>");
+            } else if (name->project == project) {
+                problems.add(position, "depends_on names this project's own target '" + entry + "': write '" + name->target + "'");
+            } else {
+                dependencies.push_back(Dependency{name->project, name->target, line, column});
+            }
+        } else if (!declared.contains(entry)) {
+            problems.add(position, "depends_on names unknown target '" + entry + "'");
         } else {
-            edges.push_back(name);
+            dependencies.push_back(Dependency{"", entry, line, column});
+            edges.push_back(entry);
         }
     }
 
-    return entries;
+    return dependencies;
 }
 
-// Reads the targets table into project, then reports every Dependency cycle.
+// Reads the targets table into project, whose name must already be read, then
+// reports every Dependency cycle.
 void readTargets(const toml::table &document, Project &project, Problems &problems) {
     const toml::node *node = document.get("targets");
     if (node == nullptr) return;
@@ -216,7 +231,7 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
 
         std::vector<std::string> &edges = graph[name];
         if (const toml::node *depends_on = table->get("depends_on")) {
-            target.depends_on = readDependsOn(*depends_on, name, declared, edges, problems);
+            target.depends_on = readDependsOn(*depends_on, project.name, name, declared, edges, problems);
             depends_on_positions[name] = depends_on->source().begin;
         }
 
