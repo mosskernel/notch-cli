@@ -163,7 +163,7 @@ Selection selectFromAll(std::span<const std::string_view> names, std::span<const
 
 - **Verify:** `notch run test` and `notch run lint` pass, with no existing assertion changed
   beyond the type of `depends_on`.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
