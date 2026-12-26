@@ -6,95 +6,23 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
 #include <toml++/toml.hpp>
 
 #include "notch/dependency_graph.h"
-#include "notch/files.h"
 #include "notch/project_rules.h"
+#include "notch/toml_reader.h"
 
 namespace notch {
 namespace {
-
-// The problems found in one Project file, all about the same file.
-class Problems {
-public:
-    explicit Problems(std::filesystem::path file)
-        : file_(std::move(file)) {}
-
-    // Records a problem at position.
-    void add(const toml::source_position &position, std::string message) {
-        found_.push_back(Diagnostic{file_, static_cast<int>(position.line), static_cast<int>(position.column), std::move(message)});
-    }
-
-    // Records a problem that has no position in the file.
-    void addWithoutPosition(std::string message) {
-        found_.push_back(Diagnostic{file_, 0, 0, std::move(message)});
-    }
-
-    bool empty() const { return found_.empty(); }
-
-    // Moves every problem found out, to throw them.
-    std::vector<Diagnostic> take() { return std::move(found_); }
-
-private:
-    std::filesystem::path file_;
-    std::vector<Diagnostic> found_;
-};
-
-// The ProjectError for a file that cannot be read, named as it was passed.
-ProjectError cannotRead(const std::filesystem::path &file, const std::error_code &reason) {
-    return ProjectError({Diagnostic{{}, 0, 0, "cannot read " + file.string() + ": " + reason.message()}});
-}
-
-// Returns the bytes of file. Throws ProjectError when it cannot be read,
-// which includes file being a folder.
-std::string readProjectFile(const std::filesystem::path &file) {
-    try {
-        return readFile(file);
-    } catch (const std::system_error &error) {
-        throw cannotRead(file, error.code());
-    }
-}
-
-// Reports every key of table not in known as unknown in table_name.
-void checkKnownKeys(const toml::table &table, std::initializer_list<std::string_view> known, std::string_view table_name, Problems &problems) {
-    for (const auto &[key, node] : table) {
-        const bool is_known = std::find(known.begin(), known.end(), key.str()) != known.end();
-        if (!is_known) {
-            problems.add(key.source().begin, "unknown key '" + std::string(key.str()) + "' in " + std::string(table_name));
-        }
-    }
-}
-
-// Returns the string at key in table. Returns std::nullopt when key is absent,
-// or when it is not a string, which it reports.
-std::optional<std::string> readString(const toml::table &table, std::string_view key, Problems &problems) {
-    const toml::node *node = table.get(key);
-    if (node == nullptr) return std::nullopt;
-
-    if (const auto *value = node->as_string()) return value->get();
-
-    problems.add(node->source().begin, std::string(key) + " must be a string");
-    return std::nullopt;
-}
-
-// Reports key as missing from table_name, at table's header, when absent.
-void requireKey(const toml::table &table, std::string_view key, std::string_view table_name, Problems &problems) {
-    if (table.contains(key)) return;
-
-    problems.add(table.source().begin, std::string(table_name) + " is missing required key '" + std::string(key) + "'");
-}
 
 // Reads the [project] table into project.
 void readProjectTable(const toml::table &document, Project &project, Problems &problems) {
@@ -129,12 +57,6 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
     }
 
     project.description = readString(*table, "description", problems).value_or("");
-}
-
-// Returns true when node is an array, empty or holding only strings.
-bool isArrayOfStrings(const toml::node &node) {
-    const toml::array *array = node.as_array();
-    return array != nullptr && (array->empty() || array->is_homogeneous(toml::node_type::string));
 }
 
 // Reads command into Steps. Reports a wrong type, an empty array and every
@@ -312,25 +234,15 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
 }  // namespace
 
 Project loadProject(const std::filesystem::path &file) {
-    const std::string content = readProjectFile(file);
-
-    std::error_code absolute_error;
-    const std::filesystem::path absolute_file = std::filesystem::absolute(file, absolute_error);
-    if (absolute_error) throw cannotRead(file, absolute_error);
+    ParsedFile parsed = parseTomlFile(file);
+    if (!parsed.problems.empty()) throw ProjectError(std::move(parsed.problems));
 
     Project project;
-    project.file = absolute_file.lexically_normal();
+    project.file = parsed.file;
     project.root = project.file.parent_path();
 
+    const toml::table &document = parsed.document;
     Problems problems(project.file);
-    toml::table document;
-    try {
-        document = toml::parse(content, project.file.string());
-    } catch (const toml::parse_error &error) {
-        problems.add(error.source().begin, std::string(error.description()));
-        throw ProjectError(problems.take());
-    }
-
     checkKnownKeys(document, {"project", "targets"}, "the top level", problems);
     readProjectTable(document, project, problems);
     readTargets(document, project, problems);
