@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include "notch/project.h"
+#include "notch/qualified_name.h"
 #include "notch/runner.h"
 
 namespace notch {
@@ -18,10 +19,32 @@ Project projectWith(const std::map<std::string, Names> &dependencies) {
     project.name = "demo";
     project.version = "1.0.0";
     for (const auto &[name, depends_on] : dependencies) {
-        project.targets[name] = Target{name, "", {"echo " + name}, "", {}, depends_on};
+        Target &target = project.targets[name];
+        target.name = name;
+        target.steps = {"echo " + name};
+        for (const std::string &dependency : depends_on) {
+            target.depends_on.push_back(Dependency{"", dependency});
+        }
     }
 
     return project;
+}
+
+// The Run order of targets with project as the only Project, as plain names.
+// Every Target in it must be in project.
+Names runOrder(const Project &project, const Names &targets) {
+    std::vector<QualifiedName> named;
+    for (const std::string &target : targets) {
+        named.push_back(QualifiedName{project.name, target});
+    }
+
+    Names order;
+    for (const QualifiedName &name : notch::runOrder({&project, 1}, named)) {
+        EXPECT_EQ(name.project, project.name);
+        order.push_back(name.target);
+    }
+
+    return order;
 }
 
 TEST(RunOrderTest, ATargetWithNoDependenciesRunsAlone) {

@@ -56,6 +56,17 @@ Project loadTarget(const TempDir &temp, std::string_view target) {
     return loadContent(temp, std::string(kProjectTable) + "\n" + std::string(target));
 }
 
+// The names in depends_on, in order. Every entry must be in the same Project.
+std::vector<std::string> targetNames(const std::vector<Dependency> &depends_on) {
+    std::vector<std::string> names;
+    for (const Dependency &dependency : depends_on) {
+        EXPECT_EQ(dependency.project, "");
+        names.push_back(dependency.target);
+    }
+
+    return names;
+}
+
 // Valid files
 
 TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
@@ -104,7 +115,7 @@ TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
     const Target &test = project.targets.at("test");
     EXPECT_EQ(test.description, "Run every test");
     EXPECT_EQ(test.steps, std::vector<std::string>{"ctest --test-dir build/debug --output-on-failure"});
-    EXPECT_EQ(test.depends_on, std::vector<std::string>{"build"});
+    EXPECT_EQ(targetNames(test.depends_on), std::vector<std::string>{"build"});
 
     const Target &unit = project.targets.at("test:unit");
     EXPECT_EQ(unit.name, "test:unit");
@@ -112,7 +123,7 @@ TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
     EXPECT_EQ(unit.steps, std::vector<std::string>{"ctest --test-dir build/debug -L unit"});
     EXPECT_EQ(unit.cwd, std::filesystem::path("tests"));
     EXPECT_EQ(unit.env, (std::map<std::string, std::string>{{"GTEST_COLOR", "yes"}}));
-    EXPECT_EQ(unit.depends_on, std::vector<std::string>{"build"});
+    EXPECT_EQ(targetNames(unit.depends_on), std::vector<std::string>{"build"});
 }
 
 TEST(ProjectLoaderTest, LoadsAProjectTableAloneWithNoTargets) {
@@ -221,7 +232,7 @@ TEST(ProjectLoaderTest, AcceptsDependenciesWithoutACycle) {
                                        "[targets.b]\ncommand = \"x\"\ndepends_on = [\"a\"]\n"
                                        "[targets.a]\ncommand = \"x\"\n");
 
-    EXPECT_EQ(project.targets.at("c").depends_on, (std::vector<std::string>{"b", "a"}));
+    EXPECT_EQ(targetNames(project.targets.at("c").depends_on), (std::vector<std::string>{"b", "a"}));
 }
 
 // Files that cannot be read or parsed

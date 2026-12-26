@@ -13,6 +13,7 @@
 #include "notch/cli.h"
 #include "notch/process.h"
 #include "notch/project.h"
+#include "notch/qualified_name.h"
 #include "test_support.h"
 
 namespace notch {
@@ -43,13 +44,23 @@ protected:
     void addTarget(const std::string &name, const Names &steps, const Names &depends_on = {},
                    const std::filesystem::path &cwd = {},
                    const std::map<std::string, std::string> &env = {}) {
-        project_.targets[name] = Target{name, "", steps, cwd, env, depends_on};
+        std::vector<Dependency> dependencies;
+        for (const std::string &dependency : depends_on) {
+            dependencies.push_back(Dependency{"", dependency});
+        }
+
+        project_.targets[name] = Target{name, "", steps, cwd, env, dependencies};
     }
 
     // Runs targets with the Target arguments args, keeping the log in log_.
     // Returns the exit code.
     int runNamed(const Names &targets, const Names &args = {}) {
-        return runTargets(project_, targets, args, findShell(), log_);
+        std::vector<QualifiedName> named;
+        for (const std::string &target : targets) {
+            named.push_back(QualifiedName{project_.name, target});
+        }
+
+        return runTargets({&project_, 1}, named, args, NameStyle::kPlain, findShell(), log_);
     }
 
     // The content of file inside the Project root.

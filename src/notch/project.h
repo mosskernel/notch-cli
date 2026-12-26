@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -14,6 +15,16 @@ namespace notch {
 // The file name Discovery looks for.
 constexpr std::string_view kProjectFileName = "notch.toml";
 
+// A Target that must run before the Target that lists it: one entry of
+// depends_on. line and column are the entry's position in the Project file,
+// counted as in Diagnostic; both are 0 when it wasn't loaded from a file.
+struct Dependency {
+    std::string project;  // empty for the same Project, otherwise the name of another one
+    std::string target;   // the Target's name in that Project
+    int line = 0;
+    int column = 0;
+};
+
 // A named task that a Project defines.
 struct Target {
     std::string name;
@@ -21,7 +32,7 @@ struct Target {
     std::vector<std::string> steps;          // at least one; `command` as a string becomes one Step
     std::filesystem::path cwd;               // relative to the Project root, normalized; empty means the root
     std::map<std::string, std::string> env;  // empty when absent
-    std::vector<std::string> depends_on;     // in file order; every entry names a Target
+    std::vector<Dependency> depends_on;      // in file order; see loadProject for what is checked
 };
 
 // A codebase that notch manages, as declared in its Project file.
@@ -34,7 +45,7 @@ struct Project {
     std::map<std::string, Target> targets;  // keyed and sorted by name
 };
 
-// One problem in a Project file. line and column count from 1; both are 0
+// One problem in a Project file or a Workspace file. line and column count from 1; both are 0
 // when the problem has no position in the file. file is empty when the
 // problem is not about the file's contents (the file cannot be read).
 struct Diagnostic {
@@ -44,13 +55,17 @@ struct Diagnostic {
     std::string message;
 };
 
+// Sorts diagnostics in place by line, then column, keeping the given order
+// among equal positions; positionless ones (0:0) come first. Doesn't look at
+// file, so it is meant for diagnostics about one file. diagnostics may be empty.
+void sortByPosition(std::vector<Diagnostic> &diagnostics);
+
 // Thrown by loadProject and withVersion. what() is the first diagnostic's text, as
 // formatDiagnostic writes it.
 class ProjectError : public std::runtime_error {
 public:
-    // Sorts diagnostics by line, then column, keeping the given order among
-    // equal positions; positionless ones (0:0) come first. Throws
-    // std::invalid_argument when diagnostics is empty.
+    // Sorts diagnostics with sortByPosition. Throws std::invalid_argument when
+    // diagnostics is empty.
     explicit ProjectError(std::vector<Diagnostic> diagnostics);
 
     // Every problem found, sorted by line, then column. Never empty.
@@ -73,8 +88,19 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
-// breaks a rule of this spec.
+// breaks a rule of spec 0001 or of spec 0007's "File format: notch.toml".
+//
+// In the result, a Dependency with an empty project names a Target of this
+// Project, and those Dependencies form no cycle. One with a project is only
+// known to hold two valid names and not to name this Project itself: whether
+// the other Project and its Target exist is for loadWorkspace to check. No two
+// entries of one depends_on are the same.
 Project loadProject(const std::filesystem::path &file);
+
+// Returns the Project called name, or nullptr when projects has none. The
+// result points into projects, so it lives as long as they do. Names should be
+// unique; when they aren't, the first one is returned.
+const Project *projectNamed(std::span<const Project> projects, std::string_view name);
 
 // The text of a Project file with its Version changed to new_version.
 //

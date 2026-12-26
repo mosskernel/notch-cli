@@ -16,6 +16,7 @@
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/project_printer.h"
+#include "notch/qualified_name.h"
 #include "notch/runner.h"
 #include "notch/target_arguments.h"
 #include "notch/version.h"
@@ -136,7 +137,10 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
 
     if (!reported.empty()) return kExitUsage;
 
-    const std::vector<std::string> targets(names.begin(), names.end());
+    std::vector<QualifiedName> targets;
+    for (const std::string_view name : names) {
+        targets.push_back(QualifiedName{project->name, std::string(name)});
+    }
 
     const std::optional<Shell> shell = shellFor(err);
     if (!shell) return kExitTargetFailed;
@@ -150,7 +154,7 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
 
     // Nothing of notch's own may interleave with the Steps' output.
     out.flush();
-    return runTargets(*project, targets, target_args, *shell, err);
+    return runTargets({&*project, 1}, targets, target_args, NameStyle::kPlain, *shell, err);
 }
 
 // Today's date for the Changelog, or nullopt after writing why it can't be

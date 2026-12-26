@@ -8,6 +8,7 @@
 #include "notch/cli.h"
 #include "notch/process.h"
 #include "notch/project.h"
+#include "notch/qualified_name.h"
 #include "notch/target_arguments.h"
 
 namespace notch {
@@ -60,13 +61,15 @@ int runTarget(const Project &project, const Target &target, std::span<const std:
 
 }  // namespace
 
-int runTargets(const Project &project, std::span<const std::string> targets,
-               std::span<const std::string> args, const Shell &shell, std::ostream &log) {
-    for (const std::string &name : runOrder(project, targets)) {
+// Names every Target plainly: style isn't used yet.
+int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
+               std::span<const std::string> args, NameStyle, const Shell &shell, std::ostream &log) {
+    for (const QualifiedName &name : runOrder(projects, targets)) {
         const bool gets_args = !args.empty() && name == targets.front();
         const std::span<const std::string> target_args = gets_args ? args : std::span<const std::string>{};
 
-        const int code = runTarget(project, project.targets.at(name), target_args, shell, log);
+        const Project &project = *projectNamed(projects, name.project);
+        const int code = runTarget(project, project.targets.at(name.target), target_args, shell, log);
         if (code != kExitOk) return code;
     }
 

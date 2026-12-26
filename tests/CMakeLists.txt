@@ -24,6 +24,7 @@ add_executable(notch_tests
     project_test.cc
     project_version_test.cc
     process_support_test.cc
+    qualified_name_test.cc
     release_end_to_end_test.cc
     run_command_test.cc
     run_end_to_end_test.cc

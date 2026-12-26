@@ -138,25 +138,26 @@ std::map<std::string, std::string> readEnv(const toml::node &env, Problems &prob
 // Reads the depends_on of the Target named target. Returns every entry, in
 // file order, and adds the ones that can be part of a cycle to edges.
 // Reports a wrong type, and every self, repeated or unknown Dependency.
-std::vector<std::string> readDependsOn(const toml::node &depends_on, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
+std::vector<Dependency> readDependsOn(const toml::node &depends_on, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
     if (!isArrayOfStrings(depends_on)) {
         problems.add(depends_on.source().begin, "depends_on must be an array of strings");
         return {};
     }
 
     const toml::array *array = depends_on.as_array();
-    std::vector<std::string> entries;
+    std::vector<Dependency> entries;
     for (const toml::node &entry : *array) {
         const std::string &name = entry.as_string()->get();
-        const bool repeated = std::find(entries.begin(), entries.end(), name) != entries.end();
-        entries.push_back(name);
+        const toml::source_position &position = entry.source().begin;
+        const bool repeated = std::ranges::find(entries, name, &Dependency::target) != entries.end();
+        entries.push_back(Dependency{"", name, static_cast<int>(position.line), static_cast<int>(position.column)});
 
         if (name == target) {
-            problems.add(entry.source().begin, "target '" + name + "' cannot depend on itself");
+            problems.add(position, "target '" + name + "' cannot depend on itself");
         } else if (repeated) {
-            problems.add(entry.source().begin, "depends_on lists '" + name + "' more than once");
+            problems.add(position, "depends_on lists '" + name + "' more than once");
         } else if (!declared.contains(name)) {
-            problems.add(entry.source().begin, "depends_on names unknown target '" + name + "'");
+            problems.add(position, "depends_on names unknown target '" + name + "'");
         } else {
             edges.push_back(name);
         }
