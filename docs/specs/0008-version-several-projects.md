@@ -234,6 +234,41 @@ the exit code stays that of the first failure. No new exit codes.
   every commit.
 - **Assumption:** plain `notch version` can't see that another Project has the
   same Tag pattern. Only Workspace runs check it.
+- **Reading, the `tag:` line:** it follows whether the key is in the file, so
+  `tag = "v{version}"` is printed too. `Project` therefore also records that the key
+  was set, next to `tag_pattern`.
+- **Reading, a valid Tag pattern** is judged with the sample Version `1.2.0` filled in,
+  by git's rules for tag names, without running git.
+- **Reading, tracked:** git tracks a file that is in the index, so a `notch.toml` that is
+  added but not committed already makes a nested Project. The folder is then left out for
+  the whole history, also for commits from before it had one. A submodule's files are
+  tracked by the submodule, so its folder isn't left out of the outer Project.
+- **Reading, the warning** comes before the skipped commits. In a Workspace run both of its
+  lines start with `notch: <project>: `, as do the lines for skipped commits.
+- **Reading, usage errors:** arguments are checked left to right for unknown or repeated
+  options and invalid names, then for `--all` with names. Unknown names are reported after
+  the Workspace loads, in the order given.
+- **Reading, a Workspace without Members:** `--all` prints
+  `notch: the workspace has no projects` and exits 4.
+- **Reading, a shared Tag pattern:** patterns are compared as text. Each later Member is
+  reported with the first one that has its pattern, in Member order. A Member whose work
+  tree git can't find is passed over in step 1; step 2 reports it if it was chosen.
+  When git itself is missing, that comes before step 1, as `notch: git not found on PATH`.
+- **Reading, several problems in one step:** the exit code is that of the first one
+  printed. Step 2 is about Projects, so two in one empty repository are both reported. A
+  git failure in steps 2, 4 or 5 names the Project, and one in steps 3 or 8 the
+  repository's top folder: `notch: <top folder>: git commit failed: exit code 1`.
+- **Reading, dry run with `--release`:** the `would commit` and `would tag` lines come
+  after the last Project's section, repository by repository in the order of step 8.
+  `<subject>` is the first line of the commit message.
+- **Reading, reading before writing:** every file of the run is read, and its new content
+  worked out, before the first write, also across repositories. A file that can't be
+  read stops the run there, with `cannot write` and exit 6, and so does a Project file
+  that lost its Version, with exit 3. With `--release` this counts as a failure of step 8,
+  so the summary lines follow.
+- **Reading, the summary lines:** a repository was to be released when it holds a Project
+  that is left after step 4. A Project whose commit was made but whose tag was not is in
+  neither line, because the finishing command names it.
 
 ## Acceptance criteria
 
