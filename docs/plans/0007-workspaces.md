@@ -317,7 +317,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
   - The layout, seen for real: `notch run dev -- --file <scratch workspace>/notch.toml workspace`
 
   Windows and macOS are proven only by CI, once the branch is pushed.
-- [ ] Done
+- [x] Done
 
 ## Deviations
 

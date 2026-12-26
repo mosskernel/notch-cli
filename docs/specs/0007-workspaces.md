@@ -267,8 +267,10 @@ Members, the header is `projects: none`.
   Workspace's own problems come first. The current Project is a Member when its
   Project file is a Member's `notch.toml`, compared on disk; another file in a
   Member's folder, given with `--file`, is not.
-- **Reading, the missing Workspace message** names the first Target in the Run order
-  whose Dependency is in another Project, and only that one.
+- **Reading, the missing Workspace message** names only the first Dependency in another
+  Project that the depth-first walk of the Run order reaches, and the Target that lists it.
+  When `test` depends on `["core/test", "build"]` and `build` on `core/build`, it names
+  `test` and `core/test`, although `build` would run before `test`.
 - **Reading, `--file` without a current Project:** only its folder is used, also for
   `notch workspace`. The file itself isn't read and need not exist.
 - **Reading, usage errors:** arguments are checked left to right for unknown options
@@ -280,64 +282,64 @@ Members, the header is `projects: none`.
 
 Workspace file:
 
-- [ ] `members = ["app", "libs/*"]` gives `app`, then the Projects in `libs/` by path.
-- [ ] A folder matched by a path and a pattern appears once, at its first place.
-- [ ] `libs/*` ignores folders without `notch.toml` and folders starting with `.`,
+- [x] `members = ["app", "libs/*"]` gives `app`, then the Projects in `libs/` by path.
+- [x] A folder matched by a path and a pattern appears once, at its first place.
+- [x] `libs/*` ignores folders without `notch.toml` and folders starting with `.`,
       and is valid when `libs` is empty or missing. `lib-*` matches `lib-a`, not `app`.
-- [ ] `members = []` is valid, and `notch workspace` prints `projects: none`.
-- [ ] `"."` makes the Project in the Workspace root a Member.
-- [ ] `""`, `"/abs"`, `"../x"`, `"a/**"` and a path without `notch.toml` each give
+- [x] `members = []` is valid, and `notch workspace` prints `projects: none`.
+- [x] `"."` makes the Project in the Workspace root a Member.
+- [x] `""`, `"/abs"`, `"../x"`, `"a/**"` and a path without `notch.toml` each give
       their message at the entry's position and exit 3; several are all reported.
-- [ ] A missing `[workspace]`, a missing or mistyped `members` and an unknown key
+- [x] A missing `[workspace]`, a missing or mistyped `members` and an unknown key
       each give spec 0001's message and exit 3.
-- [ ] Problems in two Members' files are all reported, in Member order.
-- [ ] Two Members with one name give the duplicate name message and exit 3.
+- [x] Problems in two Members' files are all reported, in Member order.
+- [x] Two Members with one name give the duplicate name message and exit 3.
 
 Finding it:
 
-- [ ] It is found from a Member that is its own git repository, and from a
+- [x] It is found from a Member that is its own git repository, and from a
       subfolder of that Member.
-- [ ] With two Workspace files above the start, the nearest is used.
-- [ ] `notch run --all`, `notch run core/build` and `notch workspace` work in the
+- [x] With two Workspace files above the start, the nearest is used.
+- [x] `notch run --all`, `notch run core/build` and `notch workspace` work in the
       Workspace root when it holds no `notch.toml`.
-- [ ] `notch --file work/app/notch.toml run --all build`, started outside the
+- [x] `notch --file work/app/notch.toml run --all build`, started outside the
       Workspace, uses the Workspace in `work`.
-- [ ] Without a Workspace file, those three commands print the not-found message and exit 3.
+- [x] Without a Workspace file, those three commands print the not-found message and exit 3.
 
 Dependencies:
 
-- [ ] `notch run build` in `app` runs `core/build` before `app/build`, each in its
+- [x] `notch run build` in `app` runs `core/build` before `app/build`, each in its
       own Project's folder with its own `env`.
-- [ ] A Target that two Projects depend on runs once.
-- [ ] Without a Workspace, `notch run build` in `app` prints the Dependency
+- [x] A Target that two Projects depend on runs once.
+- [x] Without a Workspace, `notch run build` in `app` prints the Dependency
       message, runs no Step and exits 3. `notch project`, `notch version` and a
       Target without outside Dependencies still work.
-- [ ] The same holds when the outside Dependency is reached through another
+- [x] The same holds when the outside Dependency is reached through another
       Target of `app`.
-- [ ] With an invalid Workspace file, a Target without outside Dependencies still runs.
-- [ ] `"/build"`, `"core/"`, `"a/b/c"` and `"app/build"` in `app`'s own
+- [x] With an invalid Workspace file, a Target without outside Dependencies still runs.
+- [x] `"/build"`, `"core/"`, `"a/b/c"` and `"app/build"` in `app`'s own
       `depends_on` each give their message at the entry and exit 3.
-- [ ] An unknown Project, an unknown Target and a cycle across two Projects each
+- [x] An unknown Project, an unknown Target and a cycle across two Projects each
       give their message at the right entry and exit 3, and no Step runs.
-- [ ] In a Project that is not a Member, `notch run build` with an outside
+- [x] In a Project that is not a Member, `notch run build` with an outside
       Dependency prints the not-a-member message and exits 3.
 
 Command line:
 
-- [ ] `notch run --all test` runs `test` in every Member that has it, in Member
+- [x] `notch run --all test` runs `test` in every Member that has it, in Member
       order, and skips the others silently.
-- [ ] `notch run --all build test` runs every `build` before the first `test`,
+- [x] `notch run --all build test` runs every `build` before the first `test`,
       when no Dependency says otherwise.
-- [ ] A failing Step under `--all` ends the run with exit 1, and later Members don't run.
-- [ ] `--all` works before and after the names; `--all` after `--` is a Target argument.
-- [ ] `notch run build core/test` runs the current Project's `build`, then `core/test`.
-- [ ] `notch run core/test -- -v` passes `-v` to `core/test`'s last Step only.
-- [ ] `--all` without a name, `--all` twice, `--all core/build` and
+- [x] A failing Step under `--all` ends the run with exit 1, and later Members don't run.
+- [x] `--all` works before and after the names; `--all` after `--` is a Target argument.
+- [x] `notch run build core/test` runs the current Project's `build`, then `core/test`.
+- [x] `notch run core/test -- -v` passes `-v` to `core/test`'s last Step only.
+- [x] `--all` without a name, `--all` twice, `--all core/build` and
       `--all test -- -v` are usage errors with exit 2.
-- [ ] `nope/build`, `core/nope`, `core/` and `--all nope` give their messages, run
+- [x] `nope/build`, `core/nope`, `core/` and `--all nope` give their messages, run
       nothing and exit 2.
-- [ ] Runs that use the Workspace echo qualified names; others echo plain ones.
-- [ ] `notch workspace` prints the layout above exactly; with an extra argument it
+- [x] Runs that use the Workspace echo qualified names; others echo plain ones.
+- [x] `notch workspace` prints the layout above exactly; with an extra argument it
       exits 2.
-- [ ] `notch --help` shows `--all`, qualified names and `workspace`.
+- [x] `notch --help` shows `--all`, qualified names and `workspace`.
 - [ ] Every earlier acceptance criterion for a single Project still holds.
