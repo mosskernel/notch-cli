@@ -1,10 +1,11 @@
 # Architecture
 
-Verified against 9245d0e on 2026-12-24.
+Verified against 9e8699d on 2026-12-26.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, or works out the next
-Version from git history. Everything lives in one static library, `notch_core`;
+Version from git history. A `notch-workspace.toml` groups Projects, so that a run can
+span them. Everything lives in one static library, `notch_core`;
 [`src/main.cc`](src/main.cc) only calls `notch::run()`, so tests can drive the whole
 CLI in-process. The two outside worlds, processes and git, each sit behind one
 header. Terms are defined in [`GLOSSARY.md`](GLOSSARY.md).
@@ -37,13 +38,26 @@ in several `.cc` files.
 - [`project.h`](src/notch/project.h): the `Project`, `Target` and `Diagnostic` types and
   `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
   (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate) and
-  `project_version.cc` (`withVersion`: replaces only the Version's bytes). The last two
-  are the only users of toml++.
+  `project_version.cc` (`withVersion`: replaces only the Version's bytes).
+- [`workspace.h`](src/notch/workspace.h): the `Workspace` type and `WorkspaceError`.
+  Implemented by `workspace.cc` (errors), `discovery.cc` (`findWorkspaceFile`) and
+  `workspace_loader.cc` (`loadWorkspace`: loads every Member with `loadProject`, then
+  checks names, Dependencies and cycles across them).
+- [`workspace_members.h`](src/notch/workspace_members.h): the folders that one entry of
+  `members`, a path or a pattern, stands for. Used by the Workspace loader.
+- [`toml_reader.h`](src/notch/toml_reader.h): parses a TOML file and checks keys and types, for
+  both loaders. Only it, the loaders and `project_version.cc` use toml++.
+- [`qualified_name.h`](src/notch/qualified_name.h): `QualifiedName`, the identity of a Target
+  in every run, with or without a Workspace.
 - [`project_rules.h`](src/notch/project_rules.h), [`dependency_graph.h`](src/notch/dependency_graph.h):
-  value rules (names, SemVer, `cwd`) and cycle detection, used by the loader.
+  value rules (names, SemVer, `cwd`) and cycle detection, used by both loaders.
 - [`project_printer.h`](src/notch/project_printer.h): the `notch project` report.
-- [`runner.h`](src/notch/runner.h): `runOrder` (`run_order.cc`) and `runTargets`
-  (`runner.cc`). Depends on `project`, `process` and `target_arguments`.
+  [`workspace_printer.h`](src/notch/workspace_printer.h) is the `notch workspace` one.
+- [`target_selection.h`](src/notch/target_selection.h): turns the names on the command line,
+  plain, qualified or with `--all`, into Targets or into problems to print.
+- [`runner.h`](src/notch/runner.h): `runOrder` and `findOutsideDependency` (`run_order.cc`), and
+  `runTargets` (`runner.cc`), over a set of Projects; without a Workspace that is just the
+  current one. Depends on `project`, `qualified_name`, `process` and `target_arguments`.
 - [`target_arguments.h`](src/notch/target_arguments.h): quotes Target arguments for `sh`
   or `cmd.exe` and appends them to a Step.
 - [`version_command.h`](src/notch/version_command.h): orchestrates `notch version`, with
@@ -61,7 +75,8 @@ in several `.cc` files.
 Elsewhere:
 
 - [`tests/`](tests/): mostly one `<module>_test.cc` per module, plus `*_command_test.cc` and
-  `cli_test.cc` for the CLI, and `*_end_to_end_test.cc`, which run the built binary.
+  `cli_test.cc` for the CLI, and `*_end_to_end_test.cc`, which drive whole commands
+  on real folders, in-process or through the built binary.
   `test_support.h` has temporary folders and scoped environment;
   `git_test_support.h` has throwaway repositories isolated from your git configuration.
 - [`scripts/`](scripts/): `install-notch.sh` (install a release), `package.sh` (build an
@@ -79,14 +94,25 @@ Elsewhere:
 3. [`src/notch/discovery.cc`](src/notch/discovery.cc): finds `notch.toml`, unless `--file` names it.
 4. [`src/notch/project_loader.cc`](src/notch/project_loader.cc): parses and validates it, using
    `files`, `project_rules` and `dependency_graph`. It collects every problem before throwing.
-5. [`src/notch/cli.cc`](src/notch/cli.cc): checks the Target names, finds the Shell and checks
-   that it can pass the arguments.
+5. [`src/notch/target_selection.cc`](src/notch/target_selection.cc): checks the Target names. Then
+   `cli.cc` finds the Shell and checks that it can pass the arguments.
 6. [`src/notch/run_order.cc`](src/notch/run_order.cc): puts Dependencies first (`build`, `test`).
 7. [`src/notch/runner.cc`](src/notch/runner.cc): echoes each Step to stderr and runs it, stopping at
    the first failure. [`target_arguments.cc`](src/notch/target_arguments.cc) adds the arguments to
    the named Target's last Step only.
 8. [`src/notch/process_posix.cc`](src/notch/process_posix.cc) or `process_windows.cc`: starts the
    Shell in the Target's `cwd` with its `env`, and waits.
+
+A run that needs the Workspace differs in `runRun` in `cli.cc`:
+
+- With `--all` or a qualified name, it loads the Workspace before step 5. With `--all`, or only
+  qualified names, it skips steps 3 and 4, so there is no current Project.
+- With only plain names, `findOutsideDependency` looks after step 5 for a Dependency in another
+  Project, and only then is the Workspace loaded.
+- The current Project must be a Member. The Workspace's copy of it replaces the one from step 4,
+  and echo and failure lines get qualified names.
+
+`notch workspace` only finds, loads and prints the Workspace.
 
 `notch version` shares steps 1 to 4, then goes through `version_command.cc` to `git.cc`,
 `versioning.cc`, `changelog.cc`, `project_version.cc` and `files.cc`.
@@ -95,7 +121,7 @@ Elsewhere:
 
 - Results go to `out`, diagnostics and Step echoes to `err`, as streams passed in. Nothing in
   the library uses `std::cout`.
-- Modules throw typed errors (`ProjectError`, `GitError`, `StepStartError`); the
+- Modules throw typed errors (`ProjectError`, `WorkspaceError`, `GitError`, `StepStartError`); the
   command layer (`cli.cc`, `runner.cc`, `version_command.cc`) turns them into messages and exit codes.
 - Header comments are full contracts: messages, order of checks, what is thrown. Change
   them with the code. Headers marked "Internal to notch_core" are helpers.
@@ -110,6 +136,13 @@ Elsewhere:
 - **The Version line is read without a TOML parser** by `CMakeLists.txt`, `scripts/package.sh` and
   `release.yml`. It must stay `version = "<Version>"` at the start of a line, and no other line in
   `notch.toml` may look like that.
+- **The Workspace is read only when a command needs it.** `project`, `version` and a run within
+  one Project must work below a broken Workspace file, so never search for one earlier.
+- **`loadProject` doesn't check Dependencies in other Projects**; only `loadWorkspace` does.
+  `runOrder` needs every Project it reaches, so call `findOutsideDependency` first when there is
+  no Workspace.
+- **The two searches differ.** Discovery stops at a git repository's root; the search for the
+  Workspace file doesn't.
 - **CI depends on CLI output.** `release-pr.yml` relies on exit code 4 and on the text after
   ` -> ` from `notch version`.
 - **`notch version --release` is not how notch itself is released.** The workflows use plain
@@ -122,8 +155,8 @@ Elsewhere:
   build everything it needs before.
 - **Exit codes live in `cli.h`**, so `runner.cc` and `version_command.cc` include the layer above them.
 - **`clang-format off` around the first include** in `discovery.cc`, `project_loader.cc`,
-  `project_version.cc` and `changelog.cc` is deliberate: their own header has another name
-  (`project.h` or `versioning.h`), so the formatter would move it.
+  `project_version.cc`, `workspace_loader.cc` and `changelog.cc` is deliberate: their own header
+  has another name (such as `project.h`), so the formatter would move it.
 - **The formatter version matters**: lint expects the one in `.clang-format-version`. The
   pre-commit hook checks the files on disk, not the staged content.
 - **The first configure of a build folder needs the network**, for toml++ and GoogleTest.

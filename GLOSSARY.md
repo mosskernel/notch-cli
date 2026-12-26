@@ -59,7 +59,7 @@ A Project that belongs to a Workspace, because the Workspace file lists its fold
 or a pattern that matches it. Member order is the order the file gives them.
 
 - **Avoid:** package, subproject, child
-- **In code:** not built yet ([spec 0007](docs/specs/0007-workspaces.md))
+- **In code:** `Workspace::projects` in `src/notch/workspace.h`, `memberFolders` in `src/notch/workspace_members.h`
 - **See also:** [Project](#project), [Workspace](#workspace)
 
 ## Project
@@ -96,7 +96,7 @@ A Target's name with its Project's name in front, `<project>/<target>`, such as
 `core/build`. It names a Target in any Project of the Workspace.
 
 - **Avoid:** full name, path, target reference
-- **In code:** not built yet ([spec 0007](docs/specs/0007-workspaces.md))
+- **In code:** `QualifiedName`, `parseQualifiedName` in `src/notch/qualified_name.h`
 - **See also:** [Target](#target), [Workspace](#workspace)
 
 ## Release
@@ -194,7 +194,7 @@ A group of Projects that notch can run together and whose Targets can depend on
 each other. The Projects may share a git repository or each have their own.
 
 - **Avoid:** monorepo, multirepo (both describe repositories, not the group), solution
-- **In code:** not built yet ([spec 0007](docs/specs/0007-workspaces.md))
+- **In code:** `Workspace` in `src/notch/workspace.h`
 - **See also:** [Member](#member), [Workspace file](#workspace-file)
 
 ## Workspace file
@@ -203,5 +203,5 @@ The `notch-workspace.toml` file that declares a Workspace by listing its Members
 The folder that holds it is the Workspace root.
 
 - **Avoid:** workspace config, manifest
-- **In code:** not built yet ([spec 0007](docs/specs/0007-workspaces.md))
+- **In code:** `kWorkspaceFileName`, `findWorkspaceFile`, `loadWorkspace` in `src/notch/workspace.h`
 - **See also:** [Project file](#project-file), [Workspace](#workspace)
