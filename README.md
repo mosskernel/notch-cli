@@ -33,6 +33,35 @@ cmake -S . -B build/plain
 cmake --build build/plain
 ```
 
+## Workspaces
+
+A workspace groups projects, in one git repository or in several cloned side by
+side, so that notch can run them together. List them in a `notch-workspace.toml`
+in a folder above them:
+
+```toml
+[workspace]
+members = ["app", "libs/*"]
+```
+
+A target can then depend on one in another project, by that project's name:
+
+```toml
+[targets.build]
+command = "make"
+depends_on = ["generate", "core/build"]
+```
+
+```sh
+notch run build        # the current project's build, after core/build
+notch run core/test    # one target of another project
+notch run --all test   # test in every project that has it
+notch workspace        # list the projects and their targets
+```
+
+notch reads the workspace only when a command needs it, so each project still
+works on its own. [Spec 0007](docs/specs/0007-workspaces.md) has the exact rules.
+
 ## Installing a release
 
 Download the archive for your platform from

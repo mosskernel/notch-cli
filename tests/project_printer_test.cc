@@ -131,5 +131,25 @@ TEST(ProjectPrinterTest, PadsNamesToTheLongestNameAmongAllTargets) {
               "  zz           Last\n");
 }
 
+TEST(ProjectPrinterTest, TargetLinesStartWithTheIndentAndPadToTheLongestName) {
+    Project mixed = project("");
+    add(mixed, target("generate", ""));
+    add(mixed, target("build", "Build the app"));
+
+    std::ostringstream out;
+    printTargetLines(mixed, "    ", out);
+
+    EXPECT_EQ(out.str(),
+              "    build     Build the app\n"
+              "    generate\n");
+}
+
+TEST(ProjectPrinterTest, TargetLinesOfAProjectWithoutTargetsAreEmpty) {
+    std::ostringstream out;
+    printTargetLines(project(""), "    ", out);
+
+    EXPECT_EQ(out.str(), "");
+}
+
 }  // namespace
 }  // namespace notch

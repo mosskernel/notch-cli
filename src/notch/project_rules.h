@@ -25,9 +25,10 @@ bool isValidEnvName(std::string_view name);
 // Returns true when step holds no non-whitespace character.
 bool isBlankStep(std::string_view step);
 
-// Normalizes a Target's cwd. Returns the lexically normal relative path
-// (empty for "." and the like), or std::nullopt when cwd has a root
-// (absolute, or a root name such as C:) or climbs above the root.
+// Normalizes a Target's cwd, or an entry of workspace.members, given in UTF-8.
+// Returns the lexically normal relative path (empty for "." and the like), or
+// std::nullopt when cwd has a root (absolute, or a root name such as C:) or
+// climbs above the root.
 std::optional<std::filesystem::path> normalizeCwd(std::string_view cwd);
 
 }  // namespace notch

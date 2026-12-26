@@ -56,6 +56,17 @@ Project loadTarget(const TempDir &temp, std::string_view target) {
     return loadContent(temp, std::string(kProjectTable) + "\n" + std::string(target));
 }
 
+// The names in depends_on, in order. Every entry must be in the same Project.
+std::vector<std::string> targetNames(const std::vector<Dependency> &depends_on) {
+    std::vector<std::string> names;
+    for (const Dependency &dependency : depends_on) {
+        EXPECT_EQ(dependency.project, "");
+        names.push_back(dependency.target);
+    }
+
+    return names;
+}
+
 // Valid files
 
 TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
@@ -104,7 +115,7 @@ TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
     const Target &test = project.targets.at("test");
     EXPECT_EQ(test.description, "Run every test");
     EXPECT_EQ(test.steps, std::vector<std::string>{"ctest --test-dir build/debug --output-on-failure"});
-    EXPECT_EQ(test.depends_on, std::vector<std::string>{"build"});
+    EXPECT_EQ(targetNames(test.depends_on), std::vector<std::string>{"build"});
 
     const Target &unit = project.targets.at("test:unit");
     EXPECT_EQ(unit.name, "test:unit");
@@ -112,7 +123,7 @@ TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
     EXPECT_EQ(unit.steps, std::vector<std::string>{"ctest --test-dir build/debug -L unit"});
     EXPECT_EQ(unit.cwd, std::filesystem::path("tests"));
     EXPECT_EQ(unit.env, (std::map<std::string, std::string>{{"GTEST_COLOR", "yes"}}));
-    EXPECT_EQ(unit.depends_on, std::vector<std::string>{"build"});
+    EXPECT_EQ(targetNames(unit.depends_on), std::vector<std::string>{"build"});
 }
 
 TEST(ProjectLoaderTest, LoadsAProjectTableAloneWithNoTargets) {
@@ -170,6 +181,15 @@ TEST(ProjectLoaderTest, NormalizesCwd) {
     }
 }
 
+TEST(ProjectLoaderTest, ReadsCwdAsUtf8) {
+    const TempDir temp;
+
+    // Spelled as bytes and as u8 text, so that neither depends on a code page.
+    const Project project = loadTarget(temp, "[targets.build]\ncommand = \"make\"\ncwd = \"gr\xC3\xB6\xC3\x9F\"\n");
+
+    EXPECT_EQ(project.targets.at("build").cwd, std::filesystem::path(u8"gr\u00f6\u00df"));
+}
+
 TEST(ProjectLoaderTest, AcceptsAnEmptyCwdAsTheProjectRoot) {
     const TempDir temp;
 
@@ -221,7 +241,57 @@ TEST(ProjectLoaderTest, AcceptsDependenciesWithoutACycle) {
                                        "[targets.b]\ncommand = \"x\"\ndepends_on = [\"a\"]\n"
                                        "[targets.a]\ncommand = \"x\"\n");
 
-    EXPECT_EQ(project.targets.at("c").depends_on, (std::vector<std::string>{"b", "a"}));
+    EXPECT_EQ(targetNames(project.targets.at("c").depends_on), (std::vector<std::string>{"b", "a"}));
+}
+
+TEST(ProjectLoaderTest, LoadsAQualifiedDependencyWithoutCheckingThatItExists) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp, "[targets.build]\ncommand = \"x\"\ndepends_on = [\"core/test:unit\"]\n");
+
+    const std::vector<Dependency> &depends_on = project.targets.at("build").depends_on;
+    ASSERT_EQ(depends_on.size(), 1u);
+    EXPECT_EQ(depends_on[0].project, "core");
+    EXPECT_EQ(depends_on[0].target, "test:unit");
+}
+
+TEST(ProjectLoaderTest, EveryDependencyCarriesThePositionOfItsEntry) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.build]\ncommand = \"x\"\n"
+                                       "depends_on = [\"generate\", \"core/build\",\n"
+                                       "    \"net/build\",\n"
+                                       "  \"lint\",\n"
+                                       "]\n"
+                                       "[targets.generate]\ncommand = \"x\"\n"
+                                       "[targets.lint]\ncommand = \"x\"\n");
+
+    std::vector<std::string> entries;
+    for (const Dependency &dependency : project.targets.at("build").depends_on) {
+        entries.push_back(std::to_string(dependency.line) + ":" + std::to_string(dependency.column) + ": " + dependency.project + "|" + dependency.target);
+    }
+    EXPECT_EQ(entries, (std::vector<std::string>{"7:15: |generate", "7:27: core|build", "8:5: net|build", "9:3: |lint"}));
+}
+
+TEST(ProjectLoaderTest, TheSameTargetNameInDifferentProjectsIsNotARepeatedDependency) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.all]\ncommand = \"x\"\ndepends_on = [\"build\", \"core/build\", \"net/build\"]\n"
+                                       "[targets.build]\ncommand = \"x\"\n");
+
+    EXPECT_EQ(project.targets.at("all").depends_on.size(), 3u);
+}
+
+TEST(ProjectLoaderTest, AQualifiedDependencyIsNoPartOfACycleInItsOwnProject) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.a]\ncommand = \"x\"\ndepends_on = [\"core/a\", \"core/b\"]\n"
+                                       "[targets.b]\ncommand = \"x\"\ndepends_on = [\"a\"]\n");
+
+    EXPECT_EQ(project.targets.size(), 2u);
 }
 
 // Files that cannot be read or parsed
@@ -539,6 +609,67 @@ TEST(ProjectLoaderTest, RejectsADependencyListedTwiceAtTheSecondEntry) {
                                          "[targets.b]\ncommand = \"x\"\ndepends_on = [\"a\", \"a\"]\n");
 
     EXPECT_EQ(problems, std::vector<std::string>{"9:20: depends_on lists 'a' more than once"});
+}
+
+TEST(ProjectLoaderTest, RejectsMalformedQualifiedDependenciesAtTheEntry) {
+    const TempDir temp;
+
+    for (const std::string entry : {"/build", "core/", "/", "a/b/c", "core/Build", "Core/build"}) {
+        EXPECT_EQ(targetProblems(temp, "[targets.build]\ncommand = \"x\"\ndepends_on = [\"" + entry + "\"]\n"),
+                  std::vector<std::string>{"7:15: invalid dependency '" + entry + "': expected <target> or <project>/<target>"});
+    }
+}
+
+TEST(ProjectLoaderTest, AnInvalidDependencyWithoutASlashIsAnUnknownTarget) {
+    const TempDir temp;
+
+    EXPECT_EQ(targetProblems(temp, "[targets.build]\ncommand = \"x\"\ndepends_on = [\"\", \"No Pe\"]\n"),
+              (std::vector<std::string>{"7:15: depends_on names unknown target ''", "7:19: depends_on names unknown target 'No Pe'"}));
+}
+
+TEST(ProjectLoaderTest, RejectsAQualifiedDependencyOnItsOwnProject) {
+    const TempDir temp;
+
+    // An existing Target, the Target itself, and one that doesn't exist.
+    const auto problems = targetProblems(temp,
+                                         "[targets.test]\ncommand = \"x\"\ndepends_on = [\"notch/build\", \"notch/test\", \"notch/nope\"]\n"
+                                         "[targets.build]\ncommand = \"x\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "7:15: depends_on names this project's own target 'notch/build': write 'build'",
+                                "7:30: depends_on names this project's own target 'notch/test': write 'test'",
+                                "7:44: depends_on names this project's own target 'notch/nope': write 'nope'",
+                        }));
+}
+
+TEST(ProjectLoaderTest, ARepeatedQualifiedDependencyIsOnlyReportedAsRepeated) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp,
+                                         "[targets.test]\ncommand = \"x\"\n"
+                                         "depends_on = [\n\"core/build\",\n\"core/build\",\n\"core/\",\n\"core/\",\n\"notch/x\",\n\"notch/x\",\n]\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "9:1: depends_on lists 'core/build' more than once",
+                                "10:1: invalid dependency 'core/': expected <target> or <project>/<target>",
+                                "11:1: depends_on lists 'core/' more than once",
+                                "12:1: depends_on names this project's own target 'notch/x': write 'x'",
+                                "13:1: depends_on lists 'notch/x' more than once",
+                        }));
+}
+
+TEST(ProjectLoaderTest, AMissingProjectNameAddsNoProblemsForQualifiedDependencies) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, "[project]\nversion = \"0.1.0\"\n[targets.build]\ncommand = \"x\"\ndepends_on = [\"core/build\"]\n"),
+              std::vector<std::string>{"1:1: [project] is missing required key 'name'"});
+}
+
+TEST(ProjectLoaderTest, AnInvalidProjectNameAddsNoProblemsForQualifiedDependencies) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, "[project]\nname = \"App\"\nversion = \"0.1.0\"\n[targets.build]\ncommand = \"x\"\ndepends_on = [\"app/build\"]\n"),
+              std::vector<std::string>{"2:8: invalid project name 'App': use lowercase letters, digits, '-' and '_', starting with a letter or digit"});
 }
 
 TEST(ProjectLoaderTest, ATargetWithAnInvalidNameCountsAsDeclared) {

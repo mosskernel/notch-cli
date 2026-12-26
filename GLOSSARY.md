@@ -34,12 +34,13 @@ doesn't follow it are skipped when versioning.
 
 ## Dependency
 
-A Target that must run before another Target. A Target lists its Dependencies by
-name in `depends_on`.
+A Target that must run before another Target. A Target lists its Dependencies in
+`depends_on`, by name, or by qualified name when they are in another Project of
+the Workspace.
 
 - **Avoid:** prerequisite, requirement
-- **In code:** `Target::depends_on` in `src/notch/project.h`
-- **See also:** [Target](#target)
+- **In code:** `Dependency`, `Target::depends_on` in `src/notch/project.h`
+- **See also:** [Qualified name](#qualified-name), [Target](#target)
 
 ## Discovery
 
@@ -52,12 +53,22 @@ holds `.git`), or at the filesystem root.
 - **In code:** `findProjectFile` in `src/notch/project.h`
 - **See also:** [Project file](#project-file), [Project root](#project-root)
 
+## Member
+
+A Project that belongs to a Workspace, because the Workspace file lists its folder
+or a pattern that matches it. Member order is the order the file gives them.
+
+- **Avoid:** package, subproject, child
+- **In code:** `Workspace::projects` in `src/notch/workspace.h`, `memberFolders` in `src/notch/workspace_members.h`
+- **See also:** [Project](#project), [Workspace](#workspace)
+
 ## Project
 
 A codebase that notch manages. It has a name, a Version, and a set of Targets,
 all declared in its Project file.
 
-- **Avoid:** workspace, repo (a git repository can hold a Project but is not one)
+- **Avoid:** workspace (a [Workspace](#workspace) is a group of Projects), repo (a git
+  repository can hold a Project but is not one)
 - **In code:** `Project` in `src/notch/project.h`
 - **See also:** [Project file](#project-file), [Target](#target)
 
@@ -75,9 +86,18 @@ The `notch.toml` file that declares a Project: its `[project]` table and its
 The folder that holds the Project file. A Target's `cwd` is relative to the
 Project root.
 
-- **Avoid:** base dir, workspace root
+- **Avoid:** base dir, workspace root (the folder that holds the Workspace file)
 - **In code:** `Project::root` in `src/notch/project.h`
 - **See also:** [Project file](#project-file)
+
+## Qualified name
+
+A Target's name with its Project's name in front, `<project>/<target>`, such as
+`core/build`. It names a Target in any Project of the Workspace.
+
+- **Avoid:** full name, path, target reference
+- **In code:** `QualifiedName`, `parseQualifiedName` in `src/notch/qualified_name.h`
+- **See also:** [Target](#target), [Workspace](#workspace)
 
 ## Release
 
@@ -167,3 +187,21 @@ starts counting commits; without one, every commit counts.
 - **Avoid:** release tag, baseline
 - **In code:** `versionTag` in `src/notch/versioning.h`
 - **See also:** [Release](#release), [Version](#version)
+
+## Workspace
+
+A group of Projects that notch can run together and whose Targets can depend on
+each other. The Projects may share a git repository or each have their own.
+
+- **Avoid:** monorepo, multirepo (both describe repositories, not the group), solution
+- **In code:** `Workspace` in `src/notch/workspace.h`
+- **See also:** [Member](#member), [Workspace file](#workspace-file)
+
+## Workspace file
+
+The `notch-workspace.toml` file that declares a Workspace by listing its Members.
+The folder that holds it is the Workspace root.
+
+- **Avoid:** workspace config, manifest
+- **In code:** `kWorkspaceFileName`, `findWorkspaceFile`, `loadWorkspace` in `src/notch/workspace.h`
+- **See also:** [Project file](#project-file), [Workspace](#workspace)

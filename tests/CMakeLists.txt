@@ -24,15 +24,24 @@ add_executable(notch_tests
     project_test.cc
     project_version_test.cc
     process_support_test.cc
+    qualified_name_test.cc
     release_end_to_end_test.cc
     run_command_test.cc
     run_end_to_end_test.cc
     run_order_test.cc
     runner_test.cc
     target_arguments_test.cc
+    target_selection_test.cc
     version_command_test.cc
     version_end_to_end_test.cc
     versioning_test.cc
+    workspace_command_test.cc
+    workspace_discovery_test.cc
+    workspace_end_to_end_test.cc
+    workspace_loader_test.cc
+    workspace_members_test.cc
+    workspace_printer_test.cc
+    workspace_test.cc
 )
 if(WIN32)
     target_sources(notch_tests PRIVATE process_windows_test.cc)

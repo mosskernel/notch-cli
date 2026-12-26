@@ -60,11 +60,18 @@ add_library(notch_core STATIC
     src/notch/project_rules.cc
     src/notch/project_version.cc
     src/notch/process_support.cc
+    src/notch/qualified_name.cc
     src/notch/run_order.cc
     src/notch/runner.cc
     src/notch/target_arguments.cc
+    src/notch/target_selection.cc
+    src/notch/toml_reader.cc
     src/notch/version_command.cc
     src/notch/versioning.cc
+    src/notch/workspace.cc
+    src/notch/workspace_loader.cc
+    src/notch/workspace_members.cc
+    src/notch/workspace_printer.cc
 )
 if(WIN32)
     target_sources(notch_core PRIVATE src/notch/process_windows.cc)

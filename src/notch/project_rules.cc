@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <string_view>
 
 namespace notch {
@@ -121,7 +122,8 @@ bool isBlankStep(std::string_view step) {
 }
 
 std::optional<std::filesystem::path> normalizeCwd(std::string_view cwd) {
-    const std::filesystem::path path(cwd);
+    // A path made from a plain string would be read in the ANSI code page on Windows.
+    const std::filesystem::path path(std::u8string(cwd.begin(), cwd.end()));
     if (path.has_root_path()) return std::nullopt;
 
     std::filesystem::path normal = path.lexically_normal();

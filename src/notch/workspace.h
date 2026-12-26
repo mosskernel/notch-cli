@@ -1,0 +1,86 @@
+#ifndef NOTCH_WORKSPACE_H_
+#define NOTCH_WORKSPACE_H_
+
+#include <filesystem>
+#include <optional>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+#include "notch/project.h"
+
+namespace notch {
+
+// The file name findWorkspaceFile looks for.
+constexpr std::string_view kWorkspaceFileName = "notch-workspace.toml";
+
+// A group of Projects, its Members, as declared in its Workspace file. In one
+// that loadWorkspace returned, every Dependency names an existing Target, and
+// no Dependencies form a cycle, also across Projects.
+struct Workspace {
+    std::filesystem::path file;     // absolute, normalized path of the Workspace file
+    std::filesystem::path root;     // file.parent_path()
+    std::vector<Project> projects;  // the Members, in Member order, names unique; may be empty
+};
+
+// Thrown by loadWorkspace. what() is the first diagnostic's text, as
+// formatDiagnostic writes it.
+class WorkspaceError : public std::runtime_error {
+public:
+    // Keeps the given order, unlike ProjectError, because the diagnostics can
+    // be about several files. Throws std::invalid_argument when diagnostics is
+    // empty.
+    explicit WorkspaceError(std::vector<Diagnostic> diagnostics);
+
+    // Every problem found, in the order to print them. Never empty.
+    const std::vector<Diagnostic> &diagnostics() const;
+
+private:
+    std::vector<Diagnostic> diagnostics_;
+};
+
+// Searches start, then each parent folder up to the filesystem root, for
+// kWorkspaceFileName. The nearest one wins. Unlike findProjectFile, it doesn't
+// stop at a folder that holds .git, because Members can be repositories of
+// their own. Only a regular file, or a symlink to one, counts; a folder with
+// that name is passed over. The file isn't read, so one without read permission
+// is still found, and loadWorkspace reports it. start must be absolute, and need
+// not exist. Parents are taken from its text, so normalize a start that holds
+// "..". Returns the absolute path of the file, or std::nullopt when there isn't
+// one.
+std::optional<std::filesystem::path> findWorkspaceFile(const std::filesystem::path &start);
+
+// Reads, parses and validates the Workspace file at file, which may be relative
+// to the current folder, and loads every Member.
+//
+// Members come in the order of the entries of workspace.members, and one
+// pattern's matches as memberFolders sorts them. Folders that are the same on
+// disk, also through a symlink, count once, at the first place and with the
+// first spelling. A Member's Project::file is <root>/<folder>/notch.toml,
+// normalized, so its root lies inside the Workspace root as spelled.
+//
+// Throws WorkspaceError when something is wrong. The checks run in stages; a
+// stage with problems reports them all and ends the load:
+// 1. The Workspace file itself, sorted with sortByPosition: a syntax error, an
+//    unknown key, or a missing or mistyped [workspace] or members, with the
+//    messages of spec 0001, and for each entry of members the problem that
+//    memberFolders gives, at the entry. A file that can't be read gives
+//    "cannot read <file>: <reason>", with an empty Diagnostic::file.
+// 2. The Members' Project files: every diagnostic of each one's ProjectError,
+//    in Member order.
+// 3. Names: "project name '<name>' is already used by <path of the first
+//    notch.toml>", without a position, in the later Member's file.
+// 4. Dependencies in other Projects, by Member order, then position:
+//    "depends_on names unknown project '<project>'" or "depends_on names
+//    unknown target '<project>/<target>'", at the entry.
+// 5. Cycles across Projects: "dependency cycle: app/build -> core/build ->
+//    app/build", each starting with its first qualified name, compared as text,
+//    byte by byte (which is not QualifiedName's own order), and at most one per
+//    first Target, as findDependencyCycles gives them. Each is at the entry in
+//    its first Target that leads to the second, and they come in the Member
+//    order of their first Target, then by position.
+Workspace loadWorkspace(const std::filesystem::path &file);
+
+}  // namespace notch
+
+#endif  // NOTCH_WORKSPACE_H_

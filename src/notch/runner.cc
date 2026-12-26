@@ -8,24 +8,26 @@
 #include "notch/cli.h"
 #include "notch/process.h"
 #include "notch/project.h"
+#include "notch/qualified_name.h"
 #include "notch/target_arguments.h"
 
 namespace notch {
 namespace {
 
 // Runs every Step of target in order, the last one with args, stopping at the
-// first that does not exit 0 and writing its failure line to log. Returns
-// kExitOk, kExitTargetFailed or kExitInterrupted.
-int runTarget(const Project &project, const Target &target, std::span<const std::string> args,
-              const Shell &shell, std::ostream &log) {
-    const std::string failed = "notch: target '" + target.name + "' failed: ";
+// first that does not exit 0 and writing its failure line to log. Every line
+// calls the Target shown_name. Returns kExitOk, kExitTargetFailed or
+// kExitInterrupted.
+int runTarget(const Project &project, const Target &target, const std::string &shown_name,
+              std::span<const std::string> args, const Shell &shell, std::ostream &log) {
+    const std::string failed = "notch: target '" + shown_name + "' failed: ";
 
     for (std::size_t index = 0; index < target.steps.size(); ++index) {
         const std::size_t number = index + 1;
         const bool is_last = number == target.steps.size();
         const std::string step = is_last ? appendArguments(shell.kind, target.steps[index], args) : target.steps[index];
 
-        log << "> " << target.name << ": " << step << '\n'
+        log << "> " << shown_name << ": " << step << '\n'
             << std::flush;
 
         StepResult result{StepResult::End::kExited, 0};
@@ -60,13 +62,15 @@ int runTarget(const Project &project, const Target &target, std::span<const std:
 
 }  // namespace
 
-int runTargets(const Project &project, std::span<const std::string> targets,
-               std::span<const std::string> args, const Shell &shell, std::ostream &log) {
-    for (const std::string &name : runOrder(project, targets)) {
+int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
+               std::span<const std::string> args, NameStyle style, const Shell &shell, std::ostream &log) {
+    for (const QualifiedName &name : runOrder(projects, targets)) {
         const bool gets_args = !args.empty() && name == targets.front();
         const std::span<const std::string> target_args = gets_args ? args : std::span<const std::string>{};
 
-        const int code = runTarget(project, project.targets.at(name), target_args, shell, log);
+        const Project &project = *projectNamed(projects, name.project);
+        const std::string shown_name = style == NameStyle::kQualified ? formatQualifiedName(name) : name.target;
+        const int code = runTarget(project, project.targets.at(name.target), shown_name, target_args, shell, log);
         if (code != kExitOk) return code;
     }
 
