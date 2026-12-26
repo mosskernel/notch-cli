@@ -245,6 +245,36 @@ Members, the header is `projects: none`.
   arguments go to exactly one Target.
 - **Assumption:** a Project below a Workspace file but not a Member can't use the
   Workspace, so its name can't clash with a Member's.
+- **Reading, `*`:** as in a shell, a folder name that starts with `.` matches only a
+  pattern part that itself starts with `.`. Matching is case-sensitive, matches
+  are sorted folder name by folder name, and a folder that can't be listed
+  matches nothing.
+- **Reading, one folder:** entries that lead to the same folder on disk count once,
+  also through a symlink, so a link next to a Member in `libs/*` isn't a name clash.
+  The first spelling is the one printed.
+- **Reading, one problem per entry:** a `members` entry gets only the first message
+  that applies, in the order of the table. In `depends_on`, spec 0001's self and
+  repeated checks come first, then malformed, then the Project's own name, then
+  unknown Target. An entry without `/` is never a malformed qualified name.
+- **Reading, cycles:** spec 0001's rule of one cycle per first Target applies. "First"
+  compares qualified names as text, byte by byte. Cycles are reported in the
+  Member order of their first Target, then by position.
+- **Reading, unknown names come before a Dependency's Workspace.** With only plain
+  names, an unknown one exits 2 without the Workspace being read, even when another
+  name needs it. With a qualified name, the Workspace is loaded first, then every
+  unknown name is reported in the order given.
+- **Reading, not a Member:** this is checked after the Workspace loads, so the
+  Workspace's own problems come first. The current Project is a Member when its
+  Project file is a Member's `notch.toml`, compared on disk; another file in a
+  Member's folder, given with `--file`, is not.
+- **Reading, the missing Workspace message** names the first Target in the Run order
+  whose Dependency is in another Project, and only that one.
+- **Reading, `--file` without a current Project:** only its folder is used, also for
+  `notch workspace`. The file itself isn't read and need not exist.
+- **Reading, usage errors:** arguments are checked left to right for unknown options
+  and a second `--all`, then for a missing name, then the other `--all` errors.
+  With `--all`, any name that holds `/` counts as qualified.
+- **Reading, `notch workspace`** pads Target names per Project, as `notch project` does.
 
 ## Acceptance criteria
 
