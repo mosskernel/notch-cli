@@ -40,7 +40,7 @@ History readHistory(const std::filesystem::path &git, const Project &project) {
         history.since = tag;
     }
 
-    history.commits = commitsSince(git, project.root, history.since);
+    history.commits = commitsSince(git, project.root, history.since, nestedProjectFolders(git, project.root));
     return history;
 }
 

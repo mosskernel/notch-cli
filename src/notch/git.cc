@@ -101,19 +101,6 @@ std::string literalPathspec(const std::filesystem::path &path) {
     return ":(literal)" + std::string(utf8.begin(), utf8.end());
 }
 
-// The work tree's top folder, with symlinks resolved.
-std::filesystem::path workTreeTop(const std::filesystem::path &git, const std::filesystem::path &root) {
-    const CapturedResult result = runGit(git, root, {"rev-parse", "--show-toplevel"});
-    if (result.exit_code != 0) throw commandFailed("rev-parse", result);
-
-    const std::string top = withoutFinalNewline(result.out);
-    std::error_code error;
-    std::filesystem::path canonical = std::filesystem::canonical(std::u8string(top.begin(), top.end()), error);
-    if (error) throw commandFailed("rev-parse", top + ": " + error.message());
-
-    return canonical;
-}
-
 // Whether file is somewhere in folder. Both are absolute, without symlinks.
 bool isInside(const std::filesystem::path &file, const std::filesystem::path &folder) {
     const std::filesystem::path relative = file.lexically_relative(folder);
@@ -168,12 +155,29 @@ void requireCommits(const std::filesystem::path &git, const std::filesystem::pat
     if (!resolvesToCommit(git, root, "HEAD")) throw GitError("the repository has no commits");
 }
 
+std::filesystem::path workTreeTop(const std::filesystem::path &git, const std::filesystem::path &root) {
+    const CapturedResult result = runGit(git, root, {"rev-parse", "--show-toplevel"});
+    if (result.exit_code != 0) throw commandFailed("rev-parse", result);
+
+    const std::string top = withoutFinalNewline(result.out);
+    std::error_code error;
+    std::filesystem::path canonical = std::filesystem::canonical(std::u8string(top.begin(), top.end()), error);
+    if (error) throw commandFailed("rev-parse", top + ": " + error.message());
+
+    return canonical;
+}
+
+std::vector<std::filesystem::path> nestedProjectFolders(const std::filesystem::path & /*git*/, const std::filesystem::path & /*root*/) {
+    return {};
+}
+
 bool tagNamesCommit(const std::filesystem::path &git, const std::filesystem::path &root, std::string_view tag) {
     return resolvesToCommit(git, root, "refs/tags/" + std::string(tag));
 }
 
 std::vector<Commit> commitsSince(const std::filesystem::path &git, const std::filesystem::path &root,
-                                 const std::optional<std::string> &since) {
+                                 const std::optional<std::string> &since,
+                                 std::span<const std::filesystem::path> /*excluded*/) {
     const std::string range = since ? "refs/tags/" + *since + "..HEAD" : "HEAD";
 
     // The --no options and the encoding override the user's configuration,

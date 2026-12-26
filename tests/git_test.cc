@@ -208,7 +208,7 @@ TEST(GitTest, CommitsSinceNothingListsEveryCommitNewestFirst) {
     const std::string second = repository.commit("fix: b");
     const std::string third = repository.commit("docs: c");
 
-    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt);
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt, {});
 
     ASSERT_EQ(commits.size(), 3u);
     EXPECT_EQ(commits[0].hash, third);
@@ -224,7 +224,7 @@ TEST(GitTest, CommitsSinceATagLeavesOutTheTaggedCommitAndOlder) {
     repository.tag("v0.1.0");
     repository.commit("fix: y");
 
-    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), "v0.1.0");
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), "v0.1.0", {});
 
     EXPECT_EQ(messagesOf(commits), Messages{"fix: y"});
 }
@@ -234,7 +234,7 @@ TEST(GitTest, CommitsSinceATagOnHeadIsEmpty) {
     repository.commit("feat: a");
     repository.tag("v0.1.0");
 
-    EXPECT_TRUE(commitsSince(findGit(), repository.dir().path(), "v0.1.0").empty());
+    EXPECT_TRUE(commitsSince(findGit(), repository.dir().path(), "v0.1.0", {}).empty());
 }
 
 TEST(GitTest, CommitsSinceUsesTheTagWhenABranchHasItsName) {
@@ -244,7 +244,7 @@ TEST(GitTest, CommitsSinceUsesTheTagWhenABranchHasItsName) {
     repository.commit("fix: b");
     repository.git({"branch", "v0.1.0"});
 
-    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), "v0.1.0");
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), "v0.1.0", {});
 
     EXPECT_EQ(messagesOf(commits), Messages{"fix: b"});
 }
@@ -257,7 +257,7 @@ TEST(GitTest, MessagesAreKeptWhole) {
     repository.commit("");
     repository.commit(non_ascii);
 
-    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt);
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt, {});
 
     EXPECT_EQ(messagesOf(commits), (Messages{non_ascii, "", multi_line}));
 }
@@ -268,7 +268,7 @@ TEST(GitTest, MessagesAreUtf8WhateverTheConfiguredEncodings) {
     repository.git({"config", "i18n.logOutputEncoding", "ISO-8859-1"});
     repository.commit("fix: caf\xE9");
 
-    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt);
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt, {});
 
     EXPECT_EQ(messagesOf(commits), Messages{"fix: caf\xC3\xA9"});
 }
@@ -278,7 +278,7 @@ TEST(GitTest, OnlyCommitsThatChangeTheProjectRootCount) {
     repository.commit("fix: in app", "app/y");
     repository.commit("feat: in lib", "lib/x");
 
-    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path() / "app", std::nullopt);
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path() / "app", std::nullopt, {});
 
     EXPECT_EQ(messagesOf(commits), Messages{"fix: in app"});
 }
@@ -288,7 +288,7 @@ TEST(GitTest, NoCommitCountsWhenOnlyOtherFoldersChanged) {
     repository.commit("feat: in lib", "lib/x");
     const std::filesystem::path app = repository.dir().mkdir("app");
 
-    EXPECT_TRUE(commitsSince(findGit(), app, std::nullopt).empty());
+    EXPECT_TRUE(commitsSince(findGit(), app, std::nullopt, {}).empty());
 }
 
 TEST(GitTest, AMergedBranchCountsWhenTheOtherSideHadItsChange) {
@@ -301,7 +301,7 @@ TEST(GitTest, AMergedBranchCountsWhenTheOtherSideHadItsChange) {
     repository.commit("fix: on main", "same.txt");
     repository.git({"merge", "--quiet", "--no-ff", "-m", "Merge branch 'side'", "side"});
 
-    const Messages messages = messagesOf(commitsSince(findGit(), repository.dir().path(), "v0.1.0"));
+    const Messages messages = messagesOf(commitsSince(findGit(), repository.dir().path(), "v0.1.0", {}));
 
     EXPECT_EQ(std::count(messages.begin(), messages.end(), "feat: on side"), 1);
     EXPECT_EQ(std::count(messages.begin(), messages.end(), "fix: on main"), 1);
@@ -318,7 +318,7 @@ TEST(GitTest, OnlyTheSquashCommitOfASquashMergeCounts) {
     repository.git({"merge", "--quiet", "--squash", "side"});
     repository.commit("fix: squashed");
 
-    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), "v0.1.0");
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), "v0.1.0", {});
 
     EXPECT_EQ(messagesOf(commits), Messages{"fix: squashed"});
 }
@@ -335,7 +335,7 @@ TEST(GitTest, ALinkedWorktreeHasItsOwnHead) {
     EXPECT_NO_THROW(requireWorkTree(findGit(), worktree));
     EXPECT_NO_THROW(requireCommits(findGit(), worktree));
     EXPECT_TRUE(tagNamesCommit(findGit(), worktree, "v0.1.0"));
-    EXPECT_EQ(messagesOf(commitsSince(findGit(), worktree, std::nullopt)), Messages{"feat: a"});
+    EXPECT_EQ(messagesOf(commitsSince(findGit(), worktree, std::nullopt, {})), Messages{"feat: a"});
 }
 
 TEST(GitTest, LogFollowInTheConfigurationDoesNotHideMergeCommits) {
@@ -347,7 +347,7 @@ TEST(GitTest, LogFollowInTheConfigurationDoesNotHideMergeCommits) {
     repository.git({"merge", "--quiet", "--no-ff", "-m", "feat: merge side", "side"});
     repository.git({"config", "log.follow", "true"});
 
-    const Messages messages = messagesOf(commitsSince(findGit(), repository.dir().path(), std::nullopt));
+    const Messages messages = messagesOf(commitsSince(findGit(), repository.dir().path(), std::nullopt, {}));
 
     EXPECT_EQ(std::count(messages.begin(), messages.end(), "feat: merge side\n"), 1);
 }
@@ -370,7 +370,7 @@ TEST(GitTest, LogShowSignatureInTheConfigurationChangesNothing) {
     repository.git({"reset", "--quiet", "--hard", hash});
     repository.git({"config", "log.showSignature", "true"});
 
-    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt);
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt, {});
 
     ASSERT_EQ(commits.size(), 1u);
     EXPECT_EQ(commits[0].hash, hash);
@@ -380,7 +380,7 @@ TEST(GitTest, LogShowSignatureInTheConfigurationChangesNothing) {
 TEST(GitTest, AFailingGitLogKeepsGitsReason) {
     const TestRepository repository;
 
-    const std::string error = errorOf([&] { commitsSince(findGit(), repository.dir().path(), std::nullopt); });
+    const std::string error = errorOf([&] { commitsSince(findGit(), repository.dir().path(), std::nullopt, {}); });
 
     EXPECT_TRUE(error.starts_with("git log failed: fatal: ")) << error;
 }
