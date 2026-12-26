@@ -231,6 +231,24 @@ TEST_F(WorkspaceMembersTest, MatchesAFolderNameOutsideTheAnsiCodePage) {
     expectFolders("libs/*", {folder});
 }
 
+// Entries are UTF-8. They are spelled as bytes here, and folders as u8 text, so
+// that neither depends on the code page the compiler or Windows uses.
+
+TEST_F(WorkspaceMembersTest, APathIsReadAsUtf8) {
+    const std::filesystem::path folder = std::filesystem::path("libs") / u8"gr\u00f6\u00df";
+    addProject(folder);
+
+    expectFolders("libs/gr\xC3\xB6\xC3\x9F", {folder});
+}
+
+TEST_F(WorkspaceMembersTest, TheTextOfAPatternIsReadAsUtf8) {
+    const std::filesystem::path folder = std::filesystem::path(u8"b\u00fcro") / u8"gr\u00f6\u00df-a";
+    addProject(folder);
+    addProject(std::filesystem::path(u8"b\u00fcro") / "other");
+
+    expectFolders("b\xC3\xBCro/gr\xC3\xB6*", {folder});
+}
+
 // Links and permissions.
 
 TEST_F(WorkspaceMembersTest, FollowsASymlinkToAFolder) {

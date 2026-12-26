@@ -158,6 +158,18 @@ TEST_F(RunEndToEndTest, StepsRunInTheRootOrTheTargetsCwdWhenStartedInASubfolder)
 #endif
 }
 
+TEST_F(RunEndToEndTest, AStepRunsInACwdOutsideTheAnsiCodePage) {
+    // The same name as u8 text and as UTF-8 bytes, so that neither depends on a code page.
+    const std::filesystem::path folder = dir_.mkdir(u8"\u4e2d\u0416");
+    writeProject("[targets.t]\ncommand = \"echo ran > marker.txt\"\ncwd = \"\xE4\xB8\xAD\xD0\x96\"\n");
+    const ScopedCurrentPath current(dir_.path());
+
+    const Result result = runNotch({"run", "t"});
+
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_TRUE(std::filesystem::exists(folder / "marker.txt"));
+}
+
 TEST_F(RunEndToEndTest, ASuccessfulRunWritesNothingToOutAndOnlyEchoLinesToErr) {
     writeProject(
             "[targets.a]\ncommand = \"echo a > a.txt\"\n"

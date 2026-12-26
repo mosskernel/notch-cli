@@ -181,6 +181,15 @@ TEST(ProjectLoaderTest, NormalizesCwd) {
     }
 }
 
+TEST(ProjectLoaderTest, ReadsCwdAsUtf8) {
+    const TempDir temp;
+
+    // Spelled as bytes and as u8 text, so that neither depends on a code page.
+    const Project project = loadTarget(temp, "[targets.build]\ncommand = \"make\"\ncwd = \"gr\xC3\xB6\xC3\x9F\"\n");
+
+    EXPECT_EQ(project.targets.at("build").cwd, std::filesystem::path(u8"gr\u00f6\u00df"));
+}
+
 TEST(ProjectLoaderTest, AcceptsAnEmptyCwdAsTheProjectRoot) {
     const TempDir temp;
 
