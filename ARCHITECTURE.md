@@ -35,8 +35,8 @@ in several `.cc` files.
 
 - [`cli.h`](src/notch/cli.h) / `cli.cc`: parses the command line, dispatches the
   Subcommands and defines every exit code. Depends on all the modules below.
-- [`project.h`](src/notch/project.h): the `Project`, `Target` and `Diagnostic` types and
-  `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
+- [`project.h`](src/notch/project.h): the `Project`, `Target`, `Dependency` and
+  `Diagnostic` types and `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
   (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate) and
   `project_version.cc` (`withVersion`: replaces only the Version's bytes).
 - [`workspace.h`](src/notch/workspace.h): the `Workspace` type and `WorkspaceError`.

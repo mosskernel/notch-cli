@@ -39,7 +39,7 @@ A Target that must run before another Target. A Target lists its Dependencies in
 the Workspace.
 
 - **Avoid:** prerequisite, requirement
-- **In code:** `Target::depends_on` in `src/notch/project.h`
+- **In code:** `Dependency`, `Target::depends_on` in `src/notch/project.h`
 - **See also:** [Qualified name](#qualified-name), [Target](#target)
 
 ## Discovery
