@@ -257,5 +257,125 @@ TEST_F(RunnerTest, ALastStepThatFailsWithArgumentsLogsItsNumberAndCode) {
     EXPECT_EQ(log_.str(), "> t: true\n> t: sh -c 'exit 3' x\nnotch: target 't' failed: step 2 exited with 3\n");
 }
 
+// Runs Targets of two Projects, app and core, each rooted in a TempDir of its
+// own, naming them as a run that uses the Workspace does.
+class RunnerAcrossProjectsTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        if (findShell().kind == ShellKind::kCmd) GTEST_SKIP() << "these Steps use sh syntax";
+
+        projects_ = {projectIn(app_root_, "app"), projectIn(core_root_, "core")};
+    }
+
+    // Adds target to app.
+    void addToApp(const Target &target) { projects_.at(0).targets[target.name] = target; }
+
+    // Adds target to core.
+    void addToCore(const Target &target) { projects_.at(1).targets[target.name] = target; }
+
+    // Runs targets with the Target arguments args, keeping the log in log_.
+    // Returns the exit code.
+    int runNamed(const std::vector<QualifiedName> &targets, const Names &args = {}) {
+        return runTargets(projects_, targets, args, NameStyle::kQualified, findShell(), log_);
+    }
+
+    TempDir app_root_;
+    TempDir core_root_;
+    std::vector<Project> projects_;
+    std::ostringstream log_;
+
+private:
+    // A Project called name, without Targets, rooted in folder.
+    static Project projectIn(const TempDir &folder, const std::string &name) {
+        Project project;
+        project.file = folder.path() / "notch.toml";
+        project.root = folder.path();
+        project.name = name;
+        project.version = "1.0.0";
+
+        return project;
+    }
+};
+
+TEST_F(RunnerAcrossProjectsTest, EachTargetRunsInItsOwnProjectsFolder) {
+    core_root_.mkdir("sub");
+    addToApp({"build", "", {"echo app > here.txt"}, {}, {}, {{"core", "build"}}});
+    addToCore({"build", "", {"echo core > here.txt"}, "sub", {}, {}});
+
+    const int code = runNamed({{"app", "build"}});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(readFile(app_root_.path() / "here.txt"), "app\n");
+    EXPECT_EQ(readFile(core_root_.path() / "sub" / "here.txt"), "core\n");
+}
+
+TEST_F(RunnerAcrossProjectsTest, EachTargetGetsOnlyItsOwnEnv) {
+    addToApp({"build", "", {"echo \"$NOTCH_A-$NOTCH_B\" > env.txt"}, {}, {{"NOTCH_A", "app"}}, {{"core", "build"}}});
+    addToCore({"build", "", {"echo \"$NOTCH_A-$NOTCH_B\" > env.txt"}, {}, {{"NOTCH_B", "core"}}, {}});
+
+    const int code = runNamed({{"app", "build"}});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(readFile(app_root_.path() / "env.txt"), "app-\n");
+    EXPECT_EQ(readFile(core_root_.path() / "env.txt"), "-core\n");
+}
+
+TEST_F(RunnerAcrossProjectsTest, EveryEchoHasTheQualifiedName) {
+    addToApp({"generate", "", {"true"}, {}, {}, {}});
+    addToApp({"build", "", {"true"}, {}, {}, {{"", "generate"}, {"core", "build"}}});
+    addToCore({"build", "", {"true"}, {}, {}, {}});
+
+    const int code = runNamed({{"app", "build"}});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(log_.str(), "> app/generate: true\n> core/build: true\n> app/build: true\n");
+}
+
+TEST_F(RunnerAcrossProjectsTest, AFailureInOneProjectNamesItAndStopsTheOthers) {
+    addToApp({"build", "", {"echo never > here.txt"}, {}, {}, {{"core", "build"}}});
+    addToCore({"build", "", {"exit 2"}, {}, {}, {}});
+
+    const int code = runNamed({{"app", "build"}});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_FALSE(std::filesystem::exists(app_root_.path() / "here.txt"));
+    EXPECT_EQ(log_.str(), "> core/build: exit 2\nnotch: target 'core/build' failed: step 1 exited with 2\n");
+}
+
+TEST_F(RunnerAcrossProjectsTest, AStepThatCannotRunIsLoggedWithTheQualifiedName) {
+    addToCore({"build", "", {"true"}, "missing", {}, {}});
+
+    const int code = runNamed({{"core", "build"}});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    const std::string expected = "> core/build: true\nnotch: target 'core/build' failed: cannot run step 1: ";
+    EXPECT_EQ(log_.str().substr(0, expected.size()), expected);
+}
+
+TEST_F(RunnerAcrossProjectsTest, AStepKilledByASignalIsLoggedWithTheQualifiedName) {
+#ifdef _WIN32
+    GTEST_SKIP() << "signals are Unix only";
+#else
+    addToCore({"build", "", {"kill -TERM $$"}, {}, {}, {}});
+
+    const int code = runNamed({{"core", "build"}});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(log_.str(), "> core/build: kill -TERM $$\nnotch: target 'core/build' failed: step 1 was killed by signal 15\n");
+#endif
+}
+
+TEST_F(RunnerAcrossProjectsTest, ArgumentsDoNotReachATargetWithTheSameNameInAnotherProject) {
+    addToApp({"test", "", {"echo app > out.txt"}, {}, {}, {}});
+    addToCore({"test", "", {"echo first > first.txt", "echo core > out.txt"}, {}, {}, {{"app", "test"}}});
+
+    const int code = runNamed({{"core", "test"}}, {"-v"});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(readFile(app_root_.path() / "out.txt"), "app\n");
+    EXPECT_EQ(readFile(core_root_.path() / "first.txt"), "first\n");
+    EXPECT_EQ(readFile(core_root_.path() / "out.txt"), "core -v\n");
+}
+
 }  // namespace
 }  // namespace notch
