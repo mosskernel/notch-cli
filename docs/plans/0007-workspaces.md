@@ -183,7 +183,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
   Test that every `Dependency` carries its line and column, also in a multi-line array, and that
   a missing or invalid `project.name` doesn't cause extra diagnostics.
 - **Verify:** `notch run test -- -R '^ProjectLoader'`
-- [ ] Done
+- [x] Done
 
 ### B. Members and the Workspace file are found
 
@@ -203,7 +203,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
     check. Test: from a subfolder of a repository below the Workspace; the nearest of two
     files wins; a folder with that name is skipped; `findProjectFile` is unchanged.
 - **Verify:** `notch run test -- -R '^(WorkspaceMembers|WorkspaceDiscovery|Discovery)'`
-- [ ] Done
+- [x] Done
 
 ### C. A Workspace loads, or reports everything wrong with it
 
@@ -228,7 +228,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
   the rest. Cover same folder twice (`"app"`, `"./app"`, and a symlink, skipped where links
   can't be made), `members = []`, `"."`, and that a problem in one stage hides later stages.
 - **Verify:** `notch run test -- -R '^WorkspaceLoader'`
-- [ ] Done
+- [x] Done
 
 ### D. Runs span Projects
 
@@ -243,7 +243,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
   the same name in another Project. `findOutsideDependency` must find one reached through another Target.
   Build Projects by hand in the tests; no files are loaded.
 - **Verify:** `notch run test -- -R '^(RunOrder|OutsideDependency|Runner)'`
-- [ ] Done
+- [x] Done
 
 ### E. Names select Targets
 
@@ -257,7 +257,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
   has target '<name>'`. Each message appears once (`nope/a nope/b` gives one unknown Project), in
   the order given. Cover no Projects at all.
 - **Verify:** `notch run test -- -R '^TargetSelection'`
-- [ ] Done
+- [x] Done
 
 ### F. A Workspace prints
 
@@ -269,7 +269,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
   `printTargetLines` with four spaces. Cover `projects: none`, a Project without Targets,
   a Target without a description, and that no line ends in a space. Build the `Workspace` by hand.
 - **Verify:** `notch run test -- -R '^WorkspacePrinter'`
-- [ ] Done
+- [x] Done
 
 ### G. The command line understands Workspaces
 
@@ -299,7 +299,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
   commands and with `--file`. The stubs handle a single Project, so every existing `run`
   test must stay green. Integration tests the rest.
 - **Verify:** `notch run test -- -R '^(Cli|RunCommand|RunEndToEnd|WorkspaceCommand)'`
-- [ ] Done
+- [x] Done
 
 ## Integration
 
@@ -321,4 +321,7 @@ first configure there downloads toml++ and GoogleTest. `notch run lint` must pas
 
 ## Deviations
 
-None yet.
+- **Core:** added seven tests for the new shared functions to `tests/project_test.cc` and
+  `tests/project_printer_test.cc`, which the plan doesn't list.
+- **C:** one test covers a bad entry reported at its position, which the `memberFolders` stub
+  could not prove; it passes with B.
