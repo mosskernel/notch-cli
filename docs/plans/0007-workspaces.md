@@ -2,7 +2,7 @@
 
 - **Spec:** [0007](../specs/0007-workspaces.md)
 - **Branch:** `feat/workspaces`
-- **Status:** Approved
+- **Status:** In progress
 
 ## Tree
 
