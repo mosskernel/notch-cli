@@ -72,7 +72,9 @@ std::vector<std::filesystem::path> matchingNames(const std::filesystem::path &fo
     std::filesystem::directory_iterator entry(folder, error);
     for (; !error && entry != std::filesystem::directory_iterator(); entry.increment(error)) {
         const std::filesystem::path name = entry->path().filename();
-        if (matchesPart(part, name.native())) names.push_back(name);
+        if (matchesPart(part, name.native())) {
+            names.push_back(name);
+        }
     }
 
     if (error) return {};

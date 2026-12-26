@@ -52,7 +52,9 @@ Selection selectFromAll(std::span<const std::string_view> names, std::span<const
             found = true;
         }
 
-        if (!found) addProblem(selection, "no project in the workspace has target '" + target + "'");
+        if (!found) {
+            addProblem(selection, "no project in the workspace has target '" + target + "'");
+        }
     }
 
     return selection;
