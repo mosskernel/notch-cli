@@ -8,6 +8,8 @@
 #include <optional>
 #include <system_error>
 
+#include "notch/workspace.h"
+
 namespace notch {
 namespace {
 
@@ -34,6 +36,11 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
         if (isGitMarker(folder / ".git")) return std::nullopt;
         if (folder.parent_path() == folder) return std::nullopt;
     }
+}
+
+// Stub: finds none.
+std::optional<std::filesystem::path> findWorkspaceFile(const std::filesystem::path &) {
+    return std::nullopt;
 }
 
 }  // namespace notch

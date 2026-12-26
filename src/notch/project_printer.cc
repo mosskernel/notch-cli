@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <ostream>
 #include <string>
+#include <string_view>
 
 #include "notch/project.h"
 
@@ -25,16 +26,8 @@ void printTargets(const Project &project, std::ostream &out) {
         return;
     }
 
-    const std::size_t width = longestTargetName(project);
-
     out << "targets:\n";
-    for (const auto &[name, target] : project.targets) {
-        out << "  " << name;
-        if (!target.description.empty()) {
-            out << std::string(width - name.size(), ' ') << "  " << target.description;
-        }
-        out << '\n';
-    }
+    printTargetLines(project, "  ", out);
 }
 
 }  // namespace
@@ -50,6 +43,18 @@ void printProject(const Project &project, std::ostream &out) {
 
     out << '\n';
     printTargets(project, out);
+}
+
+void printTargetLines(const Project &project, std::string_view indent, std::ostream &out) {
+    const std::size_t width = longestTargetName(project);
+
+    for (const auto &[name, target] : project.targets) {
+        out << indent << name;
+        if (!target.description.empty()) {
+            out << std::string(width - name.size(), ' ') << "  " << target.description;
+        }
+        out << '\n';
+    }
 }
 
 }  // namespace notch
