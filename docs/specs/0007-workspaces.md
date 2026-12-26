@@ -1,6 +1,6 @@
 # 0007. Workspaces
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-26
 
 ## Problem
@@ -277,6 +277,11 @@ Members, the header is `projects: none`.
   and a second `--all`, then for a missing name, then the other `--all` errors.
   With `--all`, any name that holds `/` counts as qualified.
 - **Reading, `notch workspace`** pads Target names per Project, as `notch project` does.
+- **Paths are UTF-8 on every platform.** A `members` entry and a Target's `cwd` are read as
+  UTF-8, also on Windows, where they used to be read in the system code page.
+- **Known limitation, Windows:** a Member whose path has characters outside the system code
+  page is found, but notch can't load or print it yet and stops without a message. The
+  cause is older than Workspaces: notch turns paths into narrow text in several places.
 
 ## Acceptance criteria
 
@@ -342,4 +347,4 @@ Command line:
 - [x] `notch workspace` prints the layout above exactly; with an extra argument it
       exits 2.
 - [x] `notch --help` shows `--all`, qualified names and `workspace`.
-- [ ] Every earlier acceptance criterion for a single Project still holds.
+- [x] Every earlier acceptance criterion for a single Project still holds.

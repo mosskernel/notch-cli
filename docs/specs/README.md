@@ -8,4 +8,4 @@
 | [0004 Release with `notch version --release`](0004-release-with-notch-version.md) | Implemented | Lets a developer bump the Version, commit it and create its Version tag in one step, with `notch version --release`. |
 | [0005 Self-hosting](0005-self-hosting.md) | Implemented | Lets contributors and CI build, test and release notch with notch itself, without Nx or Node. |
 | [0006 Pass arguments to a Target](0006-pass-arguments-to-a-target.md) | Implemented | Lets a developer pass arguments to the program a Target runs, with `notch run <target> -- <arg>...`. |
-| [0007 Workspaces](0007-workspaces.md) | Accepted | Lets a developer run Targets across several Projects, in one git repository or many, and make a Target depend on one in another Project. |
+| [0007 Workspaces](0007-workspaces.md) | Implemented | Lets a developer run Targets across several Projects, in one git repository or many, and make a Target depend on one in another Project. |
