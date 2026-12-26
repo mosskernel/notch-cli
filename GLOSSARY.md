@@ -148,6 +148,16 @@ A verb on notch's own command line, such as `notch project`.
 - **In code:** `run` in [`src/notch/cli.cc`](src/notch/cli.cc) dispatches on it
 - **See also:** [Step](#step)
 
+## Tag pattern
+
+What a Project's Version tags look like, with `{version}` where the Version goes,
+such as `core@{version}`. A Project sets it with `tag` in its Project file;
+the default is `v{version}`.
+
+- **Avoid:** tag format, tag prefix
+- **In code:** not built yet ([spec 0008](docs/specs/0008-version-several-projects.md))
+- **See also:** [Version tag](#version-tag)
+
 ## Target
 
 A named task that a Project defines, such as `build`, `test` or `test:unit`.
@@ -180,13 +190,13 @@ and `notch version` rewrites it.
 
 ## Version tag
 
-The git tag `v<Version>` that marks the commit a Version was released from,
-such as `v1.2.0`. The Version tag of the current Version is where versioning
-starts counting commits; without one, every commit counts.
+The git tag that marks the commit a Version was released from, such as `v1.2.0`.
+The Project's Tag pattern gives its name. The Version tag of the current Version
+is where versioning starts counting commits; without one, every commit counts.
 
 - **Avoid:** release tag, baseline
 - **In code:** `versionTag` in `src/notch/versioning.h`
-- **See also:** [Release](#release), [Version](#version)
+- **See also:** [Release](#release), [Tag pattern](#tag-pattern), [Version](#version)
 
 ## Workspace
 
