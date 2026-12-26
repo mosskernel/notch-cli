@@ -4,10 +4,12 @@
 #include <filesystem>
 #include <functional>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 
 #include "notch/project.h"
+#include "notch/workspace.h"
 
 namespace notch {
 
@@ -37,8 +39,9 @@ struct VersionOptions {
 //
 // date is the section's date, as YYYY-MM-DD. Results go to out and problems
 // to err, each problem as "notch: <message>". <hash7> is the first 7
-// characters of a hash, and v<new> is versionTag of the new Version. In order,
-// stopping at the first failure:
+// characters of a hash. <tag> is the Version tag of the current Version and
+// <new tag> that of the new one, both versionTag of project.tag_pattern. In
+// order, stopping at the first failure:
 //
 //  1. Checks with git that project.root is in a repository with commits. A
 //     GitError in this step or steps 2, 3 and 5 is printed; returns kExitGit.
@@ -50,18 +53,25 @@ struct VersionOptions {
 //     - when a tracked file anywhere in the repository has staged or unstaged
 //       changes, "notch: cannot release: tracked files have uncommitted
 //       changes".
-//  3. Reads the commits. With dry_run, prints "notch: skipping <hash7>: not a
+//  3. Reads the commits that change a path under project.root, without those
+//     that change only nested Projects, as nestedProjectFolders finds them. When
+//     <tag> names no commit, every commit counts; if the Tag pattern isn't
+//     v{version} and v<Version> does name one, first prints two lines to err:
+//     "notch: warning: no tag <tag>, but v<Version> exists; counting every
+//     commit" and "notch: if v<Version> is this project's tag, create the missing
+//     one first: git tag <tag> "v<Version>^{commit}"". The warning doesn't change
+//     the exit code. With dry_run, then prints "notch: skipping <hash7>: not a
 //     Conventional Commit: <first line>" to err for each commit that doesn't
 //     parse. Without it, such commits are skipped silently.
 //  4. When no commit asks for a Bump, prints "notch: no releasable commits
-//     since v<Version>", or "... since the first commit" when there is no
-//     Version tag, to err and returns kExitNothingToRelease.
-//  5. With release, when refs/tags/v<new> exists, whatever it points at,
-//     prints "notch: cannot release: tag v<new> already exists" and returns
+//     since <tag>", or "... since the first commit" when <tag> names no commit,
+//     to err and returns kExitNothingToRelease.
+//  5. With release, when refs/tags/<new tag> exists, whatever it points at,
+//     prints "notch: cannot release: tag <new tag> already exists" and returns
 //     kExitReleaseRefused.
 //  6. Prints "<old> -> <new>" to out. With dry_run, also prints a blank line
 //     and the Changelog section, then with release the lines "would commit
-//     chore(release): v<new>" and "would tag v<new>", and returns kExitOk
+//     chore(release): <new tag>" and "would tag <new tag>", and returns kExitOk
 //     without opening the Changelog or calling write_file.
 //  7. Reads both files and builds both new contents, then calls write_file for
 //     the Changelog first and project.file second. A missing Changelog is
@@ -73,15 +83,15 @@ struct VersionOptions {
 //     diagnostics and returns kExitProject; nothing is written then.
 //  8. Without release, returns kExitOk. With release, commits exactly the two
 //     files, each at its writeTarget, with releaseCommitMessage as message, and
-//     prints "committed <hash7> chore(release): v<new>" to out. When that
+//     prints "committed <hash7> chore(release): <new tag>" to out. When that
 //     fails, prints the GitError's output() unchanged, ended with a newline
 //     when it isn't empty and has none, then "notch: <what()>", restores both
 //     files and their index entries, and returns kExitGit.
-//  9. Puts the annotated tag v<new>, with message v<new>, on that commit,
-//     prints "tagged v<new>" to out and returns kExitOk. When that fails,
-//     prints the GitError as in step 8, then "notch: v<new> is committed but
-//     not tagged; finish with: git tag -a v<new> -m v<new> <full hash>", and
-//     returns kExitGit. The commit and both files stay.
+//  9. Puts the annotated tag <new tag>, with its own name as message, on that
+//     commit, prints "tagged <new tag>" to out and returns kExitOk. When that
+//     fails, prints the GitError as in step 8, then "notch: <new tag> is
+//     committed but not tagged; finish with: git tag -a <new tag> -m <new tag>
+//     <full hash>", and returns kExitGit. The commit and both files stay.
 //
 // Restoring gives a file that was written its exact earlier content back
 // through write_file, and removes a Changelog that didn't exist; when the
@@ -95,6 +105,87 @@ struct VersionOptions {
 // The exit codes are in cli.h.
 int runVersion(const Project &project, const VersionOptions &options, std::string_view date,
                const FileWriter &write_file, std::ostream &out, std::ostream &err);
+
+// Runs `notch version --all` or `notch version <project>...`: versions each
+// chosen Project from its own commits, and with options.release releases them,
+// in one commit per repository that carries a Version tag for each.
+//
+// workspace is a loaded Workspace. chosen point into workspace.projects, in
+// Member order, each once. date, options, write_file, out and err are as for
+// runVersion, and so are the messages, except that one about a Project starts
+// with "notch: <project>: ". Two Projects are in the same repository when
+// workTreeTop gives the same folder for both; that is <top folder> below. When
+// chosen is empty, prints "notch: the workspace has no projects" and returns
+// kExitNothingToRelease. When git is missing, prints "notch: git not found on
+// PATH" and returns kExitGit.
+//
+// Then, in order. Steps 1 to 5 write nothing. Each reports every problem it
+// finds before the run stops with the exit code of the first one printed:
+//
+//  1. Compares the Tag patterns, as text, of all Members in the repositories of
+//     the chosen Projects, chosen or not. Each later Member is reported with the
+//     first one in its repository that has its pattern, in Member order: "notch:
+//     projects '<first>' and '<later>' share the tag pattern '<pattern>' in one
+//     repository; set tag in notch.toml", kExitProject. A Member whose work tree
+//     git can't find is passed over.
+//  2. Checks that each chosen Project is in a repository with commits: "notch:
+//     <project>: <reason>", kExitGit.
+//  3. With release, checks each repository of a chosen Project once: "notch:
+//     cannot release in <top folder>: <reason>", with the reason of
+//     releaseRefusal, kExitReleaseRefused. A GitError is "notch: <top folder>:
+//     <what()>", kExitGit.
+//  4. Works out each new Version, as workOutVersion does: warnings, skipped
+//     commits with dry_run, and "notch: <project>: no releasable commits since
+//     <tag>", or "... since the first commit". Such a Project is left out from
+//     here on. When none is left, returns kExitNothingToRelease. A GitError is
+//     "notch: <project>: <what()>", kExitGit.
+//  5. With release, checks that no new tag exists, whatever it points at:
+//     "notch: <project>: cannot release: tag <tag> already exists",
+//     kExitReleaseRefused. A GitError is as in step 4.
+//  6. Prints "<project>: <old> -> <new>" to out for each Project. With dry_run,
+//     a blank line and its Changelog section follow each line. With release too,
+//     the output ends with "would commit <subject>" and a "would tag <tag>" line
+//     for each tag, per repository in the order of step 8, where <subject> is the
+//     first line of the commit message. A dry run then returns kExitOk without
+//     opening a Changelog or calling write_file.
+//  7. Reads every file of the run and works out its new content before the first
+//     write, also with release. When a file can't be read, prints "notch: cannot
+//     write <path>: <reason>" and returns kExitWrite; when a Project file no
+//     longer holds a Version, prints "notch: <project>: <message>" for each
+//     diagnostic of the ProjectError and returns kExitProject.
+//     With release, the summary lines below follow either.
+//     Without release, writes each Project's Changelog and then its Project file,
+//     and returns kExitOk. When a write fails, prints "notch: cannot write
+//     <path>: <reason>", restores every file written in this run and returns
+//     kExitWrite.
+//  8. With release, handles one repository at a time, in the order of their first
+//     chosen Member: writes its files, commits exactly those with
+//     releaseCommitMessage of its tags, then puts an annotated tag for each
+//     Project, with its own name as message, on that commit. Prints "committed
+//     <hash7> <subject>" and a "tagged <tag>" line for each to out. Returns
+//     kExitOk when every repository is done.
+//
+// When step 8 fails, later repositories are not touched:
+//  - A failed write prints "notch: cannot write <path>: <reason>", restores that
+//    repository's files and returns kExitWrite.
+//  - A failed commit prints git's output and then "notch: <top folder>:
+//    <what()>", restores that repository's files and index entries, and returns
+//    kExitGit.
+//  - A failed tag leaves the commit and the tags made so far. git's output and
+//    error are printed as for a failed commit, then, for that tag and each one still to be made
+//    in that repository, "notch: <tag> is committed but not tagged; finish with:
+//    git -C "<top folder>" tag -a <tag> -m <tag> <full hash>". Returns kExitGit.
+//
+// After such a failure, when more than one repository holds a Project that is
+// left after step 4, prints the summary lines to err: "notch: released: <tag>,
+// <tag>" for the finished tags, and "notch: not released: <project>, <project>"
+// for the Projects without a release commit. A line without entries is left out.
+//
+// Restoring, and what is printed for a file or index entry that can't be
+// restored, is as for runVersion; the exit code stays that of the first failure.
+int runWorkspaceVersion(const Workspace &workspace, std::span<const Project *const> chosen,
+                        const VersionOptions &options, std::string_view date, const FileWriter &write_file,
+                        std::ostream &out, std::ostream &err);
 
 }  // namespace notch
 

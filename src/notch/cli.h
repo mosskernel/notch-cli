@@ -15,21 +15,24 @@ constexpr int kExitTargetFailed = 1;
 
 // Exit code for a command line notch does not understand, a Target argument
 // the Shell can't pass on, or a name that selects no Target: a Target the
-// Project lacks, a Project the Workspace lacks, a malformed qualified name, or,
-// with `run --all`, a Target that no Member has.
+// Project lacks, a malformed qualified name, or, with `run --all`, a Target that
+// no Member has. Also for a name, of `run` or `version`, whose Project the
+// Workspace lacks.
 constexpr int kExitUsage = 2;
 
 // Exit code for any Project file or Workspace file problem. That includes no
 // Project file found, no Workspace file found when the command needs one, an
-// invalid Member, and a current Project that is not a Member of the Workspace
-// it is used with.
+// invalid Member, a current Project that is not a Member of the Workspace it is
+// used with, and, for `version` with --all or names, two Members in one
+// repository with the same Tag pattern.
 constexpr int kExitProject = 3;
 
 // Exit code for `version` when no commit since the Version tag asks for a
-// Bump. Nothing was written.
+// Bump, with --all or names in any of the Projects, or when the Workspace has no
+// Projects. Nothing was written.
 constexpr int kExitNothingToRelease = 4;
 
-// Exit code for `version` when git is missing, the Project is not in a
+// Exit code for `version` when git is missing, a Project is not in a
 // repository, the repository has no commits, or a git command failed, also
 // when `version --release` can't commit or tag.
 constexpr int kExitGit = 5;
@@ -40,7 +43,7 @@ constexpr int kExitWrite = 6;
 
 // Exit code for `version --release` when a release check failed: a shallow
 // clone, a detached HEAD, uncommitted changes to tracked files, or a tag for
-// the new Version that already exists. Nothing was written.
+// a new Version that already exists. Nothing was written.
 constexpr int kExitReleaseRefused = 7;
 
 // Exit code for `run` when a Step was ended by an interrupt (128 + SIGINT).
@@ -53,9 +56,9 @@ constexpr int kExitInterrupted = 130;
 // file named by --file, or finds one by Discovery from
 // std::filesystem::current_path(). Returns the process exit code: kExitOk on
 // success, kExitUsage for a command line notch does not understand, a name
-// that selects no Target or a Target argument the Shell can't pass on, and
-// kExitProject when the Project file, or a Workspace file the command needs,
-// is missing, unreadable or invalid.
+// that selects no Target or Project, or a Target argument the Shell can't pass
+// on, and kExitProject when the Project file, or a Workspace file the command
+// needs, is missing, unreadable or invalid, or when Members share a Tag pattern.
 //
 // The run subcommand runs Targets and their Dependencies, passing the arguments
 // after the first `--` to the last Step of the one Target named before it. A
@@ -71,15 +74,19 @@ constexpr int kExitInterrupted = 130;
 // The workspace subcommand takes no arguments and prints the Workspace.
 //
 // The Workspace is read only for the workspace subcommand, --all, a qualified
-// name, or a run that reaches a Dependency in another Project. Its file is
-// searched from the current Project's root. A command that uses no current
-// Project (workspace, --all, or only qualified names) doesn't load one, and
-// searches from the folder of the file named by --file, which need not exist,
-// or else from std::filesystem::current_path(). A current Project that is used
-// with the Workspace must be one of its Members.
+// name, version with Project names, or a run that reaches a Dependency in another
+// Project. Its file is searched from the current Project's root. A command that
+// uses no current Project (workspace, --all, only qualified names, or version with
+// Project names) doesn't load one, and searches from the folder of the file named
+// by --file, which need not exist, or else from std::filesystem::current_path(). A
+// current Project that is used with the Workspace must be one of its Members.
 //
-// The version subcommand works out the next Version and writes it with its
-// Changelog section, and with --release also commits and tags them. It returns
+// The version subcommand works out the next Version of the current Project and
+// writes it with its Changelog section, and with --release also commits and tags
+// them. With --all, it does so for every Member of the Workspace, and with Project
+// names for those Members, in Member order, a name given twice counting once.
+// --all, --dry-run and --release may each be given once. Options and names may come
+// in any order, but --all and names exclude each other. It returns
 // kExitNothingToRelease, kExitGit, kExitWrite or kExitReleaseRefused when it
 // cannot.
 int run(std::span<const std::string_view> args, std::ostream &out, std::ostream &err);

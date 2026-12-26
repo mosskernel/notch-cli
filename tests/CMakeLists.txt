@@ -42,6 +42,8 @@ add_executable(notch_tests
     workspace_members_test.cc
     workspace_printer_test.cc
     workspace_test.cc
+    workspace_version_end_to_end_test.cc
+    workspace_version_test.cc
 )
 if(WIN32)
     target_sources(notch_tests PRIVATE process_windows_test.cc)

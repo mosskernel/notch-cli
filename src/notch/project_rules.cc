@@ -109,6 +109,10 @@ bool isValidVersion(std::string_view version) {
     return isVersionCore(version);
 }
 
+bool isValidTagPattern(std::string_view /*pattern*/) {
+    return true;
+}
+
 bool isValidEnvName(std::string_view name) {
     if (name.empty() || isDigit(name.front())) return false;
 

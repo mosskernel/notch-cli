@@ -60,4 +60,8 @@ Selection selectFromAll(std::span<const std::string_view> names, std::span<const
     return selection;
 }
 
+ProjectSelection selectProjects(std::span<const std::string_view> /*names*/, std::span<const Project> /*projects*/) {
+    return {};
+}
+
 }  // namespace notch

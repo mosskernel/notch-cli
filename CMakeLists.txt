@@ -73,6 +73,7 @@ add_library(notch_core STATIC
     src/notch/workspace_loader.cc
     src/notch/workspace_members.cc
     src/notch/workspace_printer.cc
+    src/notch/workspace_version.cc
 )
 if(WIN32)
     target_sources(notch_core PRIVATE src/notch/process_windows.cc)
