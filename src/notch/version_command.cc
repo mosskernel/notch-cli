@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -34,7 +35,7 @@ struct History {
 // Reads the commits since project's Version tag. Throws GitError.
 History readHistory(const std::filesystem::path &git, const Project &project) {
     History history;
-    const std::string tag = versionTag(project.version);
+    const std::string tag = versionTag(project.tag_pattern, project.version);
     if (tagNamesCommit(git, project.root, tag)) {
         history.since = tag;
     }
@@ -210,13 +211,12 @@ int writeUpdates(const std::vector<FileUpdate> &updates, bool release, const Fil
     return kExitOk;
 }
 
-// Commits the written updates and tags that commit with new_version's Version
-// tag. A failed commit restores the updates; a failed tag keeps the commit.
+// Commits the written updates and puts tag on that commit. A failed
+// commit restores the updates; a failed tag keeps the commit.
 // Returns the exit code, after printing any problem to err.
-int commitAndTag(const std::filesystem::path &git, const std::filesystem::path &root, const std::string &new_version,
+int commitAndTag(const std::filesystem::path &git, const std::filesystem::path &root, const std::string &tag,
                  const std::vector<FileUpdate> &updates, const FileWriter &write_file, std::ostream &out, std::ostream &err) {
-    const std::string message = releaseCommitMessage(new_version);
-    const std::string tag = versionTag(new_version);
+    const std::string message = releaseCommitMessage(std::span(&tag, 1));
 
     std::vector<std::filesystem::path> files;
     for (const FileUpdate &update : updates) {
@@ -276,7 +276,7 @@ int runVersionSteps(const Project &project, const VersionOptions &options, std::
     }
 
     const std::string new_version = nextVersion(project.version, bump);
-    const std::string new_tag = versionTag(new_version);
+    const std::string new_tag = versionTag(project.tag_pattern, new_version);
     if (options.release && tagExists(git, project.root, new_tag)) return refuseRelease("tag " + new_tag + " already exists", err);
 
     const std::string section = changelogSection(new_version, date, commits);
@@ -286,7 +286,7 @@ int runVersionSteps(const Project &project, const VersionOptions &options, std::
         out << '\n'
             << section;
         if (options.release) {
-            out << "would commit " << releaseCommitMessage(new_version) << '\n'
+            out << "would commit " << releaseCommitMessage(std::span(&new_tag, 1)) << '\n'
                 << "would tag " << new_tag << '\n';
         }
         return kExitOk;
@@ -309,7 +309,7 @@ int runVersionSteps(const Project &project, const VersionOptions &options, std::
     const int exit_code = writeUpdates(updates, options.release, write_file, err);
     if (exit_code != kExitOk || !options.release) return exit_code;
 
-    return commitAndTag(git, project.root, new_version, updates, write_file, out, err);
+    return commitAndTag(git, project.root, new_tag, updates, write_file, out, err);
 }
 
 }  // namespace

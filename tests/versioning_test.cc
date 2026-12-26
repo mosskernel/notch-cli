@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "notch/git.h"
+#include "notch/project.h"
 
 namespace notch {
 namespace {
@@ -16,6 +17,10 @@ constexpr const char *kHash = "a1b2c3d4e5f60718293a4b5c6d7e8f9001122334";
 
 std::optional<ConventionalCommit> parse(const std::string &message) {
     return parseConventionalCommit(Commit{kHash, message});
+}
+
+std::string messageFor(const std::vector<std::string> &tags) {
+    return releaseCommitMessage(tags);
 }
 
 // The Bump message asks for. Throws std::bad_optional_access when it doesn't parse.
@@ -256,18 +261,42 @@ TEST(VersioningTest, NextVersionWithoutABumpThrows) {
     EXPECT_THROW(nextVersion("1.0.0-rc.1", Bump::kNone), std::invalid_argument);
 }
 
-TEST(VersioningTest, ReleaseCommitMessageNamesTheVersionTagAsWritten) {
-    EXPECT_EQ(releaseCommitMessage("0.2.0"), "chore(release): v0.2.0");
-    EXPECT_EQ(releaseCommitMessage("1.0.0-rc.1+build.5"), "chore(release): v1.0.0-rc.1+build.5");
+TEST(VersioningTest, ReleaseCommitMessageForOneTagNamesItAsWritten) {
+    EXPECT_EQ(messageFor({"v0.2.0"}), "chore(release): v0.2.0");
+    EXPECT_EQ(messageFor({"v1.0.0-rc.1+build.5"}), "chore(release): v1.0.0-rc.1+build.5");
+    EXPECT_EQ(messageFor({"core@1.3.0"}), "chore(release): core@1.3.0");
+}
+
+TEST(VersioningTest, ReleaseCommitMessageForSeveralTagsCountsAndListsThemInOrder) {
+    EXPECT_EQ(messageFor({"core@1.3.0", "app@1.4.1"}), "chore(release): 2 projects\n\n- core@1.3.0\n- app@1.4.1");
+    EXPECT_EQ(messageFor({"b/v1.0.0", "a/v2.0.0", "3.0.0"}),
+              "chore(release): 3 projects\n\n- b/v1.0.0\n- a/v2.0.0\n- 3.0.0");
 }
 
 TEST(VersioningTest, ReleaseCommitMessageIsAConventionalCommitThatAsksForNoBump) {
-    EXPECT_EQ(bumpOf(releaseCommitMessage("0.2.0")), Bump::kNone);
+    for (const std::string &message : {messageFor({"v0.2.0"}), messageFor({"core@1.3.0", "app@1.4.1"})}) {
+        const std::optional<ConventionalCommit> commit = parse(message);
+
+        ASSERT_TRUE(commit) << message;
+        EXPECT_EQ(bumpFor(*commit), Bump::kNone) << message;
+    }
 }
 
-TEST(VersioningTest, VersionTagPrefixesTheVersionAsWritten) {
-    EXPECT_EQ(versionTag("1.2.0"), "v1.2.0");
-    EXPECT_EQ(versionTag("1.0.0-rc.1+build.5"), "v1.0.0-rc.1+build.5");
+TEST(VersioningTest, ReleaseCommitMessageWithoutTagsThrows) {
+    EXPECT_THROW(messageFor({}), std::invalid_argument);
+}
+
+TEST(VersioningTest, VersionTagWithTheDefaultTagPatternPrefixesTheVersionAsWritten) {
+    EXPECT_EQ(versionTag(kDefaultTagPattern, "1.2.0"), "v1.2.0");
+    EXPECT_EQ(versionTag(kDefaultTagPattern, "1.0.0-rc.1+build.5"), "v1.0.0-rc.1+build.5");
+}
+
+TEST(VersioningTest, VersionTagPutsTheVersionWhereTheTagPatternSays) {
+    EXPECT_EQ(versionTag("core@{version}", "1.2.0"), "core@1.2.0");
+    EXPECT_EQ(versionTag("core/v{version}", "1.2.0"), "core/v1.2.0");
+    EXPECT_EQ(versionTag("{version}", "1.2.0"), "1.2.0");
+    EXPECT_EQ(versionTag("{version}-core", "1.2.0"), "1.2.0-core");
+    EXPECT_EQ(versionTag("core-{version}+x", "1.0.0-rc.1"), "core-1.0.0-rc.1+x");
 }
 
 }  // namespace

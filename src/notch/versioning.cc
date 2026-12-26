@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -11,6 +12,9 @@ namespace notch {
 namespace {
 
 constexpr std::string_view kWhitespace = " \t\r\n\v\f";
+
+// Where the Version goes in a Tag pattern.
+constexpr std::string_view kVersionPlaceholder = "{version}";
 
 // The character checks are ASCII-only, unlike <cctype>, which follows the locale.
 bool isLetter(char c) {
@@ -200,12 +204,23 @@ std::string nextVersion(std::string_view version, Bump bump) {
     return numbers.major + "." + numbers.minor + "." + increment(numbers.patch);
 }
 
-std::string versionTag(std::string_view version) {
-    return "v" + std::string(version);
+std::string versionTag(std::string_view tag_pattern, std::string_view version) {
+    std::string tag(tag_pattern);
+    tag.replace(tag.find(kVersionPlaceholder), kVersionPlaceholder.size(), version);
+
+    return tag;
 }
 
-std::string releaseCommitMessage(std::string_view version) {
-    return "chore(release): " + versionTag(version);
+std::string releaseCommitMessage(std::span<const std::string> tags) {
+    if (tags.empty()) throw std::invalid_argument("releaseCommitMessage needs a tag");
+    if (tags.size() == 1) return "chore(release): " + tags.front();
+
+    std::string message = "chore(release): " + std::to_string(tags.size()) + " projects\n";
+    for (const std::string &tag : tags) {
+        message += "\n- " + tag;
+    }
+
+    return message;
 }
 
 }  // namespace notch

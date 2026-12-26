@@ -15,6 +15,9 @@ namespace notch {
 // The file name Discovery looks for.
 constexpr std::string_view kProjectFileName = "notch.toml";
 
+// The Tag pattern of a Project whose Project file doesn't set one.
+constexpr std::string_view kDefaultTagPattern = "v{version}";
+
 // A Target that must run before the Target that lists it: one entry of
 // depends_on. line and column are the entry's position in the Project file,
 // counted as in Diagnostic; both are 0 when it wasn't loaded from a file.
@@ -43,6 +46,14 @@ struct Project {
     std::string version;                    // validated SemVer string, as written
     std::string description;                // empty when absent
     std::map<std::string, Target> targets;  // keyed and sorted by name
+
+    // The Tag pattern, which gives the Version tags their names: a git tag name
+    // with {version} exactly once, where the Version goes. Holds project.tag as
+    // written, or kDefaultTagPattern when the key is absent.
+    std::string tag_pattern{kDefaultTagPattern};
+
+    // Whether the Project file has project.tag, also when that is the default.
+    bool sets_tag_pattern = false;
 };
 
 // One problem in a Project file or a Workspace file. line and column count from 1; both are 0
@@ -88,7 +99,8 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
-// breaks a rule of spec 0001 or of spec 0007's "File format: notch.toml".
+// breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007 or
+// 0008.
 //
 // In the result, a Dependency with an empty project names a Target of this
 // Project, and those Dependencies form no cycle. One with a project is only
