@@ -1,6 +1,6 @@
 # Architecture
 
-Verified against 6de7dc9 on 2026-12-27.
+Verified against 2a6df08 on 2026-12-27.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, or works out the next
@@ -66,7 +66,11 @@ in several `.cc` files.
   `runVersion` (`version_command.cc`) versions one Project; `runWorkspaceVersion`
   (`workspace_version.cc`) versions several, checking all of them before the first write and
   releasing one repository at a time, one with a bundled Project before that of its bundler.
-  Both are built on `chosen_versions` and `version_steps`.
+  Both are built on `chosen_versions` and `version_steps`, and fill a `version_report`.
+- [`version_report.h`](src/notch/version_report.h): the result of a run, with an entry for each
+  Project that gets a new Version, and its JSON writer. `runWithReport` wraps the steps of both
+  entries: with `--json` it discards their text and decides whether the document is printed.
+  Depends on `version_steps`, `versioning` and `project`.
 - [`chosen_versions.h`](src/notch/chosen_versions.h): step 4 of a Workspace run, which `runVersion`
   shares when it has a Workspace. Works out bundled Projects before their bundlers, and prints
   the notices about Projects that bundle or use each other. Depends on `version_steps`,
@@ -141,6 +145,11 @@ steps of [spec 0008](docs/specs/0008-version-several-projects.md), using the sam
 and `version_steps.cc`. [Spec 0009](docs/specs/0009-relationships-between-projects.md) adds what
 relationships change in steps 4 and 8.
 
+Both runs go through `runWithReport` in `version_report.cc`. The steps add each Project to the
+report where they print its `<old> -> <new>` line, before the first write, and fill in the release
+commit and tag as they release. With `--json`, the document is printed once, at the end, also when a
+Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-json.md) has the rules.
+
 ## Conventions
 
 - Results go to `out`, diagnostics and Step echoes to `err`, as streams passed in. Nothing in
@@ -178,7 +187,9 @@ relationships change in steps 4 and 8.
   `runWorkspaceVersion` hold `Project` pointers, so the `Workspace` must outlive them and not change.
   `runVersion` with a Workspace needs the Workspace's own copy of the Project, not an equal one.
 - **CI depends on CLI output.** `release-pr.yml` relies on exit code 4 and on the text after
-  ` -> ` from `notch version`.
+  ` -> ` from `notch version`. The keys of the `--json` document are an interface too, for the CI of
+  other repositories: adding one is fine, but removing or renaming one, or changing its type or
+  meaning, is a breaking change.
 - **`notch version --release` is not how notch itself is released.** The workflows use plain
   `notch version` and tag after the merge; see [`AGENTS.md`](AGENTS.md).
 - **New files need registering** in [`CMakeLists.txt`](CMakeLists.txt) or
