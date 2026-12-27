@@ -1,6 +1,6 @@
 # 0009. Relationships between Projects
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-27
 
 Builds on [spec 0008](0008-version-several-projects.md), which defines Workspace
@@ -276,6 +276,10 @@ for the Workspace from the Project root, before it runs git:
 - **Reading, a recorded Version that is gone** from the Project file when notch writes it is
   handled like a Version that is gone, exit 3:
   `cannot set the version: the Project file has no project.bundles.<name> string`.
+  When several are gone, only the first by name is reported, after any problem with the
+  Version itself.
+- **Reading, a table that isn't one** (`bundles must be a table`, `uses must be a table`) is
+  reported at the value.
 - **Only Projects that get a new Version order the repositories.** A relationship of any other
   Project could make two repositories seem to bundle from each other, and `api` could then
   be released before `types`.
