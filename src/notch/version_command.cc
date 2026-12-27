@@ -17,6 +17,7 @@
 #include "notch/cli.h"
 #include "notch/git.h"
 #include "notch/project.h"
+#include "notch/version_report.h"
 #include "notch/version_steps.h"
 #include "notch/versioning.h"
 #include "notch/workspace.h"
@@ -58,10 +59,12 @@ WorkedOutVersion workOutNextVersion(const std::filesystem::path &git, const Proj
     return {kExitOk, std::move(result.versions.front().pending)};
 }
 
-// runVersion, but throws GitError when a git command fails before the first
-// write.
+// The steps of runVersion, as VersionRun describes them: out gets the text. Throws
+// GitError when a git command fails before project is in report. A later failure is
+// printed here, so that the document still tells what was done.
 int runVersionSteps(const Project &project, const Workspace *workspace, const VersionOptions &options,
-                    std::string_view date, const FileWriter &write_file, std::ostream &out, std::ostream &err) {
+                    std::string_view date, const FileWriter &write_file, VersionReport &report, std::ostream &out,
+                    std::ostream &err) {
     const std::filesystem::path git = findGit();
     requireWorkTree(git, project.root);
     requireCommits(git, project.root);
@@ -77,6 +80,7 @@ int runVersionSteps(const Project &project, const Workspace *workspace, const Ve
 
     const std::span<const std::string> tags(&pending->tag, 1);
 
+    ReportedProject &reported = report.projects.emplace_back(reportedProject(project, *pending));
     out << project.version << " -> " << pending->version << '\n';
     if (options.dry_run) {
         out << '\n'
@@ -106,10 +110,11 @@ int runVersionSteps(const Project &project, const Workspace *workspace, const Ve
     if (exit_code != kExitOk || !options.release) return exit_code;
 
     const ReleaseRepository repository{git, project.root, std::string(kPrefix), "git"};
-    const std::optional<std::string> commit = commitUpdates(repository, updates, releaseCommitMessage(tags), write_file, out, err);
-    if (!commit) return kExitGit;
+    reported.release_commit = commitUpdates(repository, updates, releaseCommitMessage(tags), write_file, out, err);
+    if (!reported.release_commit) return kExitGit;
 
-    return createTags(repository, tags, *commit, out, err) == tags.size() ? kExitOk : kExitGit;
+    reported.tagged = createTags(repository, tags, *reported.release_commit, out, err) == tags.size();
+    return reported.tagged ? kExitOk : kExitGit;
 }
 
 }  // namespace
@@ -136,7 +141,9 @@ std::string localDate() {
 int runVersion(const Project &project, const Workspace *workspace, const VersionOptions &options,
                std::string_view date, const FileWriter &write_file, std::ostream &out, std::ostream &err) {
     try {
-        return runVersionSteps(project, workspace, options, date, write_file, out, err);
+        return runWithReport(options, out, [&](VersionReport &report, std::ostream &text_out) {
+            return runVersionSteps(project, workspace, options, date, write_file, report, text_out, err);
+        });
     } catch (const GitError &error) {
         err << kPrefix << error.what() << '\n';
         return kExitGit;

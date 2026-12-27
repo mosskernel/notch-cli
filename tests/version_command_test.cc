@@ -1219,6 +1219,401 @@ TEST_F(VersionCommandWorkspaceTest, ABundlerLeftBehindIsNamed) {
     EXPECT_EQ(result.err, "notch: api still bundles types 1.2.0; run: notch version api\n");
 }
 
+// JSON
+
+// text as the document holds it, for text whose only special character is "\n".
+std::string escapedLines(std::string_view text) {
+    std::string escaped;
+    for (const char character : text) {
+        if (character == '\n') {
+            escaped += "\\n";
+        } else {
+            escaped += character;
+        }
+    }
+
+    return escaped;
+}
+
+// The object of a commit without a scope that isn't breaking.
+std::string commitObject(const std::string &hash, const std::string &type, const std::string &subject) {
+    return R"({"hash":")" + hash + R"(","type":")" + type + R"(","scope":null,"subject":")" + subject +
+           R"(","breaking":false,"breaking_note":null})";
+}
+
+// What the document says about its only Project. The default is demo going from
+// 0.1.0 to 0.2.0, not released, seen from its own Project root.
+struct ExpectedProject {
+    std::string name = "demo";
+    std::string folder = ".";
+    std::string previous_version = "0.1.0";
+    std::string version = "0.2.0";
+    std::string bump = "minor";
+    std::string tag = "v0.2.0";
+    std::string changelog = "";       // as the Changelog holds it
+    std::string commits = "";         // the inside of the array
+    std::string bundles = "";         // the inside of the array
+    std::string release_commit = "";  // null when empty
+    bool tagged = false;
+};
+
+std::string documentOf(const ExpectedProject &project) {
+    const std::string release_commit = project.release_commit.empty() ? "null" : '"' + project.release_commit + '"';
+
+    return R"({"projects":[{"name":")" + project.name +
+           R"(","folder":")" + project.folder +
+           R"(","previous_version":")" + project.previous_version +
+           R"(","version":")" + project.version +
+           R"(","bump":")" + project.bump +
+           R"(","tag":")" + project.tag +
+           R"(","changelog":")" + escapedLines(project.changelog) +
+           R"(","commits":[)" + project.commits +
+           R"(],"bundles":[)" + project.bundles +
+           R"(],"release_commit":)" + release_commit +
+           R"(,"tagged":)" + (project.tagged ? "true" : "false") + "}]}\n";
+}
+
+constexpr std::string_view kEmptyDocument = "{\"projects\":[]}\n";
+
+// Runs with json in the Project root. Commits and tags get a fixed date, so that
+// the same Release made twice has the same hash.
+class VersionCommandJsonTest : public VersionCommandTest {
+protected:
+    VersionCommandJsonTest()
+        : author_date_("GIT_AUTHOR_DATE", "2026-12-24T12:00:00Z"),
+          committer_date_("GIT_COMMITTER_DATE", "2026-12-24T12:00:00Z"),
+          current_(repository_.dir().path()) {}
+
+    Result runJson(VersionOptions options = {}, const FileWriter &write_file = writeFileAtomically) const {
+        options.json = true;
+        return runWith(loadProject(projectFile()), options, write_file);
+    }
+
+    // The section in a Changelog that notch created.
+    std::string writtenSection() const {
+        const std::string title = "# Changelog\n\n";
+        const std::string content = readFile(changelogFile());
+        EXPECT_TRUE(content.starts_with(title)) << content;
+
+        return content.substr(title.size());
+    }
+
+    // The document of the Project after prepareRelease, whose last commit is feature.
+    static ExpectedProject preparedProject(const std::string &feature) {
+        return {.changelog = "## 0.2.0 (2026-12-24)\n\n### Features\n\n- a (" + hash7(feature) + ")\n\n",
+                .commits = commitObject(feature, "feat", "a")};
+    }
+
+    // The hash of HEAD, without a newline.
+    std::string head() const {
+        std::string hash = repository_.git({"rev-parse", "HEAD"});
+        hash.pop_back();
+
+        return hash;
+    }
+
+    void makeTagsFail() const {
+        repository_.git({"config", "tag.gpgSign", "true"});
+        repository_.git({"config", "gpg.program", (repository_.dir().path() / "missing-gpg").string()});
+    }
+
+private:
+    ScopedEnvironmentVariable author_date_;
+    ScopedEnvironmentVariable committer_date_;
+    ScopedCurrentPath current_;
+};
+
+TEST_F(VersionCommandJsonTest, PrintsTheDocumentAndWritesTheSameFilesAsWithoutJson) {
+    const std::string feature = prepareRelease();
+    ASSERT_EQ(runVersionCommand().exit_code, kExitOk);
+    const std::string project_file = readFile(projectFile());
+    const std::string changelog = readFile(changelogFile());
+    setVersion("0.1.0");
+    std::filesystem::remove(changelogFile());
+
+    const Result result = runJson();
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, documentOf(preparedProject(feature)));
+    EXPECT_EQ(result.err, "");
+    EXPECT_EQ(readFile(projectFile()), project_file);
+    EXPECT_EQ(readFile(changelogFile()), changelog);
+}
+
+TEST_F(VersionCommandJsonTest, ChangelogIsExactlyTheTextAddedToTheChangelog) {
+    const std::string before = "# Changelog\n\nAll changes.\n\n";
+    const std::string after = "## 0.1.0\n\n- first\n";
+    trackChangelog(before + after);
+    const std::string feature = prepareRelease();
+
+    const Result result = runJson();
+
+    const std::string content = readFile(changelogFile());
+    ASSERT_TRUE(content.starts_with(before)) << content;
+    ASSERT_TRUE(content.ends_with(after)) << content;
+    ExpectedProject expected = preparedProject(feature);
+    expected.changelog = content.substr(before.size(), content.size() - before.size() - after.size());
+    EXPECT_EQ(result.out, documentOf(expected));
+}
+
+TEST_F(VersionCommandJsonTest, AFixGivesPatch) {
+    tagCurrentVersion();
+    const std::string fix = repository_.commit("fix: a");
+
+    const Result result = runJson();
+
+    EXPECT_EQ(result.out, documentOf({.version = "0.1.1",
+                                      .bump = "patch",
+                                      .tag = "v0.1.1",
+                                      .changelog = writtenSection(),
+                                      .commits = commitObject(fix, "fix", "a")}));
+}
+
+TEST_F(VersionCommandJsonTest, ABreakingCommitGivesMajorAndItsNote) {
+    tagCurrentVersion();
+    const std::string breaking = repository_.commit("fix(io)!: a\n\nBREAKING CHANGE: use b\n");
+
+    const Result result = runJson();
+
+    EXPECT_EQ(result.out, documentOf({.version = "1.0.0",
+                                      .bump = "major",
+                                      .tag = "v1.0.0",
+                                      .changelog = writtenSection(),
+                                      .commits = R"({"hash":")" + breaking +
+                                                 R"(","type":"fix","scope":"io","subject":"a","breaking":true,"breaking_note":"use b"})"}));
+}
+
+TEST_F(VersionCommandJsonTest, AFixAfterAPrereleaseGivesPatch) {
+    setVersion("1.0.0-rc.1");
+    const std::string fix = repository_.commit("fix: a");
+
+    const Result result = runJson();
+
+    EXPECT_EQ(result.out, documentOf({.previous_version = "1.0.0-rc.1",
+                                      .version = "1.0.0",
+                                      .bump = "patch",
+                                      .tag = "v1.0.0",
+                                      .changelog = writtenSection(),
+                                      .commits = commitObject(fix, "fix", "a")}));
+}
+
+TEST_F(VersionCommandJsonTest, CommitsAreAllConventionalOnesNewestFirst) {
+    tagCurrentVersion();
+    const std::string docs = repository_.commit("docs: a");
+    const std::string feature = repository_.commit("feat: b");
+    repository_.commit("not a conventional commit");
+    const std::string chore = repository_.commit("chore: c");
+
+    const Result result = runJson();
+
+    EXPECT_EQ(result.err, "");
+    EXPECT_EQ(result.out, documentOf({.changelog = writtenSection(),
+                                      .commits = commitObject(chore, "chore", "c") + ',' + commitObject(feature, "feat", "b") + ',' +
+                                                 commitObject(docs, "docs", "a")}));
+}
+
+TEST_F(VersionCommandJsonTest, TagFollowsTheTagPattern) {
+    ExpectedProject expected = preparedProject(prepareRelease());
+    expected.tag = "core@0.2.0";
+    repository_.git({"tag", "--no-sign", "core@0.1.0", "v0.1.0"});
+    Project project = loadProject(projectFile());
+    project.tag_pattern = "core@{version}";
+
+    const Result result = runWith(project, {.json = true}, writeFileAtomically);
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, documentOf(expected));
+}
+
+TEST_F(VersionCommandJsonTest, NothingToReleasePrintsAnEmptyDocument) {
+    prepareRelease();
+    repository_.tag("v0.2.0");
+    setVersion("0.2.0");
+    repository_.git({"add", "--", "notch.toml"});
+    repository_.commit("docs: a");
+
+    for (const bool dry_run : {false, true}) {
+        for (const bool release : {false, true}) {
+            const Result result = runJson({.dry_run = dry_run, .release = release});
+
+            EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+            EXPECT_EQ(result.out, kEmptyDocument);
+            EXPECT_EQ(result.err, "notch: no releasable commits since v0.2.0\n");
+        }
+    }
+}
+
+TEST_F(VersionCommandJsonTest, ADryRunPrintsTheDocumentAndChangesNothing) {
+    const std::string feature = prepareRelease();
+    const std::string before = repository_.state();
+
+    for (const bool release : {false, true}) {
+        SCOPED_TRACE(release ? "with release" : "without release");
+
+        const Result result = runJson({.dry_run = true, .release = release});
+
+        EXPECT_EQ(result.exit_code, kExitOk);
+        EXPECT_EQ(result.out, documentOf(preparedProject(feature)));
+        EXPECT_EQ(result.err, "");
+        EXPECT_EQ(repository_.state(), before);
+        EXPECT_EQ(readFile(projectFile()), projectFileText("0.1.0"));
+        EXPECT_FALSE(std::filesystem::exists(changelogFile()));
+    }
+}
+
+TEST_F(VersionCommandJsonTest, ADryRunPrintsTheSameProblemsAsWithoutJson) {
+    prepareRelease();
+    const std::string skipped = repository_.commit("wip");
+
+    const Result text = dryRun();
+    const Result json = runJson({.dry_run = true});
+
+    EXPECT_EQ(text.err, "notch: skipping " + hash7(skipped) + ": not a Conventional Commit: wip\n");
+    EXPECT_EQ(json.err, text.err);
+    EXPECT_EQ(json.exit_code, text.exit_code);
+}
+
+TEST_F(VersionCommandJsonTest, AReleaseHasTheCommitThatTheTagPointsTo) {
+    ExpectedProject expected = preparedProject(prepareRelease());
+
+    const Result result = runJson({.release = true});
+
+    expected.release_commit = head();
+    expected.tagged = true;
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, documentOf(expected));
+    EXPECT_EQ(result.err, "");
+    EXPECT_EQ(repository_.git({"rev-parse", "v0.2.0^{commit}"}), head() + "\n");
+    EXPECT_EQ(repository_.git({"log", "-1", "--format=%s"}), "chore(release): v0.2.0\n");
+}
+
+TEST_F(VersionCommandJsonTest, ARejectedCommitGivesNoReleaseCommit) {
+    const std::string feature = prepareRelease();
+    repository_.addHook("pre-commit", "echo rejected >&2\nexit 1\n");
+    const std::string before = repository_.state();
+
+    const Result result = runJson({.release = true});
+
+    EXPECT_EQ(result.exit_code, kExitGit);
+    EXPECT_EQ(result.out, documentOf(preparedProject(feature)));
+    EXPECT_EQ(result.err, "rejected\nnotch: git commit failed: exit code 1\n");
+    EXPECT_EQ(repository_.state(), before);
+}
+
+TEST_F(VersionCommandJsonTest, AFailedTagGivesTheReleaseCommitAndTheSameProblemsAsWithoutJson) {
+    const std::string feature = prepareRelease();
+    makeTagsFail();
+    const Result text = release();
+    const std::string text_head = head();
+    repository_.git({"reset", "--quiet", "--hard", feature});
+
+    const Result json = runJson({.release = true});
+
+    ExpectedProject expected = preparedProject(feature);
+    expected.release_commit = head();
+    EXPECT_NE(head(), feature);
+    EXPECT_EQ(json.exit_code, kExitGit);
+    EXPECT_EQ(json.out, documentOf(expected));
+    EXPECT_EQ(repository_.git({"tag", "--list", "v0.2.0"}), "");
+    EXPECT_TRUE(json.err.ends_with("finish with: git tag -a v0.2.0 -m v0.2.0 " + head() + "\n")) << json.err;
+    ASSERT_EQ(head(), text_head);
+    EXPECT_EQ(json.err, text.err);
+}
+
+TEST_F(VersionCommandJsonTest, AReleaseThatCannotWriteTheChangelogPrintsTheDocument) {
+    const std::string feature = prepareRelease();
+
+    const Result result = runJson({.release = true}, failingFor("CHANGELOG.md"));
+
+    EXPECT_EQ(result.exit_code, kExitWrite);
+    EXPECT_EQ(result.out, documentOf(preparedProject(feature)));
+    EXPECT_EQ(result.err, withPath("notch: cannot write ", changelogFile()) + ": " + noSpace() + "\n");
+}
+
+TEST_F(VersionCommandJsonTest, AProjectFileThatLostItsVersionPrintsTheDocumentOnlyWithRelease) {
+    const std::string feature = prepareRelease();
+    const Project project = loadProject(projectFile());
+    repository_.dir().write("notch.toml", "[project]\nname = \"demo\"\n");
+    repository_.git({"add", "--", "notch.toml"});
+    const std::string chore = repository_.commit("chore: drop the version");
+    ExpectedProject expected = preparedProject(feature);
+    expected.commits = commitObject(chore, "chore", "drop the version") + ',' + expected.commits;
+    std::ostringstream ignored;
+    expected.changelog = workOutVersion(findGit(), project, {}, kDate, false, "", ignored).value().section;
+
+    for (const bool release : {false, true}) {
+        SCOPED_TRACE(release ? "with release" : "without release");
+
+        const Result result = runWith(project, {.release = release, .json = true}, writeFileAtomically);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, release ? documentOf(expected) : "");
+        EXPECT_EQ(result.err, "notch: cannot set the version: the Project file has no project.version string\n");
+        EXPECT_FALSE(std::filesystem::exists(changelogFile()));
+    }
+}
+
+TEST_F(VersionCommandJsonTest, OutsideARepositoryPrintsNoDocument) {
+    const TempDir elsewhere;
+    const Project project = loadProject(elsewhere.write("notch.toml", projectFileText("0.1.0")));
+
+    for (const bool release : {false, true}) {
+        const Result result = runWith(project, {.release = release, .json = true}, writeFileAtomically);
+
+        EXPECT_EQ(result.exit_code, kExitGit);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err, withPath("notch: ", elsewhere.path()) + " is not in a git repository\n");
+    }
+}
+
+TEST_F(VersionCommandJsonTest, ARefusedReleasePrintsNoDocument) {
+    prepareRelease();
+    repository_.tag("v0.2.0");
+
+    const Result existing_tag = runJson({.release = true});
+
+    EXPECT_EQ(existing_tag.exit_code, kExitReleaseRefused);
+    EXPECT_EQ(existing_tag.out, "");
+    EXPECT_EQ(existing_tag.err, "notch: cannot release: tag v0.2.0 already exists\n");
+
+    repository_.dir().write("file.txt", "changed\n");
+
+    const Result uncommitted = runJson({.release = true});
+
+    EXPECT_EQ(uncommitted.exit_code, kExitReleaseRefused);
+    EXPECT_EQ(uncommitted.out, "");
+    EXPECT_EQ(uncommitted.err, "notch: cannot release: tracked files have uncommitted changes\n");
+}
+
+TEST_F(VersionCommandJsonTest, AFailedWriteWithoutReleasePrintsNoDocument) {
+    prepareRelease();
+
+    const Result result = runJson({}, failingFor("notch.toml"));
+
+    EXPECT_EQ(result.exit_code, kExitWrite);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, withPath("notch: cannot write ", projectFile()) + ": " + noSpace() + "\n" +
+                                  withPath("notch: ", changelogFile()) + " was already written\n");
+}
+
+TEST_F(VersionCommandWorkspaceTest, JsonGivesABundlerWithoutCommitsItsBundles) {
+    member("types").version = "1.3.0";
+    repository_.tag("types@1.3.0");
+    const ScopedCurrentPath current(repository_.dir().path());
+
+    const Result result = run("api", {.json = true});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, documentOf({.name = "api",
+                                      .folder = "api",
+                                      .previous_version = "1.4.0",
+                                      .version = "1.5.0",
+                                      .tag = "api@1.5.0",
+                                      .changelog = "## 1.5.0 (2026-12-24)\n\n### Bundled projects\n\n- types 1.2.0 -> 1.3.0\n\n",
+                                      .bundles = R"({"name":"types","previous_version":"1.2.0","version":"1.3.0"})"}));
+    EXPECT_EQ(result.err, "notch: bundles types 1.2.0 -> 1.3.0\n");
+}
+
 // Date
 
 TEST(VersionCommandDateTest, LocalDateIsWrittenAsYearMonthDay) {
