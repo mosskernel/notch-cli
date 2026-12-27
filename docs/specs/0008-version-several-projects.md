@@ -269,6 +269,18 @@ the exit code stays that of the first failure. No new exit codes.
 - **Reading, the summary lines:** a repository was to be released when it holds a Project
   that is left after step 4. A Project whose commit was made but whose tag was not is in
   neither line, because the finishing command names it.
+  The "not released" line lists the Projects in the order their repositories would have
+  been released.
+- **Reading, a Project file that lost its Version** in a Workspace run is reported as
+  `notch: <project>: <message>`, like any problem about one Project.
+- **Known limitation:** two different Tag patterns in one repository can give the same new
+  tag: `a{version}` at 11.0.0 and `a1{version}` at 1.0.0. Step 5 only looks for existing
+  tags, so the second tag fails after the commit.
+- **Known limitation:** when one chosen repository is a submodule of another, releasing it
+  leaves the outer one with an uncommitted change. Running again then exits 7 until the
+  submodule's new commit is committed there.
+- **Known limitation:** the command in the missing tag warning doesn't name the repository.
+  It must run in the Project's own.
 
 ## Acceptance criteria
 
