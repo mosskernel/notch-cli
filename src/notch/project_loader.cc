@@ -24,6 +24,24 @@
 namespace notch {
 namespace {
 
+// Reads the string entries of the table at key, bundles or uses, in the [project]
+// table. toml++ keeps a table sorted by key, so they come sorted by name.
+std::vector<Relationship> readRelationships(const toml::table &project, std::string_view key) {
+    const toml::table *table = project[key].as_table();
+    if (table == nullptr) return {};
+
+    std::vector<Relationship> relationships;
+    for (const auto &[name, node] : *table) {
+        const auto *version = node.as_string();
+        if (version == nullptr) continue;
+
+        const toml::source_position &position = name.source().begin;
+        relationships.push_back(Relationship{std::string(name.str()), version->get(), static_cast<int>(position.line), static_cast<int>(position.column)});
+    }
+
+    return relationships;
+}
+
 // Reads the [project] table into project.
 void readProjectTable(const toml::table &document, Project &project, Problems &problems) {
     const toml::node *node = document.get("project");
@@ -38,7 +56,7 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
         return;
     }
 
-    checkKnownKeys(*table, {"name", "version", "tag", "description"}, "[project]", problems);
+    checkKnownKeys(*table, {"name", "version", "tag", "description", "bundles", "uses"}, "[project]", problems);
     requireKey(*table, "name", "[project]", problems);
     requireKey(*table, "version", "[project]", problems);
 
@@ -65,6 +83,8 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
     }
 
     project.description = readString(*table, "description", problems).value_or("");
+    project.bundles = readRelationships(*table, "bundles");
+    project.uses = readRelationships(*table, "uses");
 }
 
 // Reads command into Steps. Reports a wrong type, an empty array and every

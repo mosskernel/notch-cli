@@ -16,7 +16,9 @@ constexpr std::string_view kWorkspaceFileName = "notch-workspace.toml";
 
 // A group of Projects, its Members, as declared in its Workspace file. In one
 // that loadWorkspace returned, every Dependency names an existing Target, and
-// no Dependencies form a cycle, also across Projects.
+// no Dependencies form a cycle, also across Projects. Every entry of a Member's
+// bundles and uses names another Member, and no Members bundle each other,
+// directly or through a chain. Members may use each other.
 struct Workspace {
     std::filesystem::path file;     // absolute, normalized path of the Workspace file
     std::filesystem::path root;     // file.parent_path()
@@ -70,15 +72,22 @@ std::optional<std::filesystem::path> findWorkspaceFile(const std::filesystem::pa
 //    in Member order.
 // 3. Names: "project name '<name>' is already used by <path of the first
 //    notch.toml>", without a position, in the later Member's file.
-// 4. Dependencies in other Projects, by Member order, then position:
+// 4. Names of other Projects and their Targets, by Member order, then position:
 //    "depends_on names unknown project '<project>'" or "depends_on names
-//    unknown target '<project>/<target>'", at the entry.
+//    unknown target '<project>/<target>'", at the entry; and "bundles names
+//    unknown project '<name>'" or "uses names unknown project '<name>'", at the
+//    entry's key.
 // 5. Cycles across Projects: "dependency cycle: app/build -> core/build ->
 //    app/build", each starting with its first qualified name, compared as text,
 //    byte by byte (which is not QualifiedName's own order), and at most one per
 //    first Target, as findDependencyCycles gives them. Each is at the entry in
-//    its first Target that leads to the second, and they come in the Member
-//    order of their first Target, then by position.
+//    its first Target that leads to the second.
+//    Also cycles of Projects that bundle each other: "bundle cycle: api -> types
+//    -> api", each starting with its alphabetically first Project, and at most
+//    one per first Project, as findDependencyCycles gives them. Each is at the
+//    key in its first Project's bundles that leads to the second.
+//    Both kinds come together in the Member order of the Project they start in,
+//    then by position.
 Workspace loadWorkspace(const std::filesystem::path &file);
 
 }  // namespace notch

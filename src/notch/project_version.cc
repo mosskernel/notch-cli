@@ -5,6 +5,7 @@
 // clang-format on
 
 #include <cstddef>
+#include <map>
 #include <string>
 #include <string_view>
 
@@ -55,7 +56,8 @@ toml::table parseText(std::string_view text) {
 
 }  // namespace
 
-std::string withVersion(std::string_view project_file_text, std::string_view new_version) {
+std::string withVersion(std::string_view project_file_text, std::string_view new_version,
+                        const std::map<std::string, std::string> & /*recorded_versions*/) {
     const toml::table document = parseText(project_file_text);
     const auto *version = document["project"]["version"].as_string();
     if (version == nullptr) throw cannotSetVersion("the Project file has no project.version string");
