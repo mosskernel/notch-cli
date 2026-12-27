@@ -156,8 +156,8 @@ VersionNumbers splitNumbers(std::string_view core) {
 
 // The parts of a SemVer string that count for precedence.
 struct VersionParts {
-    std::string_view core;         // "X.Y.Z"
-    std::string_view pre_release;  // without the "-"; empty when there is none
+    std::string_view core;        // "X.Y.Z"
+    std::string_view prerelease;  // without the "-"; empty when there is none
 };
 
 VersionParts splitVersion(std::string_view version) {
@@ -190,11 +190,11 @@ std::strong_ordering compareIdentifiers(std::string_view left, std::string_view 
     return left.compare(right) <=> 0;
 }
 
-// Removes the first identifier, with the dot after it, from pre_release and
+// Removes the first identifier, with the dot after it, from prerelease and
 // returns it without the dot.
-std::string_view takeIdentifier(std::string_view &pre_release) {
-    const std::string_view identifier = pre_release.substr(0, pre_release.find('.'));
-    pre_release.remove_prefix(std::min(identifier.size() + 1, pre_release.size()));
+std::string_view takeIdentifier(std::string_view &prerelease) {
+    const std::string_view identifier = prerelease.substr(0, prerelease.find('.'));
+    prerelease.remove_prefix(std::min(identifier.size() + 1, prerelease.size()));
 
     return identifier;
 }
@@ -252,9 +252,9 @@ Bump bumpFor(const ConventionalCommit &commit) {
 std::string nextVersion(std::string_view version, Bump bump) {
     if (bump == Bump::kNone) throw std::invalid_argument("nextVersion needs a Bump other than kNone");
 
-    const auto [core, pre_release] = splitVersion(version);
+    const auto [core, prerelease] = splitVersion(version);
     const VersionNumbers numbers = splitNumbers(core);
-    if (!pre_release.empty() && bump <= prereleaseLevel(numbers)) return std::string(core);
+    if (!prerelease.empty() && bump <= prereleaseLevel(numbers)) return std::string(core);
 
     if (bump == Bump::kMajor) return increment(numbers.major) + ".0.0";
     if (bump == Bump::kMinor) return numbers.major + "." + increment(numbers.minor) + ".0";
@@ -274,11 +274,11 @@ std::weak_ordering compareVersions(std::string_view left, std::string_view right
     }
 
     // A Version without a prerelease comes after every prerelease of it.
-    if (left_parts.pre_release.empty() || right_parts.pre_release.empty()) {
-        return left_parts.pre_release.empty() <=> right_parts.pre_release.empty();
+    if (left_parts.prerelease.empty() || right_parts.prerelease.empty()) {
+        return left_parts.prerelease.empty() <=> right_parts.prerelease.empty();
     }
 
-    return comparePrereleases(left_parts.pre_release, right_parts.pre_release);
+    return comparePrereleases(left_parts.prerelease, right_parts.prerelease);
 }
 
 Bump bumpBetween(std::string_view from, std::string_view to) {
