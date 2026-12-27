@@ -3,6 +3,7 @@
 
 #include "notch/version_command.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -22,6 +23,7 @@
 #include "notch/project.h"
 #include "notch/version_steps.h"
 #include "notch/versioning.h"
+#include "notch/workspace.h"
 #include "test_support.h"
 
 namespace notch {
@@ -1114,6 +1116,91 @@ TEST_F(VersionCommandBundledTest, WorkingOutAVersionOutsideARepositoryThrows) {
 TEST_F(VersionCommandBundledTest, WorkingOutAVersionWithoutCommitsThrowsAlsoWithRaisedOnes) {
     EXPECT_THROW(workOut({}), GitError);
     EXPECT_THROW(workOut({{"types", "1.2.0", "1.3.0"}}), GitError);
+}
+
+// With a Workspace
+
+// A repository with the Projects types at 1.2.0, api at 1.4.0, which bundles
+// types 1.2.0, and web at 2.0.0, which uses api 1. Each has its Version tag.
+class VersionCommandWorkspaceTest : public testing::Test {
+protected:
+    VersionCommandWorkspaceTest() {
+        repository_.commit("chore: start");
+        add("types", "1.2.0", "");
+        add("api", "1.4.0", "[project.bundles]\ntypes = \"1.2.0\"\n");
+        add("web", "2.0.0", "[project.uses]\napi = \"1\"\n");
+    }
+
+    void add(const std::string &name, const std::string &version, const std::string &relationships) {
+        const std::string text = "[project]\nname = \"" + name + "\"\nversion = \"" + version + "\"\ntag = \"" + name + "@{version}\"\n" + relationships;
+        workspace_.projects.push_back(loadProject(repository_.dir().write(name + "/notch.toml", text)));
+        repository_.tag(name + "@" + version);
+    }
+
+    Project &member(std::string_view name) { return *std::ranges::find(workspace_.projects, name, &Project::name); }
+
+    Result run(std::string_view name, const VersionOptions &options = {}) {
+        std::ostringstream out;
+        std::ostringstream err;
+        const int exit_code = runVersion(member(name), &workspace_, options, kDate, writeFileAtomically, out, err);
+
+        return {exit_code, out.str(), err.str()};
+    }
+
+    TestRepository repository_;
+    Workspace workspace_;
+};
+
+TEST_F(VersionCommandWorkspaceTest, ARaisedBundledProjectGivesTheBundlerAVersion) {
+    member("types").version = "1.3.0";
+    repository_.tag("types@1.3.0");
+
+    const Result result = run("api");
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.4.0 -> 1.5.0\n");
+    EXPECT_EQ(result.err, "notch: bundles types 1.2.0 -> 1.3.0\n");
+    EXPECT_EQ(loadProject(member("api").file).version, "1.5.0");
+    EXPECT_TRUE(std::filesystem::exists(member("api").root / "CHANGELOG.md"));
+    EXPECT_FALSE(std::filesystem::exists(member("types").root / "CHANGELOG.md"));
+}
+
+TEST_F(VersionCommandWorkspaceTest, LinesAboutTheProjectLeaveItsNameOutAndNoticesFollow) {
+    repository_.commit("feat: a", "types/file.txt");
+    const std::string skipped = repository_.commit("wip", "api/file.txt");
+    const std::string before = readFile(member("api").file);
+
+    const Result result = run("api", {.dry_run = true});
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: skipping " + hash7(skipped) +
+                                  ": not a Conventional Commit: wip\n"
+                                  "notch: no releasable commits since api@1.4.0\n"
+                                  "notch: types is bundled by api and has something to release; run: notch version types\n");
+    EXPECT_EQ(readFile(member("api").file), before);
+}
+
+TEST_F(VersionCommandWorkspaceTest, AUsedProjectWithAnotherMajorVersionWarnsAndExitsWithNothingToRelease) {
+    member("api").version = "2.0.0";
+
+    const Result result = run("web");
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err,
+              "notch: no releasable commits since web@2.0.0\n"
+              "notch: warning: web uses api 1, but api is at 2.0.0; once web works with it, set api = \"2\" in its [project.uses]\n");
+}
+
+TEST_F(VersionCommandWorkspaceTest, ABundlerLeftBehindIsNamed) {
+    repository_.commit("feat: a", "types/file.txt");
+
+    const Result result = run("types");
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.3.0\n");
+    EXPECT_EQ(result.err, "notch: api still bundles types 1.2.0; run: notch version api\n");
 }
 
 // Date
