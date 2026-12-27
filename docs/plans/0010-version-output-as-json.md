@@ -177,7 +177,9 @@ The tests have no JSON parser: compare with exact text.
     the README's example.
 
   Windows and macOS are proven only by CI, once the branch is pushed.
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
+- **Integration:** `git commit -F` alone can't make a subject with an invalid byte, because git takes it for
+  Latin-1 and converts it. The test sets `i18n.commitEncoding` to `unknown` first, so git keeps the raw byte.
