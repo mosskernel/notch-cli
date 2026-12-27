@@ -38,7 +38,7 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
         return;
     }
 
-    checkKnownKeys(*table, {"name", "version", "description"}, "[project]", problems);
+    checkKnownKeys(*table, {"name", "version", "tag", "description"}, "[project]", problems);
     requireKey(*table, "name", "[project]", problems);
     requireKey(*table, "version", "[project]", problems);
 
@@ -54,6 +54,14 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
             problems.add(table->get("version")->source().begin, "invalid version '" + *version + "': expected a SemVer version such as 1.2.0");
         }
         project.version = *version;
+    }
+
+    if (const std::optional<std::string> tag = readString(*table, "tag", problems)) {
+        if (!isValidTagPattern(*tag)) {
+            problems.add(table->get("tag")->source().begin, "invalid tag '" + *tag + "': expected a git tag name with {version} in it, such as core@{version}");
+        }
+        project.tag_pattern = *tag;
+        project.sets_tag_pattern = true;
     }
 
     project.description = readString(*table, "description", problems).value_or("");

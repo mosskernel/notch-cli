@@ -67,13 +67,19 @@ Bump bumpFor(const ConventionalCommit &commit);
 // Throws std::invalid_argument when bump is kNone.
 std::string nextVersion(std::string_view version, Bump bump);
 
-// The name of the Version tag for version: "v" + version, with version kept
-// exactly as given.
-std::string versionTag(std::string_view version);
+// The name of the Version tag for version: tag_pattern with version in place of
+// {version}. tag_pattern must be a valid Tag pattern, as in Project::tag_pattern,
+// so it holds {version} exactly once. version is kept exactly as given.
+std::string versionTag(std::string_view tag_pattern, std::string_view version);
 
-// The release commit's message for version: "chore(release): v" + version,
-// with version kept exactly as given. One line, without a final newline.
-std::string releaseCommitMessage(std::string_view version);
+// The message of the release commit that carries tags, the Version tags of the
+// Projects released in it, in the order to list them.
+//
+// For one tag it is "chore(release): <tag>". For more it is
+// "chore(release): <n> projects", with n the number of tags, a blank line, and a
+// line "- <tag>" for each. There is no final newline. Throws
+// std::invalid_argument when tags is empty.
+std::string releaseCommitMessage(std::span<const std::string> tags);
 
 // The Changelog section for version, starting with
 // "## <version> (<date>)\n\n". date is written as given, as YYYY-MM-DD.

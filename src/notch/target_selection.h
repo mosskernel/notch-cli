@@ -1,8 +1,8 @@
 #ifndef NOTCH_TARGET_SELECTION_H_
 #define NOTCH_TARGET_SELECTION_H_
 
-// Internal to notch_core: finds the Targets that the names on the command line
-// of `notch run` stand for.
+// Internal to notch_core: finds what the names on the command line stand for: the
+// Targets of `notch run` and the Projects of `notch version`.
 
 #include <span>
 #include <string>
@@ -53,6 +53,26 @@ Selection selectTargets(std::span<const std::string_view> names, std::string_vie
 // skipped silently. A name that no Project has gives the problem "no project in
 // the workspace has target '<name>'".
 Selection selectFromAll(std::span<const std::string_view> names, std::span<const Project> projects);
+
+// The Projects that the names of one `notch version` select.
+struct ProjectSelection {
+    // The Projects found, in the order of the given projects, each once. They
+    // point into those, so they live as long as they do.
+    std::vector<const Project *> projects;
+
+    // "unknown project '<name>'" for each name that no Project has, without the
+    // "notch: " prefix, each message once, in the order of the names. When this
+    // isn't empty, nothing should run.
+    std::vector<std::string> problems;
+};
+
+// Selects the Projects for `notch version --all` and `notch version
+// <project>...`.
+//
+// names are Project names as typed, in any order, and one given twice counts
+// once. Without names, selects every Project. projects are all of the
+// Workspace's, in Member order, with unique names.
+ProjectSelection selectProjects(std::span<const std::string_view> names, std::span<const Project> projects);
 
 }  // namespace notch
 

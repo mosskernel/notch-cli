@@ -16,6 +16,7 @@
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/project_printer.h"
+#include "notch/project_rules.h"
 #include "notch/qualified_name.h"
 #include "notch/runner.h"
 #include "notch/target_arguments.h"
@@ -46,9 +47,11 @@ constexpr std::string_view kUsage =
         "                      --all runs them in every project of the workspace;\n"
         "                      arguments after -- go to the target's last step\n"
         "  workspace           print the Workspace as notch understands it\n"
-        "  version [--dry-run] [--release]\n"
+        "  version [--all] [--dry-run] [--release] [<project>...]\n"
         "                      bump the Version from Conventional Commits;\n"
-        "                      --release also commits and tags it\n";
+        "                      <project>... or --all versions those projects, or\n"
+        "                      every project, of the workspace;\n"
+        "                      --release also commits and tags\n";
 
 int usageError(std::string_view message, std::ostream &err) {
     err << "notch: " << message << "\n\n"
@@ -314,22 +317,48 @@ std::optional<std::string> dateFor(std::ostream &err) {
     }
 }
 
-// Runs `notch version [--dry-run] [--release]`: checks args, loads the
-// Project, then works out the next Version and writes it with its Changelog
-// section. With --release, also commits and tags them.
-int runVersionSubcommand(const std::optional<std::filesystem::path> &file, std::span<const std::string_view> args,
-                         std::ostream &out, std::ostream &err) {
+// What the command line of `notch version` asks for.
+struct VersionRequest {
+    bool all = false;
+    std::vector<std::string_view> names;  // valid Project names; empty when all is set
     VersionOptions options;
+};
+
+// Reads the options and Project names in args. Prints the first usage error to
+// err and returns std::nullopt when there is one.
+std::optional<VersionRequest> parseVersionRequest(std::span<const std::string_view> args, std::ostream &err) {
+    const auto fail = [&err](std::string_view message) {
+        usageError(message, err);
+        return std::nullopt;
+    };
+
+    VersionRequest request;
     for (const std::string_view arg : args) {
-        if (arg == "--dry-run" && !options.dry_run) {
-            options.dry_run = true;
-        } else if (arg == "--release" && !options.release) {
-            options.release = true;
+        if (arg == "--all" && !request.all) {
+            request.all = true;
+        } else if (arg == "--dry-run" && !request.options.dry_run) {
+            request.options.dry_run = true;
+        } else if (arg == "--release" && !request.options.release) {
+            request.options.release = true;
+        } else if (arg.starts_with('-')) {
+            return fail("version takes only --all, --dry-run and --release as options, got '" + std::string(arg) + "'");
+        } else if (!isValidProjectName(arg)) {
+            return fail("version takes only project names, got '" + std::string(arg) + "'");
         } else {
-            return usageError("version takes only --dry-run and --release, got '" + std::string(arg) + "'", err);
+            request.names.push_back(arg);
         }
     }
 
+    if (request.all && !request.names.empty()) return fail("version takes --all or project names, not both");
+
+    return request;
+}
+
+// Runs `notch version` for the current Project: works out its next Version and
+// writes it with its Changelog section. With --release, also commits and tags
+// them.
+int runProjectVersion(const std::optional<std::filesystem::path> &file, const VersionOptions &options,
+                      std::ostream &out, std::ostream &err) {
     const std::optional<Project> project = loadProjectFor(file, err);
     if (!project) return kExitProject;
 
@@ -338,6 +367,40 @@ int runVersionSubcommand(const std::optional<std::filesystem::path> &file, std::
     if (!date) return kExitWrite;
 
     return runVersion(*project, options, *date, writeFileAtomically, out, err);
+}
+
+// Runs `notch version` with --all or Project names: loads the Workspace, without
+// a current Project, checks the names against its Members, then versions those
+// or, without names, every Member.
+int runChosenVersions(const std::optional<std::filesystem::path> &file, const VersionRequest &request,
+                      std::ostream &out, std::ostream &err) {
+    const std::optional<Workspace> workspace = loadWorkspaceFrom(workspaceSearchStart(file), err);
+    if (!workspace) return kExitProject;
+
+    const ProjectSelection selection = selectProjects(request.names, workspace->projects);
+    for (const std::string &problem : selection.problems) {
+        err << "notch: " << problem << '\n';
+    }
+
+    if (!selection.problems.empty()) return kExitUsage;
+
+    const std::optional<std::string> date = dateFor(err);
+    if (!date) return kExitWrite;
+
+    return runWorkspaceVersion(*workspace, selection.projects, request.options, *date, writeFileAtomically, out, err);
+}
+
+// Runs `notch version [--all] [--dry-run] [--release] [<project>...]`: checks
+// args, then versions the current Project or, with --all or names, Projects of
+// the Workspace.
+int runVersionSubcommand(const std::optional<std::filesystem::path> &file, std::span<const std::string_view> args,
+                         std::ostream &out, std::ostream &err) {
+    const std::optional<VersionRequest> request = parseVersionRequest(args, err);
+    if (!request) return kExitUsage;
+
+    if (request->all || !request->names.empty()) return runChosenVersions(file, *request, out, err);
+
+    return runProjectVersion(file, request->options, out, err);
 }
 
 }  // namespace

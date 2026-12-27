@@ -18,6 +18,12 @@ bool isValidTargetName(std::string_view name);
 // Returns true when version is a SemVer 2.0.0 version, with no leading v.
 bool isValidVersion(std::string_view version);
 
+// Returns true when pattern is a valid Tag pattern: it holds {version} exactly
+// once, and everything else in it is ASCII letters, digits and . _ - / @ +. With
+// Version 1.2.0 filled in, it must also be a name git accepts for a tag, by the
+// rules of git check-ref-format, and not start with '-'. Doesn't run git.
+bool isValidTagPattern(std::string_view pattern);
+
 // Returns true when name is a valid environment variable name:
 // ^[A-Za-z_][A-Za-z0-9_]*$.
 bool isValidEnvName(std::string_view name);

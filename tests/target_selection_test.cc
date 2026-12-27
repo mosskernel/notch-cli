@@ -1,4 +1,4 @@
-// Tests of selectTargets and selectFromAll, on Projects built by hand.
+// Tests of selectTargets, selectFromAll and selectProjects, on Projects built by hand.
 
 #include "notch/target_selection.h"
 
@@ -46,6 +46,16 @@ Strings selected(const Selection &selection) {
     Strings names;
     for (const QualifiedName &target : selection.targets) {
         names.push_back(formatQualifiedName(target));
+    }
+
+    return names;
+}
+
+// The names of the selected Projects.
+Strings selected(const ProjectSelection &selection) {
+    Strings names;
+    for (const Project *project : selection.projects) {
+        names.push_back(project->name);
     }
 
     return names;
@@ -196,6 +206,54 @@ TEST(TargetSelectionFromAllTest, WithoutProjectsNoNameIsFound) {
 
     EXPECT_EQ(selected(selection), Strings{});
     EXPECT_EQ(selection.problems, (Strings{"no project in the workspace has target 'build'"}));
+}
+
+TEST(TargetSelectionProjectsTest, WithoutNamesSelectsEveryProjectInTheirOrder) {
+    const Projects projects = workspaceProjects();
+
+    const ProjectSelection selection = selectProjects(Names{}, projects);
+
+    EXPECT_EQ(selected(selection), (Strings{"net", "app", "core"}));
+    EXPECT_EQ(selection.problems, Strings{});
+}
+
+TEST(TargetSelectionProjectsTest, NamesSelectThoseProjectsInTheProjectsOrder) {
+    const Projects projects = workspaceProjects();
+
+    const ProjectSelection selection = selectProjects(Names{"core", "net"}, projects);
+
+    EXPECT_EQ(selection.projects, (std::vector<const Project *>{&projects[0], &projects[2]}));
+    EXPECT_EQ(selection.problems, Strings{});
+}
+
+TEST(TargetSelectionProjectsTest, ANameGivenTwiceCountsOnce) {
+    const Projects projects = workspaceProjects();
+
+    const ProjectSelection selection = selectProjects(Names{"core", "app", "core"}, projects);
+
+    EXPECT_EQ(selected(selection), (Strings{"app", "core"}));
+    EXPECT_EQ(selection.problems, Strings{});
+}
+
+TEST(TargetSelectionProjectsTest, UnknownNamesAreReportedOnceInTheGivenOrder) {
+    const Projects projects = workspaceProjects();
+
+    const ProjectSelection selection = selectProjects(Names{"zip", "core", "nope", "zip"}, projects);
+
+    EXPECT_EQ(selected(selection), (Strings{"core"}));
+    EXPECT_EQ(selection.problems, (Strings{"unknown project 'zip'", "unknown project 'nope'"}));
+}
+
+TEST(TargetSelectionProjectsTest, WithoutProjectsOnlyNamesAreProblems) {
+    const Projects projects;
+
+    const ProjectSelection all = selectProjects(Names{}, projects);
+    const ProjectSelection named = selectProjects(Names{"core"}, projects);
+
+    EXPECT_EQ(selected(all), Strings{});
+    EXPECT_EQ(all.problems, Strings{});
+    EXPECT_EQ(selected(named), Strings{});
+    EXPECT_EQ(named.problems, (Strings{"unknown project 'core'"}));
 }
 
 }  // namespace

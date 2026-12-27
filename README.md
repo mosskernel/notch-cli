@@ -62,6 +62,33 @@ notch workspace        # list the projects and their targets
 notch reads the workspace only when a command needs it, so each project still
 works on its own. [Spec 0007](docs/specs/0007-workspaces.md) has the exact rules.
 
+### Versioning several projects
+
+Projects that share a git repository each need their own version tags. Set the
+pattern in each project's `notch.toml`; without `tag` it is `v{version}`:
+
+```toml
+[project]
+name = "core"
+version = "1.2.0"
+tag = "core@{version}"
+```
+
+```sh
+notch version                          # the current project only
+notch version --all --dry-run          # show the next version of every project
+notch version core net                 # update the versions and changelogs of these two
+notch version --all --release          # also commit and tag
+```
+
+Each project's version follows its own commits, without those of projects in its
+subfolders, and a project with nothing to release is left alone. `--release` makes one
+commit per repository, with a tag for each project in it.
+
+If a project already has `v<version>` tags, notch warns when you give it a pattern and
+prints the command that creates the missing tag.
+[Spec 0008](docs/specs/0008-version-several-projects.md) has the exact rules.
+
 ## Installing a release
 
 Download the archive for your platform from
