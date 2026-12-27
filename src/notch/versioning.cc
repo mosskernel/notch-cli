@@ -22,8 +22,12 @@ bool isLetter(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
+bool isDigit(char c) {
+    return c >= '0' && c <= '9';
+}
+
 bool isFooterTokenCharacter(char c) {
-    return isLetter(c) || (c >= '0' && c <= '9') || c == '-';
+    return isLetter(c) || isDigit(c) || c == '-';
 }
 
 std::string toLowercase(std::string_view letters) {
@@ -173,7 +177,7 @@ std::strong_ordering compareNumbers(std::string_view left, std::string_view righ
 }
 
 bool isNumeric(std::string_view identifier) {
-    return std::all_of(identifier.begin(), identifier.end(), [](char c) { return c >= '0' && c <= '9'; });
+    return std::all_of(identifier.begin(), identifier.end(), isDigit);
 }
 
 std::strong_ordering compareIdentifiers(std::string_view left, std::string_view right) {
