@@ -201,63 +201,63 @@ renaming a key, or changing its type or meaning, is a breaking change.
 
 Command line:
 
-- [ ] `notch --help` shows the new `version` lines.
-- [ ] `--json` works before and after other options and names. `--json --json` and
+- [x] `notch --help` shows the new `version` lines.
+- [x] `--json` works before and after other options and names. `--json --json` and
       `--foo` give the new message and usage, exit 2, and leave stdout empty.
-- [ ] Without `--json`, stdout, stderr and exit codes are as before, except for the usage
+- [x] Without `--json`, stdout, stderr and exit codes are as before, except for the usage
       text and that message.
 
 The document:
 
-- [ ] `notch version --json` with a `feat` since `v1.2.0` writes the same files as without
+- [x] `notch version --json` with a `feat` since `v1.2.0` writes the same files as without
       `--json`, exits 0, and prints one line of valid JSON with one Project: 1.2.0,
       1.3.0, `minor`, `v1.3.0`, null and false.
-- [ ] `changelog` is exactly the text added to `CHANGELOG.md`.
-- [ ] A breaking commit gives `major`, a `feat` gives `minor`, and a `fix` gives `patch`.
+- [x] `changelog` is exactly the text added to `CHANGELOG.md`.
+- [x] A breaking commit gives `major`, a `feat` gives `minor`, and a `fix` gives `patch`.
       `1.0.0-rc.1` with a `fix` gives `1.0.0` and `patch`.
-- [ ] `commits` lists `docs` and `chore` commits too, newest first, and leaves out commits
+- [x] `commits` lists `docs` and `chore` commits too, newest first, and leaves out commits
       that aren't Conventional Commits. `scope` and `breaking_note` are strings when
       present and null when absent.
-- [ ] With `tag = "core@{version}"`, `tag` is `core@1.3.0`.
-- [ ] A bundler without commits of its own has an empty `commits`, and `bundles` with the
+- [x] With `tag = "core@{version}"`, `tag` is `core@1.3.0`.
+- [x] A bundler without commits of its own has an empty `commits`, and `bundles` with the
       recorded and the new Version. This holds for a plain and a Workspace run.
-- [ ] A subject with `"`, `\`, a tab, another control character, `é` and an emoji comes
+- [x] A subject with `"`, `\`, a tab, another control character, `é` and an emoji comes
       back unchanged from a JSON parser. An invalid UTF-8 byte comes back as U+FFFD.
 
 Folder:
 
-- [ ] It is `.` in the Project root, `libs/core` from the Workspace root, `../core` from a
+- [x] It is `.` in the Project root, `libs/core` from the Workspace root, `../core` from a
       sibling folder, and `..` from a folder directly below the Project root.
-- [ ] With `--file libs/core/notch.toml` it is `libs/core`.
+- [x] With `--file libs/core/notch.toml` it is `libs/core`.
 
 Workspace runs:
 
-- [ ] `--all --json` lists each Project with a new Version in Member order, and leaves out
+- [x] `--all --json` lists each Project with a new Version in Member order, and leaves out
       the others. Named Projects give only those, also in Member order.
-- [ ] With nothing to release, in a plain and a Workspace run, and in a Workspace without
+- [x] With nothing to release, in a plain and a Workspace run, and in a Workspace without
       Members, stdout is `{"projects":[]}` and notch exits 4.
-- [ ] `--dry-run --json`, with and without `--release`, prints the document with null and
+- [x] `--dry-run --json`, with and without `--release`, prints the document with null and
       false, and changes no file, index, commit or tag.
 
 Releases:
 
-- [ ] After `--release --json`, `release_commit` is the hash that `tag` points to, and
+- [x] After `--release --json`, `release_commit` is the hash that `tag` points to, and
       `tagged` is true, in a plain and a Workspace run. Two Projects in one repository have
       the same `release_commit`.
-- [ ] When a hook rejects the commit in the second of three repositories, the first
+- [x] When a hook rejects the commit in the second of three repositories, the first
       Project has its hash and true, the others null and false, and notch exits 5.
-- [ ] When creating the second of two tags in one repository fails, both Projects have the
+- [x] When creating the second of two tags in one repository fails, both Projects have the
       hash, the first true and the second false, and notch exits 5.
-- [ ] When the Changelog can't be written with `--release`, the document has null and
+- [x] When the Changelog can't be written with `--release`, the document has null and
       false, and notch exits 6.
 
 Errors:
 
-- [ ] stdout is empty for an invalid Project file (exit 3), a folder outside any
+- [x] stdout is empty for an invalid Project file (exit 3), a folder outside any
       repository (5), a refused Release (7), and a failed write without `--release` (6).
-- [ ] Warnings and notices, such as those about bundled and used Projects, are on stderr
+- [x] Warnings and notices, such as those about bundled and used Projects, are on stderr
       with the same text as without `--json`.
 
 Documentation:
 
-- [ ] `README.md` shows how to use `--json` in CI, with the exit code 4 case.
+- [x] `README.md` shows how to use `--json` in CI, with the exit code 4 case.
