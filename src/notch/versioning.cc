@@ -1,8 +1,10 @@
 #include "notch/versioning.h"
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -12,13 +14,20 @@ namespace {
 
 constexpr std::string_view kWhitespace = " \t\r\n\v\f";
 
+// Where the Version goes in a Tag pattern.
+constexpr std::string_view kVersionPlaceholder = "{version}";
+
 // The character checks are ASCII-only, unlike <cctype>, which follows the locale.
 bool isLetter(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
+bool isDigit(char c) {
+    return c >= '0' && c <= '9';
+}
+
 bool isFooterTokenCharacter(char c) {
-    return isLetter(c) || (c >= '0' && c <= '9') || c == '-';
+    return isLetter(c) || isDigit(c) || c == '-';
 }
 
 std::string toLowercase(std::string_view letters) {
@@ -145,6 +154,62 @@ VersionNumbers splitNumbers(std::string_view core) {
     };
 }
 
+// The parts of a SemVer string that count for precedence.
+struct VersionParts {
+    std::string_view core;        // "X.Y.Z"
+    std::string_view prerelease;  // without the "-"; empty when there is none
+};
+
+VersionParts splitVersion(std::string_view version) {
+    // Build metadata goes first: it may hold a "-" that starts no prerelease.
+    const std::string_view without_build = version.substr(0, version.find('+'));
+    const std::string_view core = without_build.substr(0, without_build.find('-'));
+    if (core.size() == without_build.size()) return {core, {}};
+
+    return {core, without_build.substr(core.size() + 1)};
+}
+
+// Compares two decimal numbers without leading zeros.
+std::strong_ordering compareNumbers(std::string_view left, std::string_view right) {
+    if (left.size() != right.size()) return left.size() <=> right.size();
+
+    return left.compare(right) <=> 0;
+}
+
+bool isNumeric(std::string_view identifier) {
+    return std::all_of(identifier.begin(), identifier.end(), isDigit);
+}
+
+std::strong_ordering compareIdentifiers(std::string_view left, std::string_view right) {
+    const bool left_is_numeric = isNumeric(left);
+    const bool right_is_numeric = isNumeric(right);
+    if (left_is_numeric && right_is_numeric) return compareNumbers(left, right);
+    if (left_is_numeric) return std::strong_ordering::less;
+    if (right_is_numeric) return std::strong_ordering::greater;
+
+    return left.compare(right) <=> 0;
+}
+
+// Removes the first identifier, with the dot after it, from prerelease and
+// returns it without the dot.
+std::string_view takeIdentifier(std::string_view &prerelease) {
+    const std::string_view identifier = prerelease.substr(0, prerelease.find('.'));
+    prerelease.remove_prefix(std::min(identifier.size() + 1, prerelease.size()));
+
+    return identifier;
+}
+
+// Compares two prereleases, neither of which is empty.
+std::strong_ordering comparePrereleases(std::string_view left, std::string_view right) {
+    while (!left.empty() && !right.empty()) {
+        const std::strong_ordering order = compareIdentifiers(takeIdentifier(left), takeIdentifier(right));
+        if (order != 0) return order;
+    }
+
+    // The one that still has identifiers comes last.
+    return right.empty() <=> left.empty();
+}
+
 // Adds one to a decimal number.
 std::string increment(std::string number) {
     const std::size_t last_non_nine = number.find_last_not_of('9');
@@ -187,12 +252,9 @@ Bump bumpFor(const ConventionalCommit &commit) {
 std::string nextVersion(std::string_view version, Bump bump) {
     if (bump == Bump::kNone) throw std::invalid_argument("nextVersion needs a Bump other than kNone");
 
-    // Build metadata goes first: it may hold a "-" that starts no prerelease.
-    const std::string_view without_build = version.substr(0, version.find('+'));
-    const std::string_view core = without_build.substr(0, without_build.find('-'));
-    const bool is_prerelease = core.size() < without_build.size();
+    const auto [core, prerelease] = splitVersion(version);
     const VersionNumbers numbers = splitNumbers(core);
-    if (is_prerelease && bump <= prereleaseLevel(numbers)) return std::string(core);
+    if (!prerelease.empty() && bump <= prereleaseLevel(numbers)) return std::string(core);
 
     if (bump == Bump::kMajor) return increment(numbers.major) + ".0.0";
     if (bump == Bump::kMinor) return numbers.major + "." + increment(numbers.minor) + ".0";
@@ -200,12 +262,57 @@ std::string nextVersion(std::string_view version, Bump bump) {
     return numbers.major + "." + numbers.minor + "." + increment(numbers.patch);
 }
 
-std::string versionTag(std::string_view version) {
-    return "v" + std::string(version);
+std::weak_ordering compareVersions(std::string_view left, std::string_view right) {
+    const VersionParts left_parts = splitVersion(left);
+    const VersionParts right_parts = splitVersion(right);
+    const VersionNumbers left_numbers = splitNumbers(left_parts.core);
+    const VersionNumbers right_numbers = splitNumbers(right_parts.core);
+
+    for (const auto number : {&VersionNumbers::major, &VersionNumbers::minor, &VersionNumbers::patch}) {
+        const std::strong_ordering order = compareNumbers(left_numbers.*number, right_numbers.*number);
+        if (order != 0) return order;
+    }
+
+    // A Version without a prerelease comes after every prerelease of it.
+    if (left_parts.prerelease.empty() || right_parts.prerelease.empty()) {
+        return left_parts.prerelease.empty() <=> right_parts.prerelease.empty();
+    }
+
+    return comparePrereleases(left_parts.prerelease, right_parts.prerelease);
 }
 
-std::string releaseCommitMessage(std::string_view version) {
-    return "chore(release): " + versionTag(version);
+Bump bumpBetween(std::string_view from, std::string_view to) {
+    if (compareVersions(from, to) >= 0) return Bump::kNone;
+
+    const VersionNumbers old_numbers = splitNumbers(splitVersion(from).core);
+    const VersionNumbers new_numbers = splitNumbers(splitVersion(to).core);
+    if (new_numbers.major != old_numbers.major) return Bump::kMajor;
+    if (new_numbers.minor != old_numbers.minor) return Bump::kMinor;
+
+    return Bump::kPatch;
+}
+
+std::string majorVersion(std::string_view version) {
+    return splitNumbers(splitVersion(version).core).major;
+}
+
+std::string versionTag(std::string_view tag_pattern, std::string_view version) {
+    std::string tag(tag_pattern);
+    tag.replace(tag.find(kVersionPlaceholder), kVersionPlaceholder.size(), version);
+
+    return tag;
+}
+
+std::string releaseCommitMessage(std::span<const std::string> tags) {
+    if (tags.empty()) throw std::invalid_argument("releaseCommitMessage needs a tag");
+    if (tags.size() == 1) return "chore(release): " + tags.front();
+
+    std::string message = "chore(release): " + std::to_string(tags.size()) + " projects\n";
+    for (const std::string &tag : tags) {
+        message += "\n- " + tag;
+    }
+
+    return message;
 }
 
 }  // namespace notch

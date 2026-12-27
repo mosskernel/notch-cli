@@ -56,6 +56,27 @@ Project loadTarget(const TempDir &temp, std::string_view target) {
     return loadContent(temp, std::string(kProjectTable) + "\n" + std::string(target));
 }
 
+// The names in depends_on, in order. Every entry must be in the same Project.
+std::vector<std::string> targetNames(const std::vector<Dependency> &depends_on) {
+    std::vector<std::string> names;
+    for (const Dependency &dependency : depends_on) {
+        EXPECT_EQ(dependency.project, "");
+        names.push_back(dependency.target);
+    }
+
+    return names;
+}
+
+// The entries of bundles or uses as "<line>:<column>: <project> <version>", in order.
+std::vector<std::string> relationshipLines(const std::vector<Relationship> &relationships) {
+    std::vector<std::string> lines;
+    for (const Relationship &relationship : relationships) {
+        lines.push_back(std::to_string(relationship.line) + ":" + std::to_string(relationship.column) + ": " + relationship.project + " " + relationship.version);
+    }
+
+    return lines;
+}
+
 // Valid files
 
 TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
@@ -104,7 +125,7 @@ TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
     const Target &test = project.targets.at("test");
     EXPECT_EQ(test.description, "Run every test");
     EXPECT_EQ(test.steps, std::vector<std::string>{"ctest --test-dir build/debug --output-on-failure"});
-    EXPECT_EQ(test.depends_on, std::vector<std::string>{"build"});
+    EXPECT_EQ(targetNames(test.depends_on), std::vector<std::string>{"build"});
 
     const Target &unit = project.targets.at("test:unit");
     EXPECT_EQ(unit.name, "test:unit");
@@ -112,7 +133,7 @@ TEST(ProjectLoaderTest, LoadsTheBehaviourExample) {
     EXPECT_EQ(unit.steps, std::vector<std::string>{"ctest --test-dir build/debug -L unit"});
     EXPECT_EQ(unit.cwd, std::filesystem::path("tests"));
     EXPECT_EQ(unit.env, (std::map<std::string, std::string>{{"GTEST_COLOR", "yes"}}));
-    EXPECT_EQ(unit.depends_on, std::vector<std::string>{"build"});
+    EXPECT_EQ(targetNames(unit.depends_on), std::vector<std::string>{"build"});
 }
 
 TEST(ProjectLoaderTest, LoadsAProjectTableAloneWithNoTargets) {
@@ -170,6 +191,15 @@ TEST(ProjectLoaderTest, NormalizesCwd) {
     }
 }
 
+TEST(ProjectLoaderTest, ReadsCwdAsUtf8) {
+    const TempDir temp;
+
+    // Spelled as bytes and as u8 text, so that neither depends on a code page.
+    const Project project = loadTarget(temp, "[targets.build]\ncommand = \"make\"\ncwd = \"gr\xC3\xB6\xC3\x9F\"\n");
+
+    EXPECT_EQ(project.targets.at("build").cwd, std::filesystem::path(u8"gr\u00f6\u00df"));
+}
+
 TEST(ProjectLoaderTest, AcceptsAnEmptyCwdAsTheProjectRoot) {
     const TempDir temp;
 
@@ -186,6 +216,27 @@ TEST(ProjectLoaderTest, AcceptsSemVerVersions) {
         const Project project = loadContent(temp, "[project]\nname = \"notch\"\nversion = \"" + version + "\"\n");
 
         EXPECT_EQ(project.version, version);
+    }
+}
+
+TEST(ProjectLoaderTest, WithoutATagTheTagPatternIsTheDefault) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, kProjectTable);
+
+    EXPECT_EQ(project.tag_pattern, "v{version}");
+    EXPECT_FALSE(project.sets_tag_pattern);
+}
+
+TEST(ProjectLoaderTest, LoadsTheTagPatternAsWritten) {
+    for (const std::string pattern : {"core@{version}", "core/v{version}", "{version}", "v{version}"}) {
+        SCOPED_TRACE(pattern);
+        const TempDir temp;
+
+        const Project project = loadContent(temp, std::string(kProjectTable) + "tag = \"" + pattern + "\"\n");
+
+        EXPECT_EQ(project.tag_pattern, pattern);
+        EXPECT_TRUE(project.sets_tag_pattern);
     }
 }
 
@@ -221,7 +272,108 @@ TEST(ProjectLoaderTest, AcceptsDependenciesWithoutACycle) {
                                        "[targets.b]\ncommand = \"x\"\ndepends_on = [\"a\"]\n"
                                        "[targets.a]\ncommand = \"x\"\n");
 
-    EXPECT_EQ(project.targets.at("c").depends_on, (std::vector<std::string>{"b", "a"}));
+    EXPECT_EQ(targetNames(project.targets.at("c").depends_on), (std::vector<std::string>{"b", "a"}));
+}
+
+TEST(ProjectLoaderTest, LoadsAQualifiedDependencyWithoutCheckingThatItExists) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp, "[targets.build]\ncommand = \"x\"\ndepends_on = [\"core/test:unit\"]\n");
+
+    const std::vector<Dependency> &depends_on = project.targets.at("build").depends_on;
+    ASSERT_EQ(depends_on.size(), 1u);
+    EXPECT_EQ(depends_on[0].project, "core");
+    EXPECT_EQ(depends_on[0].target, "test:unit");
+}
+
+TEST(ProjectLoaderTest, EveryDependencyCarriesThePositionOfItsEntry) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.build]\ncommand = \"x\"\n"
+                                       "depends_on = [\"generate\", \"core/build\",\n"
+                                       "    \"net/build\",\n"
+                                       "  \"lint\",\n"
+                                       "]\n"
+                                       "[targets.generate]\ncommand = \"x\"\n"
+                                       "[targets.lint]\ncommand = \"x\"\n");
+
+    std::vector<std::string> entries;
+    for (const Dependency &dependency : project.targets.at("build").depends_on) {
+        entries.push_back(std::to_string(dependency.line) + ":" + std::to_string(dependency.column) + ": " + dependency.project + "|" + dependency.target);
+    }
+    EXPECT_EQ(entries, (std::vector<std::string>{"7:15: |generate", "7:27: core|build", "8:5: net|build", "9:3: |lint"}));
+}
+
+TEST(ProjectLoaderTest, TheSameTargetNameInDifferentProjectsIsNotARepeatedDependency) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.all]\ncommand = \"x\"\ndepends_on = [\"build\", \"core/build\", \"net/build\"]\n"
+                                       "[targets.build]\ncommand = \"x\"\n");
+
+    EXPECT_EQ(project.targets.at("all").depends_on.size(), 3u);
+}
+
+TEST(ProjectLoaderTest, AQualifiedDependencyIsNoPartOfACycleInItsOwnProject) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.a]\ncommand = \"x\"\ndepends_on = [\"core/a\", \"core/b\"]\n"
+                                       "[targets.b]\ncommand = \"x\"\ndepends_on = [\"a\"]\n");
+
+    EXPECT_EQ(project.targets.size(), 2u);
+}
+
+TEST(ProjectLoaderTest, LoadsRelationshipsFromRegularTablesSortedByName) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[project.bundles]\n"
+                                       "types = \"1.2.0\"\n"
+                                       "  core = \"2.0.0-rc.1+build.5\"\n"
+                                       "\n"
+                                       "[project.uses]\n"
+                                       "web = \"12\"\n"
+                                       "\"api\" = \"0\"\n");
+
+    EXPECT_EQ(relationshipLines(project.bundles), (std::vector<std::string>{"7:3: core 2.0.0-rc.1+build.5", "6:1: types 1.2.0"}));
+    EXPECT_EQ(relationshipLines(project.uses), (std::vector<std::string>{"11:1: api 0", "10:1: web 12"}));
+}
+
+TEST(ProjectLoaderTest, LoadsRelationshipsFromInlineTables) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, std::string(kProjectTable) +
+                                                      "bundles = { types = \"1.2.0\", core = \"2.0.0\" }\n"
+                                                      "uses = { api = \"1\" }\n");
+
+    EXPECT_EQ(relationshipLines(project.bundles), (std::vector<std::string>{"4:30: core 2.0.0", "4:13: types 1.2.0"}));
+    EXPECT_EQ(relationshipLines(project.uses), std::vector<std::string>{"5:10: api 1"});
+}
+
+TEST(ProjectLoaderTest, LoadsRelationshipsFromDottedKeys) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, std::string(kProjectTable) +
+                                                      "bundles.types = \"1.2.0\"\n"
+                                                      "uses.api = \"1\"\n"
+                                                      "bundles.core = \"2.0.0\"\n");
+
+    EXPECT_EQ(relationshipLines(project.bundles), (std::vector<std::string>{"6:9: core 2.0.0", "4:9: types 1.2.0"}));
+    EXPECT_EQ(relationshipLines(project.uses), std::vector<std::string>{"5:6: api 1"});
+}
+
+TEST(ProjectLoaderTest, EmptyAndAbsentRelationshipTablesGiveNoRelationships) {
+    for (const std::string tables : {"", "bundles = {}\nuses = {}\n", "[project.bundles]\n[project.uses]\n"}) {
+        SCOPED_TRACE(tables);
+        const TempDir temp;
+
+        const Project project = loadContent(temp, std::string(kProjectTable) + tables);
+
+        EXPECT_TRUE(project.bundles.empty());
+        EXPECT_TRUE(project.uses.empty());
+    }
 }
 
 // Files that cannot be read or parsed
@@ -342,12 +494,14 @@ TEST(ProjectLoaderTest, ReportsAWrongTypeForEachProjectKey) {
                                      "[project]\n"
                                      "name = 1\n"
                                      "version = 1\n"
-                                     "description = [\"a\"]\n");
+                                     "description = [\"a\"]\n"
+                                     "tag = 1\n");
 
     EXPECT_EQ(problems, (std::vector<std::string>{
                                 "2:8: name must be a string",
                                 "3:11: version must be a string",
                                 "4:15: description must be a string",
+                                "5:7: tag must be a string",
                         }));
 }
 
@@ -385,6 +539,163 @@ TEST(ProjectLoaderTest, RejectsInvalidVersionsAtTheValue) {
 
         EXPECT_EQ(problems, std::vector<std::string>{"3:11: invalid version '" + version + "': expected a SemVer version such as 1.2.0"});
     }
+}
+
+TEST(ProjectLoaderTest, RejectsInvalidTagPatternsAtTheValue) {
+    for (const std::string pattern : {"", "core", "{version}{version}", "a b{version}", "-{version}", "/{version}", "a..{version}", "{version}/", "{version}.lock"}) {
+        SCOPED_TRACE(pattern);
+        const TempDir temp;
+
+        const auto problems = problemsIn(temp, std::string(kProjectTable) + "tag = \"" + pattern + "\"\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"4:7: invalid tag '" + pattern + "': expected a git tag name with {version} in it, such as core@{version}"});
+    }
+}
+
+// The relationships in [project]
+
+TEST(ProjectLoaderTest, RelationshipsThatAreNotATableAreAWrongType) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp, std::string(kProjectTable) + "bundles = \"types\"\nuses = [\"api\"]\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{"4:11: bundles must be a table", "5:8: uses must be a table"}));
+}
+
+TEST(ProjectLoaderTest, AnArrayOfRelationshipTablesIsAWrongType) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp, "[[project.bundles]]\ntypes = \"1.2.0\"\n[[project.uses]]\napi = \"1\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{"5:1: bundles must be a table", "7:1: uses must be a table"}));
+}
+
+TEST(ProjectLoaderTest, ARelationshipThatIsNotAStringIsAWrongType) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp,
+                                         "[project.bundles]\n"
+                                         "types = 1\n"
+                                         "core = { version = \"1.2.0\" }\n"
+                                         "[project.uses]\n"
+                                         "api = 1\n"
+                                         "auth = [\"1\"]\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "6:9: types must be a string",
+                                "7:8: core must be a string",
+                                "9:7: api must be a string",
+                                "10:8: auth must be a string",
+                        }));
+}
+
+TEST(ProjectLoaderTest, RejectsInvalidRelationshipNamesAtTheKey) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp, "[project.bundles]\nTypes = \"1.2.0\"\n[project.uses]\n  \"a/b\" = \"1\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "6:1: invalid project name 'Types': use lowercase letters, digits, '-' and '_', starting with a letter or digit",
+                                "8:3: invalid project name 'a/b': use lowercase letters, digits, '-' and '_', starting with a letter or digit",
+                        }));
+}
+
+TEST(ProjectLoaderTest, RejectsAProjectThatBundlesOrUsesItself) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp, "[project.bundles]\nnotch = \"1.2.0\"\n[project.uses]\nnotch = \"1\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{"6:1: project 'notch' cannot bundle itself", "8:1: project 'notch' cannot use itself"}));
+}
+
+TEST(ProjectLoaderTest, AProjectThatBundlesItselfIsFoundBeforeItsNameInTheFile) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp, "[project.bundles]\nnotch = \"1.2.0\"\n[project]\nname = \"notch\"\nversion = \"0.1.0\"\n");
+
+    EXPECT_EQ(problems, std::vector<std::string>{"2:1: project 'notch' cannot bundle itself"});
+}
+
+TEST(ProjectLoaderTest, AMissingProjectNameAddsNoProblemsForRelationships) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp, "[project]\nversion = \"0.1.0\"\nbundles = { types = \"1.2.0\" }\nuses = { api = \"1\" }\n");
+
+    EXPECT_EQ(problems, std::vector<std::string>{"1:1: [project] is missing required key 'name'"});
+}
+
+TEST(ProjectLoaderTest, RejectsANameInBothTablesAtTheOneInUses) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp, "[project.uses]\napi = \"1\"\ntypes = \"1\"\n[project.bundles]\ntypes = \"1.2.0\"\n");
+
+    EXPECT_EQ(problems, std::vector<std::string>{"7:1: project 'types' is in both bundles and uses"});
+}
+
+TEST(ProjectLoaderTest, ANameInBothTablesIsReportedAlsoWhenItsBundledValueIsInvalid) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp, "[project.bundles]\ntypes = 1\n[project.uses]\ntypes = \"1\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{"6:9: types must be a string", "8:1: project 'types' is in both bundles and uses"}));
+}
+
+TEST(ProjectLoaderTest, AnInvalidNameInBothTablesIsOnlyReportedAsInvalid) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp, "[project.bundles]\nTypes = \"1.2.0\"\n[project.uses]\nTypes = \"1\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "6:1: invalid project name 'Types': use lowercase letters, digits, '-' and '_', starting with a letter or digit",
+                                "8:1: invalid project name 'Types': use lowercase letters, digits, '-' and '_', starting with a letter or digit",
+                        }));
+}
+
+TEST(ProjectLoaderTest, RejectsInvalidBundledVersionsAtTheValue) {
+    for (const std::string version : {"", "1", "1.2", "v1.2.0", "01.2.0"}) {
+        SCOPED_TRACE(version);
+        const TempDir temp;
+
+        const auto problems = targetProblems(temp, "[project.bundles]\ntypes = \"" + version + "\"\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"6:9: invalid version '" + version + "': expected a SemVer version such as 1.2.0"});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsInvalidMajorVersionsAtTheValue) {
+    for (const std::string version : {"", "01", "1.2", "^1", "-1"}) {
+        SCOPED_TRACE(version);
+        const TempDir temp;
+
+        const auto problems = targetProblems(temp, "[project.uses]\napi = \"" + version + "\"\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"6:7: invalid major version '" + version + "': expected a number such as 2"});
+    }
+}
+
+TEST(ProjectLoaderTest, ReportsEveryRelationshipProblemWithTheOthersInTheFile) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp,
+                                     "[project]\n"
+                                     "name = \"api\"\n"
+                                     "version = \"1\"\n"
+                                     "bundles = { Types = \"1.2\", core = \"1.0.0\" }\n"
+                                     "uses.api = \"^1\"\n"
+                                     "uses.core = 2\n"
+                                     "[targets.build]\n"
+                                     "command = \"\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "3:11: invalid version '1': expected a SemVer version such as 1.2.0",
+                                "4:13: invalid project name 'Types': use lowercase letters, digits, '-' and '_', starting with a letter or digit",
+                                "4:21: invalid version '1.2': expected a SemVer version such as 1.2.0",
+                                "5:6: project 'api' cannot use itself",
+                                "5:12: invalid major version '^1': expected a number such as 2",
+                                "6:6: project 'core' is in both bundles and uses",
+                                "6:13: core must be a string",
+                                "8:11: command must not be empty",
+                        }));
 }
 
 // Targets
@@ -539,6 +850,67 @@ TEST(ProjectLoaderTest, RejectsADependencyListedTwiceAtTheSecondEntry) {
                                          "[targets.b]\ncommand = \"x\"\ndepends_on = [\"a\", \"a\"]\n");
 
     EXPECT_EQ(problems, std::vector<std::string>{"9:20: depends_on lists 'a' more than once"});
+}
+
+TEST(ProjectLoaderTest, RejectsMalformedQualifiedDependenciesAtTheEntry) {
+    const TempDir temp;
+
+    for (const std::string entry : {"/build", "core/", "/", "a/b/c", "core/Build", "Core/build"}) {
+        EXPECT_EQ(targetProblems(temp, "[targets.build]\ncommand = \"x\"\ndepends_on = [\"" + entry + "\"]\n"),
+                  std::vector<std::string>{"7:15: invalid dependency '" + entry + "': expected <target> or <project>/<target>"});
+    }
+}
+
+TEST(ProjectLoaderTest, AnInvalidDependencyWithoutASlashIsAnUnknownTarget) {
+    const TempDir temp;
+
+    EXPECT_EQ(targetProblems(temp, "[targets.build]\ncommand = \"x\"\ndepends_on = [\"\", \"No Pe\"]\n"),
+              (std::vector<std::string>{"7:15: depends_on names unknown target ''", "7:19: depends_on names unknown target 'No Pe'"}));
+}
+
+TEST(ProjectLoaderTest, RejectsAQualifiedDependencyOnItsOwnProject) {
+    const TempDir temp;
+
+    // An existing Target, the Target itself, and one that doesn't exist.
+    const auto problems = targetProblems(temp,
+                                         "[targets.test]\ncommand = \"x\"\ndepends_on = [\"notch/build\", \"notch/test\", \"notch/nope\"]\n"
+                                         "[targets.build]\ncommand = \"x\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "7:15: depends_on names this project's own target 'notch/build': write 'build'",
+                                "7:30: depends_on names this project's own target 'notch/test': write 'test'",
+                                "7:44: depends_on names this project's own target 'notch/nope': write 'nope'",
+                        }));
+}
+
+TEST(ProjectLoaderTest, ARepeatedQualifiedDependencyIsOnlyReportedAsRepeated) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp,
+                                         "[targets.test]\ncommand = \"x\"\n"
+                                         "depends_on = [\n\"core/build\",\n\"core/build\",\n\"core/\",\n\"core/\",\n\"notch/x\",\n\"notch/x\",\n]\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "9:1: depends_on lists 'core/build' more than once",
+                                "10:1: invalid dependency 'core/': expected <target> or <project>/<target>",
+                                "11:1: depends_on lists 'core/' more than once",
+                                "12:1: depends_on names this project's own target 'notch/x': write 'x'",
+                                "13:1: depends_on lists 'notch/x' more than once",
+                        }));
+}
+
+TEST(ProjectLoaderTest, AMissingProjectNameAddsNoProblemsForQualifiedDependencies) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, "[project]\nversion = \"0.1.0\"\n[targets.build]\ncommand = \"x\"\ndepends_on = [\"core/build\"]\n"),
+              std::vector<std::string>{"1:1: [project] is missing required key 'name'"});
+}
+
+TEST(ProjectLoaderTest, AnInvalidProjectNameAddsNoProblemsForQualifiedDependencies) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, "[project]\nname = \"App\"\nversion = \"0.1.0\"\n[targets.build]\ncommand = \"x\"\ndepends_on = [\"app/build\"]\n"),
+              std::vector<std::string>{"2:8: invalid project name 'App': use lowercase letters, digits, '-' and '_', starting with a letter or digit"});
 }
 
 TEST(ProjectLoaderTest, ATargetWithAnInvalidNameCountsAsDeclared) {

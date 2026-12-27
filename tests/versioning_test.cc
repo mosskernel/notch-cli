@@ -1,5 +1,7 @@
 #include "notch/versioning.h"
 
+#include <compare>
+#include <cstddef>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -8,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "notch/git.h"
+#include "notch/project.h"
 
 namespace notch {
 namespace {
@@ -18,6 +21,10 @@ std::optional<ConventionalCommit> parse(const std::string &message) {
     return parseConventionalCommit(Commit{kHash, message});
 }
 
+std::string messageFor(const std::vector<std::string> &tags) {
+    return releaseCommitMessage(tags);
+}
+
 // The Bump message asks for. Throws std::bad_optional_access when it doesn't parse.
 Bump bumpOf(const std::string &message) {
     return bumpFor(parse(message).value());
@@ -26,6 +33,17 @@ Bump bumpOf(const std::string &message) {
 // The breaking note of message. Throws std::bad_optional_access when it doesn't parse.
 std::string noteOf(const std::string &message) {
     return parse(message).value().breaking_note;
+}
+
+// Expects every Version in ascending to come before all later ones, both ways
+// round, and to be equivalent to itself.
+void expectAscending(const std::vector<std::string> &ascending) {
+    for (std::size_t left = 0; left < ascending.size(); ++left) {
+        for (std::size_t right = 0; right < ascending.size(); ++right) {
+            EXPECT_EQ(compareVersions(ascending[left], ascending[right]), left <=> right)
+                    << ascending[left] << " and " << ascending[right];
+        }
+    }
 }
 
 TEST(VersioningTest, ParsingAHeaderWithoutScopeFillsTypeAndSubject) {
@@ -256,18 +274,113 @@ TEST(VersioningTest, NextVersionWithoutABumpThrows) {
     EXPECT_THROW(nextVersion("1.0.0-rc.1", Bump::kNone), std::invalid_argument);
 }
 
-TEST(VersioningTest, ReleaseCommitMessageNamesTheVersionTagAsWritten) {
-    EXPECT_EQ(releaseCommitMessage("0.2.0"), "chore(release): v0.2.0");
-    EXPECT_EQ(releaseCommitMessage("1.0.0-rc.1+build.5"), "chore(release): v1.0.0-rc.1+build.5");
+TEST(VersioningTest, CompareVersionsComparesTheNumbersAsNumbersFromMajorToPatch) {
+    expectAscending({"0.0.9", "0.0.10", "0.2.0", "0.10.0", "1.0.0", "1.0.1", "1.1.0", "2.0.0", "10.0.0"});
+}
+
+TEST(VersioningTest, CompareVersionsFollowsTheSemVerPrereleaseRules) {
+    expectAscending({"1.0.0-0", "1.0.0-2", "1.0.0-11", "1.0.0--", "1.0.0-1a", "1.0.0-RC", "1.0.0-alpha", "1.0.0-alpha.1",
+                     "1.0.0-alpha.1.0", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1",
+                     "1.0.0-rc-1", "1.0.0", "1.0.1-alpha", "1.0.1"});
+}
+
+TEST(VersioningTest, CompareVersionsIgnoresBuildMetadata) {
+    EXPECT_EQ(compareVersions("1.0.0+a", "1.0.0+b"), std::weak_ordering::equivalent);
+    EXPECT_EQ(compareVersions("1.0.0+build-5", "1.0.0"), std::weak_ordering::equivalent);
+    EXPECT_EQ(compareVersions("1.0.0-rc.1+2", "1.0.0-rc.1+1"), std::weak_ordering::equivalent);
+    EXPECT_EQ(compareVersions("1.0.0+9", "1.0.1+1"), std::weak_ordering::less);
+}
+
+TEST(VersioningTest, CompareVersionsHandlesNumbersLongerThan64Bits) {
+    expectAscending({"1.0.0-99999999999999999999998", "1.0.0-99999999999999999999999", "1.0.0-100000000000000000000000",
+                     "1.0.0", "1.0.99999999999999999999999", "1.0.100000000000000000000000",
+                     "99999999999999999999999.0.0", "100000000000000000000000.0.0"});
+}
+
+TEST(VersioningTest, BumpBetweenGivesMajorForAHigherMajorNumber) {
+    EXPECT_EQ(bumpBetween("1.2.3", "2.0.0"), Bump::kMajor);
+    EXPECT_EQ(bumpBetween("1.2.3", "3.4.5"), Bump::kMajor);
+    EXPECT_EQ(bumpBetween("0.9.0", "1.0.0"), Bump::kMajor);
+    EXPECT_EQ(bumpBetween("1.4.0", "2.0.0-rc.1"), Bump::kMajor);
+}
+
+TEST(VersioningTest, BumpBetweenGivesMinorForAHigherMinorNumber) {
+    EXPECT_EQ(bumpBetween("1.2.3", "1.3.0"), Bump::kMinor);
+    EXPECT_EQ(bumpBetween("1.2.3", "1.10.4"), Bump::kMinor);
+    EXPECT_EQ(bumpBetween("0.1.0", "0.2.0"), Bump::kMinor);
+}
+
+TEST(VersioningTest, BumpBetweenGivesPatchForAHigherPatchNumber) {
+    EXPECT_EQ(bumpBetween("1.2.3", "1.2.4"), Bump::kPatch);
+    EXPECT_EQ(bumpBetween("1.2.9", "1.2.10-rc.1"), Bump::kPatch);
+}
+
+TEST(VersioningTest, BumpBetweenGivesPatchWhenOnlyThePrereleaseIsLater) {
+    EXPECT_EQ(bumpBetween("1.0.0-rc.1", "1.0.0-rc.2"), Bump::kPatch);
+    EXPECT_EQ(bumpBetween("1.0.0-rc.1", "1.0.0"), Bump::kPatch);
+}
+
+TEST(VersioningTest, BumpBetweenGivesNoneForEqualPrecedence) {
+    EXPECT_EQ(bumpBetween("1.2.3", "1.2.3"), Bump::kNone);
+    EXPECT_EQ(bumpBetween("1.2.3+a", "1.2.3+b"), Bump::kNone);
+}
+
+TEST(VersioningTest, BumpBetweenGivesNoneForALowerVersion) {
+    EXPECT_EQ(bumpBetween("2.0.0", "1.9.9"), Bump::kNone);
+    EXPECT_EQ(bumpBetween("1.3.0", "1.2.9"), Bump::kNone);
+    EXPECT_EQ(bumpBetween("1.2.4", "1.2.3"), Bump::kNone);
+    EXPECT_EQ(bumpBetween("1.0.0", "1.0.0-rc.1"), Bump::kNone);
+}
+
+TEST(VersioningTest, BumpBetweenHandlesNumbersLongerThan64Bits) {
+    EXPECT_EQ(bumpBetween("99999999999999999999999.0.0", "100000000000000000000000.0.0"), Bump::kMajor);
+    EXPECT_EQ(bumpBetween("1.99999999999999999999999.0", "1.100000000000000000000000.0"), Bump::kMinor);
+    EXPECT_EQ(bumpBetween("1.0.100000000000000000000000", "1.0.99999999999999999999999"), Bump::kNone);
+}
+
+TEST(VersioningTest, MajorVersionIsTheFirstNumberAsText) {
+    EXPECT_EQ(majorVersion("2.0.0-rc.1"), "2");
+    EXPECT_EQ(majorVersion("0.3.0"), "0");
+    EXPECT_EQ(majorVersion("12.0.0+build.5"), "12");
+    EXPECT_EQ(majorVersion("100000000000000000000000.1.2"), "100000000000000000000000");
+}
+
+TEST(VersioningTest, ReleaseCommitMessageForOneTagNamesItAsWritten) {
+    EXPECT_EQ(messageFor({"v0.2.0"}), "chore(release): v0.2.0");
+    EXPECT_EQ(messageFor({"v1.0.0-rc.1+build.5"}), "chore(release): v1.0.0-rc.1+build.5");
+    EXPECT_EQ(messageFor({"core@1.3.0"}), "chore(release): core@1.3.0");
+}
+
+TEST(VersioningTest, ReleaseCommitMessageForSeveralTagsCountsAndListsThemInOrder) {
+    EXPECT_EQ(messageFor({"core@1.3.0", "app@1.4.1"}), "chore(release): 2 projects\n\n- core@1.3.0\n- app@1.4.1");
+    EXPECT_EQ(messageFor({"b/v1.0.0", "a/v2.0.0", "3.0.0"}),
+              "chore(release): 3 projects\n\n- b/v1.0.0\n- a/v2.0.0\n- 3.0.0");
 }
 
 TEST(VersioningTest, ReleaseCommitMessageIsAConventionalCommitThatAsksForNoBump) {
-    EXPECT_EQ(bumpOf(releaseCommitMessage("0.2.0")), Bump::kNone);
+    for (const std::string &message : {messageFor({"v0.2.0"}), messageFor({"core@1.3.0", "app@1.4.1"})}) {
+        const std::optional<ConventionalCommit> commit = parse(message);
+
+        ASSERT_TRUE(commit) << message;
+        EXPECT_EQ(bumpFor(*commit), Bump::kNone) << message;
+    }
 }
 
-TEST(VersioningTest, VersionTagPrefixesTheVersionAsWritten) {
-    EXPECT_EQ(versionTag("1.2.0"), "v1.2.0");
-    EXPECT_EQ(versionTag("1.0.0-rc.1+build.5"), "v1.0.0-rc.1+build.5");
+TEST(VersioningTest, ReleaseCommitMessageWithoutTagsThrows) {
+    EXPECT_THROW(messageFor({}), std::invalid_argument);
+}
+
+TEST(VersioningTest, VersionTagWithTheDefaultTagPatternPrefixesTheVersionAsWritten) {
+    EXPECT_EQ(versionTag(kDefaultTagPattern, "1.2.0"), "v1.2.0");
+    EXPECT_EQ(versionTag(kDefaultTagPattern, "1.0.0-rc.1+build.5"), "v1.0.0-rc.1+build.5");
+}
+
+TEST(VersioningTest, VersionTagPutsTheVersionWhereTheTagPatternSays) {
+    EXPECT_EQ(versionTag("core@{version}", "1.2.0"), "core@1.2.0");
+    EXPECT_EQ(versionTag("core/v{version}", "1.2.0"), "core/v1.2.0");
+    EXPECT_EQ(versionTag("{version}", "1.2.0"), "1.2.0");
+    EXPECT_EQ(versionTag("{version}-core", "1.2.0"), "1.2.0-core");
+    EXPECT_EQ(versionTag("core-{version}+x", "1.0.0-rc.1"), "core-1.0.0-rc.1+x");
 }
 
 }  // namespace

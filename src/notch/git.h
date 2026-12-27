@@ -41,10 +41,10 @@ private:
     std::string output_;
 };
 
-// In every function below, git is what findGit returned and root is the
-// Project root, an absolute path. git runs in root. None of them changes the
-// repository, except the last three: commitFiles, restoreIndexEntry and
-// createTag.
+// In every function below, git is what findGit returned and root is an absolute
+// path: a Project root, or the top folder of a work tree for what concerns the
+// whole repository. git runs in root. None of them changes the repository,
+// except the last three: commitFiles, restoreIndexEntry and createTag.
 
 // The absolute path of the git program on the PATH. Throws GitError
 // "git not found on PATH" when there is none.
@@ -61,6 +61,22 @@ void requireWorkTree(const std::filesystem::path &git, const std::filesystem::pa
 // GitError "the repository has no commits" when it does not.
 void requireCommits(const std::filesystem::path &git, const std::filesystem::path &root);
 
+// The top folder of the work tree that root is in, as an absolute path with
+// symlinks resolved. Two folders are in the same work tree when theirs are
+// equal. Throws GitError "git rev-parse failed: <reason>" when root is in none.
+std::filesystem::path workTreeTop(const std::filesystem::path &git, const std::filesystem::path &root);
+
+// The folders of nested Projects: those below root, at any depth, in which git
+// tracks a file called notch.toml. Tracked means that the file is in the index,
+// so one that is added but not committed counts, and an untracked one doesn't.
+// Files in a submodule or another repository below root are not tracked by this
+// one.
+//
+// The folders are relative to root and sorted, each once. root itself is never
+// among them, and neither is a folder inside another one in the result. root
+// must be in a work tree.
+std::vector<std::filesystem::path> nestedProjectFolders(const std::filesystem::path &git, const std::filesystem::path &root);
+
 // Whether refs/tags/<tag> exists and names a commit, directly or through an
 // annotated tag. tag is a tag name without refs/tags/, such as "v1.2.0". A
 // branch called tag doesn't count, nor does a tag on anything but a commit.
@@ -72,8 +88,14 @@ bool tagNamesCommit(const std::filesystem::path &git, const std::filesystem::pat
 // std::nullopt every commit reachable from HEAD counts. Commits on merged
 // branches are included even when the other side already had their changes.
 // Empty when no commit qualifies. HEAD must resolve to a commit.
+//
+// excluded are folders relative to root, as nestedProjectFolders returns them,
+// taken literally, not as patterns. Paths in them don't count: a commit that
+// changes nothing else under root is left out, and one that also changes another
+// path under root stays. May be empty.
 std::vector<Commit> commitsSince(const std::filesystem::path &git, const std::filesystem::path &root,
-                                 const std::optional<std::string> &since);
+                                 const std::optional<std::string> &since,
+                                 std::span<const std::filesystem::path> excluded);
 
 // Whether the repository is a shallow clone, which lacks part of the history.
 // root must be in a work tree.

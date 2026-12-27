@@ -257,8 +257,10 @@ TEST(RunCommandTest, HelpListsTheRunSubcommand) {
     const Result result = runNotch({"--help"});
 
     EXPECT_EQ(result.exit_code, kExitOk);
-    EXPECT_NE(result.out.find("\n  run <target>... [-- <arg>...]\n"
+    EXPECT_NE(result.out.find("\n  run [--all] <target>... [-- <arg>...]\n"
                               "                      run targets and their dependencies;\n"
+                              "                      <project>/<target> names a target in another project;\n"
+                              "                      --all runs them in every project of the workspace;\n"
                               "                      arguments after -- go to the target's last step\n"),
               std::string::npos)
             << result.out;

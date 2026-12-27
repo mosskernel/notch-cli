@@ -79,6 +79,103 @@ TEST(ProjectPrinterTest, WithoutADescriptionLeavesOutTheDescriptionLine) {
               "  build  Build it\n");
 }
 
+TEST(ProjectPrinterTest, PrintsATagPatternThatIsSetAfterTheVersion) {
+    for (const std::string pattern : {"core@{version}", "v{version}"}) {
+        SCOPED_TRACE(pattern);
+        Project tagged = project("Core library");
+        tagged.tag_pattern = pattern;
+        tagged.sets_tag_pattern = true;
+
+        const std::string output = print(tagged);
+
+        EXPECT_EQ(output,
+                  "name: notch\n"
+                  "version: 0.1.0\n"
+                  "tag: " +
+                          pattern +
+                          "\n"
+                          "description: Core library\n"
+                          "root: /home/dev/notch\n"
+                          "file: /home/dev/notch/notch.toml\n"
+                          "\n"
+                          "targets: none\n");
+    }
+}
+
+TEST(ProjectPrinterTest, PrintsBundledProjectsAfterTheDescription) {
+    Project related = project("Core library");
+    related.bundles = {{"types", "1.2.0"}};
+
+    const std::string output = print(related);
+
+    EXPECT_EQ(output,
+              "name: notch\n"
+              "version: 0.1.0\n"
+              "description: Core library\n"
+              "bundles: types 1.2.0\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
+TEST(ProjectPrinterTest, PrintsUsedProjectsAfterTheDescription) {
+    Project related = project("Core library");
+    related.uses = {{"api", "1"}, {"auth", "3"}};
+
+    const std::string output = print(related);
+
+    EXPECT_EQ(output,
+              "name: notch\n"
+              "version: 0.1.0\n"
+              "description: Core library\n"
+              "uses: api 1, auth 3\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
+TEST(ProjectPrinterTest, PrintsBundledProjectsBeforeUsedOnes) {
+    Project related = project("Core library");
+    related.bundles = {{"types", "1.2.0"}};
+    related.uses = {{"api", "1"}, {"auth", "3"}};
+
+    const std::string output = print(related);
+
+    EXPECT_EQ(output,
+              "name: notch\n"
+              "version: 0.1.0\n"
+              "description: Core library\n"
+              "bundles: types 1.2.0\n"
+              "uses: api 1, auth 3\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
+TEST(ProjectPrinterTest, WithoutADescriptionRelationshipsFollowTheTagPattern) {
+    Project related = project("");
+    related.tag_pattern = "core@{version}";
+    related.sets_tag_pattern = true;
+    related.bundles = {{"types", "1.2.0"}};
+    related.uses = {{"api", "1"}, {"auth", "3"}};
+
+    const std::string output = print(related);
+
+    EXPECT_EQ(output,
+              "name: notch\n"
+              "version: 0.1.0\n"
+              "tag: core@{version}\n"
+              "bundles: types 1.2.0\n"
+              "uses: api 1, auth 3\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
 TEST(ProjectPrinterTest, WithoutTargetsPrintsTargetsNone) {
     const Project bare = project("");
 
@@ -129,6 +226,26 @@ TEST(ProjectPrinterTest, PadsNamesToTheLongestNameAmongAllTargets) {
               "  a            First\n"
               "  lint:format\n"
               "  zz           Last\n");
+}
+
+TEST(ProjectPrinterTest, TargetLinesStartWithTheIndentAndPadToTheLongestName) {
+    Project mixed = project("");
+    add(mixed, target("generate", ""));
+    add(mixed, target("build", "Build the app"));
+
+    std::ostringstream out;
+    printTargetLines(mixed, "    ", out);
+
+    EXPECT_EQ(out.str(),
+              "    build     Build the app\n"
+              "    generate\n");
+}
+
+TEST(ProjectPrinterTest, TargetLinesOfAProjectWithoutTargetsAreEmpty) {
+    std::ostringstream out;
+    printTargetLines(project(""), "    ", out);
+
+    EXPECT_EQ(out.str(), "");
 }
 
 }  // namespace

@@ -12,15 +12,15 @@ You need CMake 3.25 or later, Ninja, a C++20 compiler, and clang-format 23.
 ```sh
 make dev-setup
 notch run build
-./build/debug/notch run dev -- --version
+notch run dev -- --version
 ```
 
 `make dev-setup` installs the latest released notch in `~/.local/bin`, which must
 be on your `PATH`, and sets up the git hooks. `notch project` lists the targets
 you can run.
 
-`notch run dev -- <arg>...` builds notch and runs it with those arguments. Until a
-release has this feature, run it with the notch you built, as above.
+`notch run dev -- <arg>...` builds notch and runs it with those arguments. This
+needs notch 0.1.0 or later; `make dev-setup` updates an older one.
 
 Any target takes arguments this way: everything after `--` is added, unchanged, to
 the last step of the target. For example, `notch run test -- -R Version` runs only
@@ -32,6 +32,113 @@ Building doesn't need notch itself. Plain CMake works too:
 cmake -S . -B build/plain
 cmake --build build/plain
 ```
+
+## Workspaces
+
+A workspace groups projects, in one git repository or in several cloned side by
+side, so that notch can run them together. List them in a `notch-workspace.toml`
+in a folder above them:
+
+```toml
+[workspace]
+members = ["app", "libs/*"]
+```
+
+A target can then depend on one in another project, by that project's name:
+
+```toml
+[targets.build]
+command = "make"
+depends_on = ["generate", "core/build"]
+```
+
+```sh
+notch run build        # the current project's build, after core/build
+notch run core/test    # one target of another project
+notch run --all test   # test in every project that has it
+notch workspace        # list the projects and their targets
+```
+
+notch reads the workspace only when a command needs it, so each project still
+works on its own. [Spec 0007](docs/specs/0007-workspaces.md) has the exact rules.
+
+### Versioning several projects
+
+Projects that share a git repository each need their own version tags. Set the
+pattern in each project's `notch.toml`; without `tag` it is `v{version}`:
+
+```toml
+[project]
+name = "core"
+version = "1.2.0"
+tag = "core@{version}"
+```
+
+```sh
+notch version                          # the current project only
+notch version --all --dry-run          # show the next version of every project
+notch version core net                 # update the versions and changelogs of these two
+notch version --all --release          # also commit and tag
+```
+
+Each project's version follows its own commits, without those of projects in its
+subfolders, and a project with nothing to release is left alone. `--release` makes one
+commit per repository, with a tag for each project in it.
+
+If a project already has `v<version>` tags, notch warns when you give it a pattern and
+prints the command that creates the missing tag.
+[Spec 0008](docs/specs/0008-version-several-projects.md) has the exact rules.
+
+### Projects that rely on each other
+
+A project can declare how it relies on others in the workspace. In `api/notch.toml`,
+for a project that ships the code of `types`:
+
+```toml
+[project.bundles]
+types = "1.2.0"      # the version of types that api last shipped
+```
+
+In `web/notch.toml`, for a project that only sends requests to `api`:
+
+```toml
+[project.uses]
+api = "1"            # the major version of api that web works with
+```
+
+- **Bundles:** a new version of `types` raises `api` at least as much, also when `api`
+  has no commits of its own. notch then updates the version in `bundles` and lists it
+  in the changelog of `api`.
+- **Uses:** a new version of `api` never changes that of `web`. When the major version
+  differs from the one in `uses`, notch warns until you update it.
+
+When you name projects, only those are versioned, and notch tells you which related
+ones still need it. `notch version` without names reads the workspace too when the
+project declares a relationship.
+[Spec 0009](docs/specs/0009-relationships-between-projects.md) has the exact rules.
+
+### Versioning in CI
+
+With `--json`, `notch version` prints one JSON document instead of text, for a script to
+read. It works with every other option and with project names:
+
+```sh
+set -e
+result=$(notch version --all --json) || [ $? -eq 4 ]   # 4: nothing to release
+
+if [ "$(jq '.projects | length' <<< "$result")" -gt 0 ]; then
+    jq -r '.projects[] | "\(.folder): \(.previous_version) -> \(.version), tag \(.tag)"' <<< "$result"
+    jq -r '.projects[].changelog' <<< "$result" > body.md
+fi
+```
+
+The exit code is the same as without `--json`. When there is nothing to release, notch exits
+with 4 and still prints a document, with an empty `projects`. Any other failure stops this
+script. Warnings and problems go to stderr as text.
+
+When `--release` fails halfway, the document shows what was done: `release_commit` and
+`tagged` say which projects were released.
+[Spec 0010](docs/specs/0010-version-output-as-json.md) lists every key.
 
 ## Installing a release
 

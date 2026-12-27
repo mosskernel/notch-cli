@@ -4,96 +4,104 @@
 #include "notch/project.h"
 // clang-format on
 
-#include <algorithm>
 #include <filesystem>
-#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <utility>
 #include <vector>
 
 #include <toml++/toml.hpp>
 
 #include "notch/dependency_graph.h"
-#include "notch/files.h"
 #include "notch/project_rules.h"
+#include "notch/qualified_name.h"
+#include "notch/toml_reader.h"
 
 namespace notch {
 namespace {
 
-// The problems found in one Project file, all about the same file.
-class Problems {
-public:
-    explicit Problems(std::filesystem::path file)
-        : file_(std::move(file)) {}
-
-    // Records a problem at position.
-    void add(const toml::source_position &position, std::string message) {
-        found_.push_back(Diagnostic{file_, static_cast<int>(position.line), static_cast<int>(position.column), std::move(message)});
-    }
-
-    // Records a problem that has no position in the file.
-    void addWithoutPosition(std::string message) {
-        found_.push_back(Diagnostic{file_, 0, 0, std::move(message)});
-    }
-
-    bool empty() const { return found_.empty(); }
-
-    // Moves every problem found out, to throw them.
-    std::vector<Diagnostic> take() { return std::move(found_); }
-
-private:
-    std::filesystem::path file_;
-    std::vector<Diagnostic> found_;
+// The two tables of relationships in [project].
+enum class RelationshipKind {
+    kBundles,
+    kUses,
 };
 
-// The ProjectError for a file that cannot be read, named as it was passed.
-ProjectError cannotRead(const std::filesystem::path &file, const std::error_code &reason) {
-    return ProjectError({Diagnostic{{}, 0, 0, "cannot read " + file.string() + ": " + reason.message()}});
+std::string invalidProjectName(const std::string &name) {
+    return "invalid project name '" + name + "': use lowercase letters, digits, '-' and '_', starting with a letter or digit";
 }
 
-// Returns the bytes of file. Throws ProjectError when it cannot be read,
-// which includes file being a folder.
-std::string readProjectFile(const std::filesystem::path &file) {
-    try {
-        return readFile(file);
-    } catch (const std::system_error &error) {
-        throw cannotRead(file, error.code());
-    }
+std::string invalidVersion(const std::string &version) {
+    return "invalid version '" + version + "': expected a SemVer version such as 1.2.0";
 }
 
-// Reports every key of table not in known as unknown in table_name.
-void checkKnownKeys(const toml::table &table, std::initializer_list<std::string_view> known, std::string_view table_name, Problems &problems) {
-    for (const auto &[key, node] : table) {
-        const bool is_known = std::find(known.begin(), known.end(), key.str()) != known.end();
-        if (!is_known) {
-            problems.add(key.source().begin, "unknown key '" + std::string(key.str()) + "' in " + std::string(table_name));
-        }
-    }
-}
+// Returns the first problem with name, the key of an entry of the given kind, or
+// std::nullopt when there is none. table is [project], and project_name is empty
+// when the file doesn't give a name.
+std::optional<std::string> relationshipNameProblem(const std::string &name, RelationshipKind kind, const toml::table &table, const std::string &project_name) {
+    if (!isValidProjectName(name)) return invalidProjectName(name);
 
-// Returns the string at key in table. Returns std::nullopt when key is absent,
-// or when it is not a string, which it reports.
-std::optional<std::string> readString(const toml::table &table, std::string_view key, Problems &problems) {
-    const toml::node *node = table.get(key);
-    if (node == nullptr) return std::nullopt;
+    // name is valid and so not empty: it never equals the name of a nameless Project.
+    const bool is_bundle = kind == RelationshipKind::kBundles;
+    if (name == project_name) return "project '" + name + "' cannot " + (is_bundle ? "bundle" : "use") + " itself";
+    if (is_bundle) return std::nullopt;
 
-    if (const auto *value = node->as_string()) return value->get();
+    const toml::table *bundles = table["bundles"].as_table();
+    if (bundles != nullptr && bundles->contains(name)) return "project '" + name + "' is in both bundles and uses";
 
-    problems.add(node->source().begin, std::string(key) + " must be a string");
     return std::nullopt;
 }
 
-// Reports key as missing from table_name, at table's header, when absent.
-void requireKey(const toml::table &table, std::string_view key, std::string_view table_name, Problems &problems) {
-    if (table.contains(key)) return;
+// Returns the problem with version, the value of an entry of the given kind, or
+// std::nullopt when there is none.
+std::optional<std::string> relationshipVersionProblem(const std::string &version, RelationshipKind kind) {
+    if (kind == RelationshipKind::kBundles) {
+        if (isValidVersion(version)) return std::nullopt;
 
-    problems.add(table.source().begin, std::string(table_name) + " is missing required key '" + std::string(key) + "'");
+        return invalidVersion(version);
+    }
+
+    if (isValidMajorVersion(version)) return std::nullopt;
+
+    return "invalid major version '" + version + "': expected a number such as 2";
+}
+
+// Reads the relationships of the given kind in table, which is [project], sorted
+// by name, since toml++ keeps a table sorted by key. Reports a wrong type, and
+// every problem with an entry's name or value, which are checked separately.
+// project_name is empty when the file doesn't give a name.
+std::vector<Relationship> readRelationships(const toml::table &table, RelationshipKind kind, const std::string &project_name, Problems &problems) {
+    const std::string key = kind == RelationshipKind::kBundles ? "bundles" : "uses";
+    const toml::node *node = table.get(key);
+    if (node == nullptr) return {};
+
+    const toml::table *entries = node->as_table();
+    if (entries == nullptr) {
+        problems.add(node->source().begin, key + " must be a table");
+        return {};
+    }
+
+    std::vector<Relationship> relationships;
+    for (const auto &[entry_key, value] : *entries) {
+        const std::string name(entry_key.str());
+        const toml::source_position &position = entry_key.source().begin;
+        if (std::optional<std::string> problem = relationshipNameProblem(name, kind, table, project_name)) {
+            problems.add(position, std::move(*problem));
+        }
+
+        const std::optional<std::string> version = readString(*entries, name, problems);
+        if (!version) continue;
+
+        if (std::optional<std::string> problem = relationshipVersionProblem(*version, kind)) {
+            problems.add(value.source().begin, std::move(*problem));
+        }
+        relationships.push_back(Relationship{name, *version, static_cast<int>(position.line), static_cast<int>(position.column)});
+    }
+
+    return relationships;
 }
 
 // Reads the [project] table into project.
@@ -110,31 +118,35 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
         return;
     }
 
-    checkKnownKeys(*table, {"name", "version", "description"}, "[project]", problems);
+    checkKnownKeys(*table, {"name", "version", "tag", "description", "bundles", "uses"}, "[project]", problems);
     requireKey(*table, "name", "[project]", problems);
     requireKey(*table, "version", "[project]", problems);
 
     if (const std::optional<std::string> name = readString(*table, "name", problems)) {
         if (!isValidProjectName(*name)) {
-            problems.add(table->get("name")->source().begin, "invalid project name '" + *name + "': use lowercase letters, digits, '-' and '_', starting with a letter or digit");
+            problems.add(table->get("name")->source().begin, invalidProjectName(*name));
         }
         project.name = *name;
     }
 
     if (const std::optional<std::string> version = readString(*table, "version", problems)) {
         if (!isValidVersion(*version)) {
-            problems.add(table->get("version")->source().begin, "invalid version '" + *version + "': expected a SemVer version such as 1.2.0");
+            problems.add(table->get("version")->source().begin, invalidVersion(*version));
         }
         project.version = *version;
     }
 
-    project.description = readString(*table, "description", problems).value_or("");
-}
+    if (const std::optional<std::string> tag = readString(*table, "tag", problems)) {
+        if (!isValidTagPattern(*tag)) {
+            problems.add(table->get("tag")->source().begin, "invalid tag '" + *tag + "': expected a git tag name with {version} in it, such as core@{version}");
+        }
+        project.tag_pattern = *tag;
+        project.sets_tag_pattern = true;
+    }
 
-// Returns true when node is an array, empty or holding only strings.
-bool isArrayOfStrings(const toml::node &node) {
-    const toml::array *array = node.as_array();
-    return array != nullptr && (array->empty() || array->is_homogeneous(toml::node_type::string));
+    project.description = readString(*table, "description", problems).value_or("");
+    project.bundles = readRelationships(*table, RelationshipKind::kBundles, project.name, problems);
+    project.uses = readRelationships(*table, RelationshipKind::kUses, project.name, problems);
 }
 
 // Reads command into Steps. Reports a wrong type, an empty array and every
@@ -213,37 +225,53 @@ std::map<std::string, std::string> readEnv(const toml::node &env, Problems &prob
     return variables;
 }
 
-// Reads the depends_on of the Target named target. Returns every entry, in
-// file order, and adds the ones that can be part of a cycle to edges.
-// Reports a wrong type, and every self, repeated or unknown Dependency.
-std::vector<std::string> readDependsOn(const toml::node &depends_on, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
+// Reads the depends_on of the Target named target, in the Project named
+// project, which is empty when the file doesn't give a name. Returns every
+// valid entry, in file order, and adds the ones in the same Project to edges,
+// since only those can be part of a cycle here. Reports a wrong type, and the
+// first problem of every entry: a self or repeated Dependency, a malformed
+// qualified name, one that names this Project, or an unknown Target.
+std::vector<Dependency> readDependsOn(const toml::node &depends_on, const std::string &project, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
     if (!isArrayOfStrings(depends_on)) {
         problems.add(depends_on.source().begin, "depends_on must be an array of strings");
         return {};
     }
 
-    const toml::array *array = depends_on.as_array();
-    std::vector<std::string> entries;
-    for (const toml::node &entry : *array) {
-        const std::string &name = entry.as_string()->get();
-        const bool repeated = std::find(entries.begin(), entries.end(), name) != entries.end();
-        entries.push_back(name);
+    std::vector<Dependency> dependencies;
+    std::set<std::string> seen;
+    for (const toml::node &node : *depends_on.as_array()) {
+        const std::string &entry = node.as_string()->get();
+        const toml::source_position &position = node.source().begin;
+        const int line = static_cast<int>(position.line);
+        const int column = static_cast<int>(position.column);
+        const bool repeated = !seen.insert(entry).second;
 
-        if (name == target) {
-            problems.add(entry.source().begin, "target '" + name + "' cannot depend on itself");
+        if (entry == target) {
+            problems.add(position, "target '" + entry + "' cannot depend on itself");
         } else if (repeated) {
-            problems.add(entry.source().begin, "depends_on lists '" + name + "' more than once");
-        } else if (!declared.contains(name)) {
-            problems.add(entry.source().begin, "depends_on names unknown target '" + name + "'");
+            problems.add(position, "depends_on lists '" + entry + "' more than once");
+        } else if (entry.find('/') != std::string::npos) {
+            const std::optional<QualifiedName> name = parseQualifiedName(entry);
+            if (!name) {
+                problems.add(position, "invalid dependency '" + entry + "': expected <target> or <project>/<target>");
+            } else if (name->project == project) {
+                problems.add(position, "depends_on names this project's own target '" + entry + "': write '" + name->target + "'");
+            } else {
+                dependencies.push_back(Dependency{name->project, name->target, line, column});
+            }
+        } else if (!declared.contains(entry)) {
+            problems.add(position, "depends_on names unknown target '" + entry + "'");
         } else {
-            edges.push_back(name);
+            dependencies.push_back(Dependency{"", entry, line, column});
+            edges.push_back(entry);
         }
     }
 
-    return entries;
+    return dependencies;
 }
 
-// Reads the targets table into project, then reports every Dependency cycle.
+// Reads the targets table into project, whose name must already be read, then
+// reports every Dependency cycle.
 void readTargets(const toml::table &document, Project &project, Problems &problems) {
     const toml::node *node = document.get("targets");
     if (node == nullptr) return;
@@ -293,7 +321,7 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
 
         std::vector<std::string> &edges = graph[name];
         if (const toml::node *depends_on = table->get("depends_on")) {
-            target.depends_on = readDependsOn(*depends_on, name, declared, edges, problems);
+            target.depends_on = readDependsOn(*depends_on, project.name, name, declared, edges, problems);
             depends_on_positions[name] = depends_on->source().begin;
         }
 
@@ -312,25 +340,15 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
 }  // namespace
 
 Project loadProject(const std::filesystem::path &file) {
-    const std::string content = readProjectFile(file);
-
-    std::error_code absolute_error;
-    const std::filesystem::path absolute_file = std::filesystem::absolute(file, absolute_error);
-    if (absolute_error) throw cannotRead(file, absolute_error);
+    ParsedFile parsed = parseTomlFile(file);
+    if (!parsed.problems.empty()) throw ProjectError(std::move(parsed.problems));
 
     Project project;
-    project.file = absolute_file.lexically_normal();
+    project.file = parsed.file;
     project.root = project.file.parent_path();
 
+    const toml::table &document = parsed.document;
     Problems problems(project.file);
-    toml::table document;
-    try {
-        document = toml::parse(content, project.file.string());
-    } catch (const toml::parse_error &error) {
-        problems.add(error.source().begin, std::string(error.description()));
-        throw ProjectError(problems.take());
-    }
-
     checkKnownKeys(document, {"project", "targets"}, "the top level", problems);
     readProjectTable(document, project, problems);
     readTargets(document, project, problems);

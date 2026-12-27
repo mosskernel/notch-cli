@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -14,6 +15,19 @@ namespace notch {
 // The file name Discovery looks for.
 constexpr std::string_view kProjectFileName = "notch.toml";
 
+// The Tag pattern of a Project whose Project file doesn't set one.
+constexpr std::string_view kDefaultTagPattern = "v{version}";
+
+// A Target that must run before the Target that lists it: one entry of
+// depends_on. line and column are the entry's position in the Project file,
+// counted as in Diagnostic; both are 0 when it wasn't loaded from a file.
+struct Dependency {
+    std::string project;  // empty for the same Project, otherwise the name of another one
+    std::string target;   // the Target's name in that Project
+    int line = 0;
+    int column = 0;
+};
+
 // A named task that a Project defines.
 struct Target {
     std::string name;
@@ -21,7 +35,18 @@ struct Target {
     std::vector<std::string> steps;          // at least one; `command` as a string becomes one Step
     std::filesystem::path cwd;               // relative to the Project root, normalized; empty means the root
     std::map<std::string, std::string> env;  // empty when absent
-    std::vector<std::string> depends_on;     // in file order; every entry names a Target
+    std::vector<Dependency> depends_on;      // in file order; see loadProject for what is checked
+};
+
+// A relationship of one Project with another one: one entry of project.bundles or
+// project.uses. line and column are the position of the entry's key, the name, in
+// the Project file, counted as in Diagnostic; both are 0 when it wasn't loaded
+// from a file.
+struct Relationship {
+    std::string project;  // the other Project's name
+    std::string version;  // as written: the recorded Version in bundles, the declared major Version in uses
+    int line = 0;
+    int column = 0;
 };
 
 // A codebase that notch manages, as declared in its Project file.
@@ -32,9 +57,27 @@ struct Project {
     std::string version;                    // validated SemVer string, as written
     std::string description;                // empty when absent
     std::map<std::string, Target> targets;  // keyed and sorted by name
+
+    // The Tag pattern, which gives the Version tags their names: a git tag name
+    // with {version} exactly once, where the Version goes. Holds project.tag as
+    // written, or kDefaultTagPattern when the key is absent.
+    std::string tag_pattern{kDefaultTagPattern};
+
+    // Whether the Project file has project.tag, also when that is the default.
+    bool sets_tag_pattern = false;
+
+    // The Projects whose code this one ships as part of itself, each with the
+    // Version it last shipped. Sorted by name, names unique; empty when
+    // project.bundles is absent or empty. See loadProject for what is checked.
+    std::vector<Relationship> bundles;
+
+    // The Projects this one works with but doesn't ship, each with the major
+    // Version it works with, such as "2". Sorted by name, names unique; empty when
+    // project.uses is absent or empty. See loadProject for what is checked.
+    std::vector<Relationship> uses;
 };
 
-// One problem in a Project file. line and column count from 1; both are 0
+// One problem in a Project file or a Workspace file. line and column count from 1; both are 0
 // when the problem has no position in the file. file is empty when the
 // problem is not about the file's contents (the file cannot be read).
 struct Diagnostic {
@@ -44,13 +87,17 @@ struct Diagnostic {
     std::string message;
 };
 
+// Sorts diagnostics in place by line, then column, keeping the given order
+// among equal positions; positionless ones (0:0) come first. Doesn't look at
+// file, so it is meant for diagnostics about one file. diagnostics may be empty.
+void sortByPosition(std::vector<Diagnostic> &diagnostics);
+
 // Thrown by loadProject and withVersion. what() is the first diagnostic's text, as
 // formatDiagnostic writes it.
 class ProjectError : public std::runtime_error {
 public:
-    // Sorts diagnostics by line, then column, keeping the given order among
-    // equal positions; positionless ones (0:0) come first. Throws
-    // std::invalid_argument when diagnostics is empty.
+    // Sorts diagnostics with sortByPosition. Throws std::invalid_argument when
+    // diagnostics is empty.
     explicit ProjectError(std::vector<Diagnostic> diagnostics);
 
     // Every problem found, sorted by line, then column. Never empty.
@@ -73,22 +120,64 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
-// breaks a rule of this spec.
+// breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007,
+// 0008 or 0009.
+//
+// The problems with project.bundles and project.uses, which may be regular
+// tables, inline tables or dotted keys, are:
+// - "bundles must be a table" or "uses must be a table", at the value;
+// - "<name> must be a string", at an entry's value;
+// - "invalid version '<value>': expected a SemVer version such as 1.2.0", at an
+//   entry's value in bundles;
+// - "invalid major version '<value>': expected a number such as 2", at an entry's
+//   value in uses that isn't "0" or digits without a leading zero;
+// - at an entry's key, the first of these that applies: "invalid project name
+//   '<name>': ...", with the same text as for project.name; "project '<name>'
+//   cannot bundle itself" or "project '<name>' cannot use itself", which is
+//   skipped when the file gives no name; and, for an entry in uses, "project
+//   '<name>' is in both bundles and uses".
+// An entry's key and value are checked separately, so one entry can have a
+// problem with each.
+//
+// In the result, a Dependency with an empty project names a Target of this
+// Project, and those Dependencies form no cycle. One with a project is only
+// known to hold two valid names and not to name this Project itself: whether
+// the other Project and its Target exist is for loadWorkspace to check. No two
+// entries of one depends_on are the same.
+//
+// Every entry of bundles and uses holds a valid Project name other than this
+// Project's, in only one of the two, and a valid Version or major Version. Whether
+// that Project exists, and whether Projects bundle each other, is for
+// loadWorkspace to check.
 Project loadProject(const std::filesystem::path &file);
 
-// The text of a Project file with its Version changed to new_version.
+// Returns the Project called name, or nullptr when projects has none. The
+// result points into projects, so it lives as long as they do. Names should be
+// unique; when they aren't, the first one is returned.
+const Project *projectNamed(std::span<const Project> projects, std::string_view name);
+
+// The text of a Project file with its Version changed to new_version, and the
+// recorded Versions of the bundled Projects in recorded_versions changed too.
 //
-// project_file_text is the file's whole content, byte for byte. Only the
-// value of project.version changes: its whole TOML string token, quotes
-// included, becomes "<new_version>" in double quotes. Every other byte is
-// kept, including comments, spacing, line endings and a byte order mark.
-// new_version is a valid SemVer string, so it needs no escaping. Reads and
-// writes no file.
+// project_file_text is the file's whole content, byte for byte. recorded_versions
+// maps the name of an entry in project.bundles to its new Version; it may be empty.
+// Only the value of project.version and of each named entry in project.bundles
+// changes: its whole TOML string token, quotes included, becomes "<version>" in
+// double quotes. The table may be a regular table, an inline table or dotted keys,
+// and may come before or after the Version. Every other byte is kept, including
+// comments, spacing, line endings, a byte order mark, entries of project.bundles
+// that aren't named and all of project.uses. Every new Version is a valid SemVer
+// string, so it needs no escaping. Reads and writes no file.
 //
-// Throws ProjectError when the text does not parse as TOML, or has no
-// project.version that is a string. Its diagnostics have an empty file and no
-// position, since the text comes without a path.
-std::string withVersion(std::string_view project_file_text, std::string_view new_version);
+// Throws ProjectError when the text does not parse as TOML; when it has no
+// project.version that is a string, "cannot set the version: the Project file has
+// no project.version string"; and when a named entry is missing or not a string,
+// "cannot set the version: the Project file has no project.bundles.<name> string",
+// for the first such name in alphabetical order. A problem with the Version comes
+// first, and there is one diagnostic. It has an empty file and no position, since
+// the text comes without a path.
+std::string withVersion(std::string_view project_file_text, std::string_view new_version,
+                        const std::map<std::string, std::string> &recorded_versions = {});
 
 }  // namespace notch
 

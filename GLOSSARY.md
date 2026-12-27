@@ -5,12 +5,24 @@
 The step from the current Version to the next one, at one of three levels:
 major, minor or patch. Each Conventional Commit since the Version tag asks for a
 level: a breaking change asks for major, `feat` for minor, and `fix` or `perf`
-for patch. The Bump is the highest level asked for. When no commit asks for
-one, there is nothing to release.
+for patch. A bundled Project with a new Version asks its bundler for a level too. The
+Bump is the highest level asked for. When nothing asks for one, there is nothing to
+release.
 
 - **Avoid:** increment, release type
 - **In code:** `Bump`, `bumpFor`, `nextVersion` in `src/notch/versioning.h`
-- **See also:** [Conventional Commit](#conventional-commit), [Version](#version)
+- **See also:** [Bundle](#bundle), [Conventional Commit](#conventional-commit), [Version](#version)
+
+## Bundle
+
+A relationship between two Projects: one, the bundler, ships the other's code as
+part of itself. A new Version of the bundled Project raises the bundler at least
+as much. The bundler's Project file records the Version it last shipped.
+
+- **Avoid:** hard dependency, include, embed
+- **In code:** the `[project.bundles]` table of `notch.toml`; `Relationship`, `Project::bundles` in
+  `src/notch/project.h`; `BundledVersion`, `bumpBetween` in `src/notch/versioning.h`
+- **See also:** [Bump](#bump), [Dependency](#dependency), [Use](#use)
 
 ## Changelog
 
@@ -34,12 +46,13 @@ doesn't follow it are skipped when versioning.
 
 ## Dependency
 
-A Target that must run before another Target. A Target lists its Dependencies by
-name in `depends_on`.
+A Target that must run before another Target. A Target lists its Dependencies in
+`depends_on`, by name, or by qualified name when they are in another Project of
+the Workspace.
 
-- **Avoid:** prerequisite, requirement
-- **In code:** `Target::depends_on` in `src/notch/project.h`
-- **See also:** [Target](#target)
+- **Avoid:** prerequisite, requirement, a relationship between Projects (that is a [Bundle](#bundle) or a [Use](#use))
+- **In code:** `Dependency`, `Target::depends_on` in `src/notch/project.h`
+- **See also:** [Qualified name](#qualified-name), [Target](#target)
 
 ## Discovery
 
@@ -52,12 +65,22 @@ holds `.git`), or at the filesystem root.
 - **In code:** `findProjectFile` in `src/notch/project.h`
 - **See also:** [Project file](#project-file), [Project root](#project-root)
 
+## Member
+
+A Project that belongs to a Workspace, because the Workspace file lists its folder
+or a pattern that matches it. Member order is the order the file gives them.
+
+- **Avoid:** package, subproject, child
+- **In code:** `Workspace::projects` in `src/notch/workspace.h`, `memberFolders` in `src/notch/workspace_members.h`
+- **See also:** [Project](#project), [Workspace](#workspace)
+
 ## Project
 
 A codebase that notch manages. It has a name, a Version, and a set of Targets,
 all declared in its Project file.
 
-- **Avoid:** workspace, repo (a git repository can hold a Project but is not one)
+- **Avoid:** workspace (a [Workspace](#workspace) is a group of Projects), repo (a git
+  repository can hold a Project but is not one)
 - **In code:** `Project` in `src/notch/project.h`
 - **See also:** [Project file](#project-file), [Target](#target)
 
@@ -75,9 +98,18 @@ The `notch.toml` file that declares a Project: its `[project]` table and its
 The folder that holds the Project file. A Target's `cwd` is relative to the
 Project root.
 
-- **Avoid:** base dir, workspace root
+- **Avoid:** base dir, workspace root (the folder that holds the Workspace file)
 - **In code:** `Project::root` in `src/notch/project.h`
 - **See also:** [Project file](#project-file)
+
+## Qualified name
+
+A Target's name with its Project's name in front, `<project>/<target>`, such as
+`core/build`. It names a Target in any Project of the Workspace.
+
+- **Avoid:** full name, path, target reference
+- **In code:** `QualifiedName`, `parseQualifiedName` in `src/notch/qualified_name.h`
+- **See also:** [Target](#target), [Workspace](#workspace)
 
 ## Release
 
@@ -87,7 +119,8 @@ Changelog section, then tagging that commit. Pushing it, or publishing it on a
 git host, is not part of a Release.
 
 - **Avoid:** publish, deploy, GitHub release (a page on the git host made from a Release)
-- **In code:** `VersionOptions::release`, `runVersion` in `src/notch/version_command.h`
+- **In code:** `VersionOptions::release`, `runVersion`, `runWorkspaceVersion` in `src/notch/version_command.h`;
+  `releaseCommitMessage` in `src/notch/versioning.h`
 - **See also:** [Bump](#bump), [Version](#version), [Version tag](#version-tag)
 
 ## Run order
@@ -128,6 +161,17 @@ A verb on notch's own command line, such as `notch project`.
 - **In code:** `run` in [`src/notch/cli.cc`](src/notch/cli.cc) dispatches on it
 - **See also:** [Step](#step)
 
+## Tag pattern
+
+What a Project's Version tags look like, with `{version}` where the Version goes,
+such as `core@{version}`. A Project sets it with `tag` in its Project file;
+the default is `v{version}`.
+
+- **Avoid:** tag format, tag prefix
+- **In code:** `Project::tag_pattern`, `kDefaultTagPattern` in `src/notch/project.h`; `isValidTagPattern` in
+  `src/notch/project_rules.h`
+- **See also:** [Version tag](#version-tag)
+
 ## Target
 
 A named task that a Project defines, such as `build`, `test` or `test:unit`.
@@ -148,6 +192,17 @@ don't get them.
 - **In code:** `appendArguments` in `src/notch/target_arguments.h`
 - **See also:** [Step](#step), [Target](#target)
 
+## Use
+
+A relationship between two Projects: one works with the other while both run, for
+example by sending it requests, but doesn't ship its code. It names the major Version
+it works with. A new Version of the used Project never changes that of its user.
+
+- **Avoid:** soft dependency, external dependency, requires
+- **In code:** the `[project.uses]` table of `notch.toml`; `Relationship`, `Project::uses` in
+  `src/notch/project.h`; `majorVersion` in `src/notch/versioning.h`
+- **See also:** [Bundle](#bundle), [Dependency](#dependency), [Version](#version)
+
 ## Version
 
 The Project's current release number, a SemVer 2.0.0 string such as `1.2.0` or
@@ -160,10 +215,28 @@ and `notch version` rewrites it.
 
 ## Version tag
 
-The git tag `v<Version>` that marks the commit a Version was released from,
-such as `v1.2.0`. The Version tag of the current Version is where versioning
-starts counting commits; without one, every commit counts.
+The git tag that marks the commit a Version was released from, such as `v1.2.0`.
+The Project's Tag pattern gives its name. The Version tag of the current Version
+is where versioning starts counting commits; without one, every commit counts.
 
 - **Avoid:** release tag, baseline
-- **In code:** `versionTag` in `src/notch/versioning.h`
-- **See also:** [Release](#release), [Version](#version)
+- **In code:** `versionTag` in `src/notch/versioning.h`, `createTags` in `src/notch/version_steps.h`
+- **See also:** [Release](#release), [Tag pattern](#tag-pattern), [Version](#version)
+
+## Workspace
+
+A group of Projects that notch can run together and whose Targets can depend on
+each other. The Projects may share a git repository or each have their own.
+
+- **Avoid:** monorepo, multirepo (both describe repositories, not the group), solution
+- **In code:** `Workspace` in `src/notch/workspace.h`
+- **See also:** [Member](#member), [Workspace file](#workspace-file)
+
+## Workspace file
+
+The `notch-workspace.toml` file that declares a Workspace by listing its Members.
+The folder that holds it is the Workspace root.
+
+- **Avoid:** workspace config, manifest
+- **In code:** `kWorkspaceFileName`, `findWorkspaceFile`, `loadWorkspace` in `src/notch/workspace.h`
+- **See also:** [Project file](#project-file), [Workspace](#workspace)

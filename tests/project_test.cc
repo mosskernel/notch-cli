@@ -9,13 +9,17 @@
 namespace notch {
 namespace {
 
-std::vector<std::string> messagesOf(const ProjectError &error) {
+std::vector<std::string> messagesOf(const std::vector<Diagnostic> &diagnostics) {
     std::vector<std::string> messages;
-    for (const Diagnostic &diagnostic : error.diagnostics()) {
+    for (const Diagnostic &diagnostic : diagnostics) {
         messages.push_back(diagnostic.message);
     }
 
     return messages;
+}
+
+std::vector<std::string> messagesOf(const ProjectError &error) {
+    return messagesOf(error.diagnostics());
 }
 
 TEST(ProjectTest, FormatDiagnosticWithAPositionNamesFileLineAndColumn) {
@@ -34,6 +38,56 @@ TEST(ProjectTest, FormatDiagnosticWithoutAFileIsPrefixedWithNotch) {
     const Diagnostic diagnostic{"", 0, 0, "cannot read missing.toml: No such file or directory"};
 
     EXPECT_EQ(formatDiagnostic(diagnostic), "notch: cannot read missing.toml: No such file or directory");
+}
+
+TEST(ProjectTest, SortByPositionOrdersByLineThenColumnWithPositionlessOnesFirst) {
+    std::vector<Diagnostic> diagnostics{
+            {"f", 9, 1, "c"},
+            {"f", 2, 7, "b"},
+            {"f", 2, 3, "a"},
+            {"f", 0, 0, "first"},
+    };
+
+    sortByPosition(diagnostics);
+
+    EXPECT_EQ(messagesOf(diagnostics), (std::vector<std::string>{"first", "a", "b", "c"}));
+}
+
+TEST(ProjectTest, SortByPositionKeepsTheGivenOrderAtTheSamePosition) {
+    std::vector<Diagnostic> diagnostics{
+            {"f", 4, 2, "one"},
+            {"f", 1, 1, "zero"},
+            {"f", 4, 2, "two"},
+    };
+
+    sortByPosition(diagnostics);
+
+    EXPECT_EQ(messagesOf(diagnostics), (std::vector<std::string>{"zero", "one", "two"}));
+}
+
+TEST(ProjectTest, SortByPositionAcceptsNoDiagnostics) {
+    std::vector<Diagnostic> diagnostics;
+
+    sortByPosition(diagnostics);
+
+    EXPECT_TRUE(diagnostics.empty());
+}
+
+TEST(ProjectTest, ProjectNamedPointsAtTheProjectWithThatName) {
+    std::vector<Project> projects(2);
+    projects[0].name = "app";
+    projects[1].name = "core";
+
+    EXPECT_EQ(projectNamed(projects, "app"), &projects[0]);
+    EXPECT_EQ(projectNamed(projects, "core"), &projects[1]);
+}
+
+TEST(ProjectTest, ProjectNamedReturnsNullptrWithoutAMatch) {
+    std::vector<Project> projects(1);
+    projects[0].name = "core";
+
+    EXPECT_EQ(projectNamed(projects, "cor"), nullptr);
+    EXPECT_EQ(projectNamed({}, "core"), nullptr);
 }
 
 TEST(ProjectTest, ProjectErrorSortsDiagnosticsByLineThenColumn) {

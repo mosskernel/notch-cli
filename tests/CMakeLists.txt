@@ -12,6 +12,7 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(notch_tests
     changelog_test.cc
+    chosen_versions_test.cc
     cli_test.cc
     dependency_graph_test.cc
     discovery_test.cc
@@ -24,15 +25,29 @@ add_executable(notch_tests
     project_test.cc
     project_version_test.cc
     process_support_test.cc
+    qualified_name_test.cc
+    relationships_end_to_end_test.cc
     release_end_to_end_test.cc
     run_command_test.cc
     run_end_to_end_test.cc
     run_order_test.cc
     runner_test.cc
     target_arguments_test.cc
+    target_selection_test.cc
     version_command_test.cc
     version_end_to_end_test.cc
+    version_json_end_to_end_test.cc
+    version_report_test.cc
     versioning_test.cc
+    workspace_command_test.cc
+    workspace_discovery_test.cc
+    workspace_end_to_end_test.cc
+    workspace_loader_test.cc
+    workspace_members_test.cc
+    workspace_printer_test.cc
+    workspace_test.cc
+    workspace_version_end_to_end_test.cc
+    workspace_version_test.cc
 )
 if(WIN32)
     target_sources(notch_tests PRIVATE process_windows_test.cc)
