@@ -1,6 +1,6 @@
 # Architecture
 
-Verified against 4393715 on 2026-12-27.
+Verified against 6de7dc9 on 2026-12-27.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, or works out the next
@@ -35,14 +35,14 @@ in several `.cc` files.
 
 - [`cli.h`](src/notch/cli.h) / `cli.cc`: parses the command line, dispatches the
   Subcommands and defines every exit code. Depends on all the modules below.
-- [`project.h`](src/notch/project.h): the `Project`, `Target`, `Dependency` and
-  `Diagnostic` types and `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
+- [`project.h`](src/notch/project.h): the `Project`, `Target`, `Dependency`,
+  `Relationship` and `Diagnostic` types and `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
   (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate) and
-  `project_version.cc` (`withVersion`: replaces only the Version's bytes).
+  `project_version.cc` (`withVersion`: replaces only the bytes of the Version and of recorded Versions).
 - [`workspace.h`](src/notch/workspace.h): the `Workspace` type and `WorkspaceError`.
   Implemented by `workspace.cc` (errors), `discovery.cc` (`findWorkspaceFile`) and
   `workspace_loader.cc` (`loadWorkspace`: loads every Member with `loadProject`, then
-  checks names, Dependencies and cycles across them).
+  checks names, Dependencies, relationships and cycles across them).
 - [`workspace_members.h`](src/notch/workspace_members.h): the folders that one entry of
   `members`, a path or a pattern, stands for. Used by the Workspace loader.
 - [`toml_reader.h`](src/notch/toml_reader.h): parses a TOML file and checks keys and types, for
@@ -50,7 +50,8 @@ in several `.cc` files.
 - [`qualified_name.h`](src/notch/qualified_name.h): `QualifiedName`, the identity of a Target
   in every run, with or without a Workspace.
 - [`project_rules.h`](src/notch/project_rules.h), [`dependency_graph.h`](src/notch/dependency_graph.h):
-  value rules (names, SemVer, Tag patterns, `cwd`) and cycle detection, used by both loaders.
+  value rules (names, SemVer, Tag patterns, `cwd`) and cycle detection, for Dependencies and
+  bundles, used by both loaders.
 - [`project_printer.h`](src/notch/project_printer.h): the `notch project` report.
   [`workspace_printer.h`](src/notch/workspace_printer.h) is the `notch workspace` one.
 - [`target_selection.h`](src/notch/target_selection.h): turns the names on the command line,
@@ -64,12 +65,17 @@ in several `.cc` files.
 - [`version_command.h`](src/notch/version_command.h): the two entries of `notch version`.
   `runVersion` (`version_command.cc`) versions one Project; `runWorkspaceVersion`
   (`workspace_version.cc`) versions several, checking all of them before the first write and
-  releasing one repository at a time. Both are built on `version_steps`.
+  releasing one repository at a time, one with a bundled Project before that of its bundler.
+  Both are built on `chosen_versions` and `version_steps`.
+- [`chosen_versions.h`](src/notch/chosen_versions.h): step 4 of a Workspace run, which `runVersion`
+  shares when it has a Workspace. Works out bundled Projects before their bundlers, and prints
+  the notices about Projects that bundle or use each other. Depends on `version_steps`,
+  `versioning` and `workspace`.
 - [`version_steps.h`](src/notch/version_steps.h): the steps both entries share: release checks,
   working out a Version, writing, committing and tagging, with rollback. Depends on
   `versioning`, `git`, `files` and `project`.
 - [`versioning.h`](src/notch/versioning.h): pure functions, no I/O or clock. Commit parsing
-  and Version arithmetic, Version tags and the release commit's message are in `versioning.cc`,
+  and Version arithmetic and comparison, Version tags and the release commit's message are in `versioning.cc`,
   Changelog text in `changelog.cc`.
 - [`git.h`](src/notch/git.h): every git call, made by running the `git` program (ADR 0003). It also
   finds nested Projects, from the `notch.toml` files git tracks.
@@ -124,10 +130,15 @@ A run that needs the Workspace differs in `runRun` in `cli.cc`:
 
 `notch version` shares steps 1 to 4, then goes through `version_command.cc` and
 `version_steps.cc` to `git.cc`, `versioning.cc`, `changelog.cc`, `project_version.cc` and `files.cc`.
+When the Project bundles or uses another one, `cli.cc` first loads the Workspace, warning when
+there is none, and `runVersion` works out the Version with `chosen_versions.cc`, as a Workspace run
+that names only this Project does.
 
 With `--all` or Project names, it skips steps 3 and 4: `cli.cc` loads the Workspace,
 `selectProjects` picks the Members, and `workspace_version.cc` takes them through the eight
-steps of [spec 0008](docs/specs/0008-version-several-projects.md), using the same `version_steps.cc`.
+steps of [spec 0008](docs/specs/0008-version-several-projects.md), using the same `chosen_versions.cc`
+and `version_steps.cc`. [Spec 0009](docs/specs/0009-relationships-between-projects.md) adds what
+relationships change in steps 4 and 8.
 
 ## Conventions
 
@@ -135,7 +146,7 @@ steps of [spec 0008](docs/specs/0008-version-several-projects.md), using the sam
   the library uses `std::cout`.
 - Modules throw typed errors (`ProjectError`, `WorkspaceError`, `GitError`, `StepStartError`); the
   command layer (`cli.cc`, `runner.cc`, `version_command.cc`, `version_steps.cc`,
-  `workspace_version.cc`) turns them into messages and exit codes.
+  `chosen_versions.cc`, `workspace_version.cc`) turns them into messages and exit codes.
 - Header comments are full contracts: messages, order of checks, what is thrown. Change
   them with the code. Headers marked "Internal to notch_core" are helpers.
 - User text and commands are UTF-8 internally; `process_windows.cc` converts at the boundary.
@@ -149,8 +160,9 @@ steps of [spec 0008](docs/specs/0008-version-several-projects.md), using the sam
 - **The Version line is read without a TOML parser** by `CMakeLists.txt`, `scripts/package.sh` and
   `release.yml`. It must stay `version = "<Version>"` at the start of a line, and no other line in
   `notch.toml` may look like that.
-- **The Workspace is read only when a command needs it.** `project`, plain `version` and a run within
-  one Project must work below a broken Workspace file, so never search for one earlier.
+- **The Workspace is read only when a command needs it.** `project`, a run within one
+  Project, and plain `version` in a Project without `bundles` or `uses` must work below a broken
+  Workspace file, so never search for one earlier.
 - **`loadProject` doesn't check Dependencies in other Projects**; only `loadWorkspace` does.
   `runOrder` needs every Project it reaches, so call `findOutsideDependency` first when there is
   no Workspace.
@@ -159,10 +171,11 @@ steps of [spec 0008](docs/specs/0008-version-several-projects.md), using the sam
 - **Nested Projects come from git's index, not from the Workspace**, so that every kind of run gives
   the same Version. Any tracked `notch.toml` below a Project root, also a test fixture, takes its
   folder out of that Project's commits.
-- **Only a Workspace run notices a shared Tag pattern.** Plain `notch version` can't see the
-  other Projects in its repository.
-- **A Workspace run points into its `Workspace`.** `ProjectSelection` and `runWorkspaceVersion` hold
-  `Project` pointers, so the `Workspace` must outlive them and not change.
+- **Only a Workspace run notices a shared Tag pattern.** Plain `notch version` doesn't check
+  for one, also when it reads the Workspace.
+- **A Workspace run points into its `Workspace`.** `ProjectSelection`, `ChosenVersions` and
+  `runWorkspaceVersion` hold `Project` pointers, so the `Workspace` must outlive them and not change.
+  `runVersion` with a Workspace needs the Workspace's own copy of the Project, not an equal one.
 - **CI depends on CLI output.** `release-pr.yml` relies on exit code 4 and on the text after
   ` -> ` from `notch version`.
 - **`notch version --release` is not how notch itself is released.** The workflows use plain
@@ -173,8 +186,8 @@ steps of [spec 0008](docs/specs/0008-version-several-projects.md), using the sam
   compiles only its own, so only CI checks the other.
 - **After `fork()`** in `process_posix.cc`, the child may make only async-signal-safe calls;
   build everything it needs before.
-- **Exit codes live in `cli.h`**, so `runner.cc`, `version_command.cc`, `version_steps.cc` and
-  `workspace_version.cc` include the layer above them.
+- **Exit codes live in `cli.h`**, so `runner.cc`, `version_command.cc`, `version_steps.cc`,
+  `chosen_versions.cc` and `workspace_version.cc` include the layer above them.
 - **`clang-format off` around the first include** in `discovery.cc`, `project_loader.cc`,
   `project_version.cc`, `workspace_loader.cc` and `changelog.cc` is deliberate: their own header
   has another name (such as `project.h`), so the formatter would move it.

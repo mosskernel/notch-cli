@@ -20,7 +20,8 @@ part of itself. A new Version of the bundled Project raises the bundler at least
 as much. The bundler's Project file records the Version it last shipped.
 
 - **Avoid:** hard dependency, include, embed
-- **In code:** the `[project.bundles]` table of `notch.toml` ([spec 0009](docs/specs/0009-relationships-between-projects.md))
+- **In code:** the `[project.bundles]` table of `notch.toml`; `Relationship`, `Project::bundles` in
+  `src/notch/project.h`; `BundledVersion`, `bumpBetween` in `src/notch/versioning.h`
 - **See also:** [Bump](#bump), [Dependency](#dependency), [Use](#use)
 
 ## Changelog
@@ -198,7 +199,8 @@ example by sending it requests, but doesn't ship its code. It names the major Ve
 it works with. A new Version of the used Project never changes that of its user.
 
 - **Avoid:** soft dependency, external dependency, requires
-- **In code:** the `[project.uses]` table of `notch.toml` ([spec 0009](docs/specs/0009-relationships-between-projects.md))
+- **In code:** the `[project.uses]` table of `notch.toml`; `Relationship`, `Project::uses` in
+  `src/notch/project.h`; `majorVersion` in `src/notch/versioning.h`
 - **See also:** [Bundle](#bundle), [Dependency](#dependency), [Version](#version)
 
 ## Version
