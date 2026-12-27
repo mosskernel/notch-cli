@@ -86,6 +86,21 @@ void expectAnnotatedTagOnHead(const TestRepository &repository, const std::strin
     EXPECT_EQ(gitLine(repository, {"for-each-ref", "--format=%(contents)", "refs/tags/" + tag}), tag);
 }
 
+// The Projects in the order in which out tags them, where verb is "tagged" or
+// "would tag" and every Tag pattern is <name>@{version}.
+std::vector<std::string> taggedProjects(const std::string &out, const std::string &verb) {
+    std::vector<std::string> names;
+    std::istringstream lines(out);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.starts_with(verb + " ")) {
+            const std::string tag = line.substr(verb.size() + 1);
+            names.push_back(tag.substr(0, tag.find('@')));
+        }
+    }
+
+    return names;
+}
+
 // The writer that fails for file and really writes others.
 FileWriter failingFor(const std::filesystem::path &file) {
     return [file](const std::filesystem::path &written, std::string_view content) {
@@ -122,6 +137,40 @@ protected:
         addMember(repository.dir(), name, name, name + "@{version}");
         commitMember(repository, name);
         repository.tag(name + "@0.1.0");
+    }
+
+    // As addTaggedMember, for a Member that bundles each of bundled, with recorded
+    // as their recorded Version.
+    void addBundler(const TestRepository &repository, const std::string &name, const std::vector<std::string> &bundled,
+                    const std::string &recorded = "0.1.0") {
+        addMember(repository.dir(), name, name, name + "@{version}");
+        std::string text = projectFileText(name, "0.1.0") + "\n[project.bundles]\n";
+        for (const std::string &other : bundled) {
+            text += other + " = \"" + recorded + "\"\n";
+        }
+        Project &project = workspace_.projects.back();
+        repository.dir().write(std::filesystem::path(name) / "notch.toml", text);
+        project.bundles = loadProject(project.file).bundles;
+        commitMember(repository, name);
+        repository.tag(name + "@0.1.0");
+    }
+
+    // Commits a feature to each Member called one of names, all in repository.
+    static void commitFeatures(const TestRepository &repository, const std::vector<std::string> &names) {
+        for (const std::string &name : names) {
+            repository.commit("feat: a", name + "/file.txt");
+        }
+    }
+
+    // Expects that a dry run and then a real Release tag the Projects in this order.
+    void expectReleaseOrder(const std::vector<std::string> &names) const {
+        const Result planned = run(kReleaseDryRun);
+        const Result released = run(kRelease);
+
+        EXPECT_EQ(planned.exit_code, kExitOk) << planned.err;
+        EXPECT_EQ(taggedProjects(planned.out, "would tag"), names) << planned.out;
+        EXPECT_EQ(released.exit_code, kExitOk) << released.err;
+        EXPECT_EQ(taggedProjects(released.out, "tagged"), names) << released.out;
     }
 
     // Commits every file of the Member in the folder name, which asks for no Bump.
@@ -771,7 +820,177 @@ TEST_F(WorkspaceVersionTest, ReleasingAgainRightAwayHasNothingToRelease) {
               "notch: core: no releasable commits since core@0.2.0\n");
 }
 
+// The order of the repositories. Every Project to release has a commit of its own.
+
+TEST_F(WorkspaceVersionTest, ABundledProjectsRepositoryIsReleasedBeforeThatOfItsBundler) {
+    addBundler(repository_, "api", {"types"});
+    commitFeatures(repository_, {"api"});
+    const TestRepository second;
+    addTaggedMember(second, "types");
+    commitFeatures(second, {"types"});
+
+    const Result result = run(kRelease);
+
+    // The Versions stay in Member order.
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_EQ(result.out, "api: 0.1.0 -> 0.2.0\ntypes: 0.1.0 -> 0.2.0\ncommitted " +
+                                  hash7(head(second)) + " chore(release): types@0.2.0\ntagged types@0.2.0\ncommitted " +
+                                  hash7(head(repository_)) + " chore(release): api@0.2.0\ntagged api@0.2.0\n");
+}
+
+TEST_F(WorkspaceVersionTest, AChainOverThreeRepositoriesIsReleasedFromItsEnd) {
+    const TestRepository second;
+    const TestRepository third;
+    addBundler(repository_, "sdk", {"api"});
+    addBundler(second, "api", {"types"});
+    addTaggedMember(third, "types");
+    commitFeatures(repository_, {"sdk"});
+    commitFeatures(second, {"api"});
+    commitFeatures(third, {"types"});
+
+    expectReleaseOrder({"types", "api", "sdk"});
+}
+
+TEST_F(WorkspaceVersionTest, RepositoriesThatBundleFromEachOtherKeepTheOrderOfTheirFirstMember) {
+    const TestRepository second;
+    addBundler(repository_, "app", {"core"});
+    addTaggedMember(repository_, "net");
+    addTaggedMember(second, "core");
+    addBundler(second, "ui", {"net"});
+    commitFeatures(repository_, {"app", "net"});
+    commitFeatures(second, {"core", "ui"});
+
+    expectReleaseOrder({"app", "net", "core", "ui"});
+}
+
+TEST_F(WorkspaceVersionTest, ARepositoryWaitsForAllThatBundleFromEachOther) {
+    const TestRepository second;
+    const TestRepository third;
+    // sdk bundles only from the second repository, which leads to the third.
+    addBundler(repository_, "sdk", {"core"});
+    addTaggedMember(second, "core");
+    addBundler(second, "ui", {"net"});
+    addTaggedMember(third, "net");
+    addBundler(third, "web", {"core"});
+    commitFeatures(repository_, {"sdk"});
+    commitFeatures(second, {"core", "ui"});
+    commitFeatures(third, {"net", "web"});
+
+    expectReleaseOrder({"core", "ui", "net", "web", "sdk"});
+}
+
+TEST_F(WorkspaceVersionTest, RepositoriesInALongerLoopKeepTheOrderOfTheirFirstMember) {
+    const TestRepository second;
+    const TestRepository third;
+    addTaggedMember(repository_, "a");
+    addBundler(repository_, "a-user", {"b"});
+    addTaggedMember(second, "b");
+    addBundler(second, "b-user", {"c"});
+    addTaggedMember(third, "c");
+    addBundler(third, "c-user", {"a"});
+    commitFeatures(repository_, {"a", "a-user"});
+    commitFeatures(second, {"b", "b-user"});
+    commitFeatures(third, {"c", "c-user"});
+
+    expectReleaseOrder({"a", "a-user", "b", "b-user", "c", "c-user"});
+}
+
+TEST_F(WorkspaceVersionTest, ABundledProjectWithoutANewVersionDoesNotOrderTheRepositories) {
+    const TestRepository second;
+    addBundler(repository_, "api", {"types"});
+    addTaggedMember(repository_, "idle");
+    addTaggedMember(second, "types");
+    // Would make the two bundle from each other if idle got a new Version.
+    addBundler(second, "ui", {"idle"});
+    commitFeatures(repository_, {"api"});
+    commitFeatures(second, {"types", "ui"});
+
+    expectReleaseOrder({"types", "ui", "api"});
+}
+
+TEST_F(WorkspaceVersionTest, ABundlerWithoutANewVersionDoesNotOrderTheRepositories) {
+    const TestRepository second;
+    addBundler(repository_, "api", {"types"});
+    addTaggedMember(repository_, "net");
+    addTaggedMember(second, "types");
+    // Records the Version that net is about to get, so it asks for no Bump.
+    addBundler(second, "idle", {"net"}, "0.2.0");
+    commitFeatures(repository_, {"api", "net"});
+    commitFeatures(second, {"types"});
+
+    expectReleaseOrder({"types", "api", "net"});
+}
+
+TEST_F(WorkspaceVersionTest, RepositoriesWithoutARelationshipKeepTheOrderOfTheirFirstMember) {
+    const TestRepository second;
+    const TestRepository third;
+    // Only the last two are related, so web doesn't move.
+    addTaggedMember(repository_, "web");
+    addBundler(second, "api", {"types"});
+    addTaggedMember(third, "types");
+    commitFeatures(repository_, {"web"});
+    commitFeatures(second, {"api"});
+    commitFeatures(third, {"types"});
+
+    expectReleaseOrder({"web", "types", "api"});
+}
+
+TEST_F(WorkspaceVersionTest, TheReleaseChecksKeepTheMemberOrderOfTheRepositories) {
+    const TestRepository second;
+    addBundler(repository_, "api", {"types"});
+    addTaggedMember(second, "types");
+    commitFeatures(repository_, {"api"});
+    commitFeatures(second, {"types"});
+    repository_.dir().write("api/file.txt", "edited\n");
+    second.dir().write("types/file.txt", "edited\n");
+
+    const Result result = run(kRelease);
+
+    EXPECT_EQ(result.exit_code, kExitReleaseRefused);
+    EXPECT_EQ(result.err, "notch: cannot release in " + top(repository_) + ": tracked files have uncommitted changes\n" +
+                                  "notch: cannot release in " + top(second) + ": tracked files have uncommitted changes\n");
+}
+
 // Failed releases
+
+TEST_F(WorkspaceVersionTest, ARejectedCommitOfABundledProjectLeavesTheRepositoryOfItsBundlerAlone) {
+    const TestRepository second;
+    addBundler(repository_, "api", {"types"});
+    addTaggedMember(second, "types");
+    commitFeatures(repository_, {"api"});
+    commitFeatures(second, {"types"});
+    second.addHook("pre-commit", kRejectingHook);
+    const std::string before = snapshot({&repository_, &second});
+
+    const Result result = run(kRelease);
+
+    EXPECT_EQ(result.exit_code, kExitGit);
+    EXPECT_TRUE(result.err.ends_with("rejected by hook\nnotch: " + top(second) +
+                                     ": git commit failed: exit code 1\nnotch: not released: types, api\n"))
+            << result.err;
+    EXPECT_EQ(snapshot({&repository_, &second}), before);
+}
+
+TEST_F(WorkspaceVersionTest, AFailedTagNextToABundledProjectLeavesTheRepositoryOfItsBundlerAlone) {
+    const TestRepository second;
+    addBundler(repository_, "api", {"types"});
+    addTaggedMember(second, "types");
+    addTaggedMember(second, "ui");
+    commitFeatures(repository_, {"api"});
+    commitFeatures(second, {"types", "ui"});
+    // git can't have both the tag ui@0.2.0 and one below that name.
+    second.tag("ui@0.2.0/blocker");
+    const std::string before = repository_.state();
+
+    const Result result = run(kRelease);
+
+    EXPECT_EQ(result.exit_code, kExitGit);
+    EXPECT_TRUE(result.err.ends_with("\nnotch: released: types@0.2.0\nnotch: not released: api\n")) << result.err;
+    expectAnnotatedTagOnHead(second, "types@0.2.0");
+    EXPECT_EQ(repository_.state(), before);
+    EXPECT_EQ(versionInFile("api"), "0.1.0");
+    EXPECT_FALSE(std::filesystem::exists(changelogPath("api")));
+}
 
 TEST_F(WorkspaceVersionTest, ARejectedCommitKeepsEarlierReleasesAndLeavesLaterRepositoriesAlone) {
     addTaggedMember(repository_, "app");
