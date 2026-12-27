@@ -1165,6 +1165,22 @@ TEST_F(VersionCommandWorkspaceTest, ARaisedBundledProjectGivesTheBundlerAVersion
     EXPECT_FALSE(std::filesystem::exists(member("types").root / "CHANGELOG.md"));
 }
 
+TEST_F(VersionCommandWorkspaceTest, AProjectFileThatLostARecordedVersionPrintsItsDiagnosticsAndWritesNothing) {
+    member("types").version = "1.3.0";
+    const std::string changed = "[project]\nname = \"api\"\nversion = \"1.4.0\"\ntag = \"api@{version}\"\n";
+    repository_.dir().write("api/notch.toml", changed);
+
+    const Result result = run("api");
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_EQ(result.out, "1.4.0 -> 1.5.0\n");
+    EXPECT_EQ(result.err,
+              "notch: bundles types 1.2.0 -> 1.3.0\n"
+              "notch: cannot set the version: the Project file has no project.bundles.types string\n");
+    EXPECT_EQ(readFile(member("api").file), changed);
+    EXPECT_FALSE(std::filesystem::exists(member("api").root / "CHANGELOG.md"));
+}
+
 TEST_F(VersionCommandWorkspaceTest, LinesAboutTheProjectLeaveItsNameOutAndNoticesFollow) {
     repository_.commit("feat: a", "types/file.txt");
     const std::string skipped = repository_.commit("wip", "api/file.txt");

@@ -682,6 +682,23 @@ TEST_F(WorkspaceVersionTest, AProjectFileThatLostItsVersionStopsTheRunBeforeTheF
     EXPECT_EQ(snapshot({&repository_}), before);
 }
 
+TEST_F(WorkspaceVersionTest, AProjectFileThatLostARecordedVersionStopsTheRunBeforeTheFirstWrite) {
+    addTaggedMember(repository_, "core");
+    addBundler(repository_, "app", {"core"});
+    repository_.commit("feat: a", "core/file.txt");
+    repository_.dir().write("app/notch.toml", projectFileText("app", "0.1.0"));
+    const std::string before = snapshot({&repository_});
+
+    const Result result = run(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_EQ(result.out, "core: 0.1.0 -> 0.2.0\napp: 0.1.0 -> 0.2.0\n");
+    EXPECT_EQ(result.err,
+              "notch: app: bundles core 0.1.0 -> 0.2.0\n"
+              "notch: app: cannot set the version: the Project file has no project.bundles.core string\n");
+    EXPECT_EQ(snapshot({&repository_}), before);
+}
+
 TEST_F(WorkspaceVersionTest, AFileThatCannotBeReadStopsTheReleaseBeforeTheFirstWrite) {
     addTaggedMember(repository_, "app");
     repository_.commit("feat: a", "app/file.txt");
