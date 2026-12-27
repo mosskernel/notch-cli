@@ -1,3 +1,9 @@
+// notch/version_command.h is this file's own header. clang-format would move it
+// into the project group, since its name differs from this file's.
+// clang-format off
+#include "notch/version_command.h"
+// clang-format on
+
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
@@ -13,7 +19,6 @@
 #include "notch/cli.h"
 #include "notch/git.h"
 #include "notch/project.h"
-#include "notch/version_command.h"
 #include "notch/version_steps.h"
 #include "notch/versioning.h"
 #include "notch/workspace.h"
@@ -185,6 +190,7 @@ int workOutVersions(const std::filesystem::path &git, std::span<const Project *c
             problems.add(kExitGit, project->name + ": " + error.what());
         }
     }
+
     if (problems.exitCode() != kExitOk) return problems.exitCode();
 
     return pending.empty() ? kExitNothingToRelease : kExitOk;
@@ -334,6 +340,7 @@ void printSummary(std::span<const PendingRepository> repositories, const Release
     if (!progress.tags.empty()) {
         err << "notch: released: " << commaSeparated(progress.tags) << '\n';
     }
+
     if (!not_released.empty()) {
         err << "notch: not released: " << commaSeparated(not_released) << '\n';
     }
@@ -355,6 +362,7 @@ int releaseAll(const std::filesystem::path &git, std::span<PendingProject> pendi
     if (exit_code != kExitOk) {
         printSummary(repositories, progress, err);
     }
+
     return exit_code;
 }
 
