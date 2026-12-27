@@ -16,7 +16,9 @@
 #include "git_test_support.h"
 #include "notch/cli.h"
 #include "notch/files.h"
+#include "notch/git.h"
 #include "notch/project.h"
+#include "notch/version_steps.h"
 #include "test_support.h"
 
 namespace notch {
@@ -782,6 +784,231 @@ TEST_F(VersionCommandTest, AFailedTagKeepsTheCommitAndEndsWithTheCommandThatFini
     EXPECT_EQ(repository_.git({"tag", "--list", "v0.2.0"}), "");
     EXPECT_EQ(readFile(projectFile()), projectFileText("0.2.0"));
     EXPECT_EQ(repository_.git({"status", "--porcelain"}), "");
+}
+
+// Tag pattern
+
+// A repository with a Project at Version 1.2.0 in its top folder, whose Tag
+// pattern is core@{version}.
+class VersionCommandTagPatternTest : public VersionCommandTest {
+protected:
+    VersionCommandTagPatternTest() {
+        setVersion("1.2.0");
+        repository_.git({"add", "--", "notch.toml"});
+    }
+
+    Project project() const {
+        Project project = loadProject(projectFile());
+        project.tag_pattern = "core@{version}";
+
+        return project;
+    }
+
+    Result runVersionCommand(const VersionOptions &options = {}) const { return runWith(project(), options, writeFileAtomically); }
+
+    // Commits "feat!: first", tagged as Version 1.2.0, then "fix: b". Returns
+    // that last commit's hash.
+    std::string prepareTaggedRelease() {
+        repository_.commit("feat!: first");
+        repository_.tag("core@1.2.0");
+        return repository_.commit("fix: b");
+    }
+
+    // The hash of HEAD, without a newline.
+    std::string head() const {
+        std::string hash = repository_.git({"rev-parse", "HEAD"});
+        hash.pop_back();
+
+        return hash;
+    }
+
+    static constexpr std::string_view kMissingTagWarning =
+            "notch: warning: no tag core@1.2.0, but v1.2.0 exists; counting every commit\n"
+            "notch: if v1.2.0 is this project's tag, create the missing one first: git tag core@1.2.0 \"v1.2.0^{commit}\"\n";
+};
+
+TEST_F(VersionCommandTagPatternTest, OnlyCommitsSinceTheTagOfThePatternCount) {
+    prepareTaggedRelease();
+
+    const Result result = runVersionCommand();
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.2.1\n");
+    EXPECT_EQ(result.err, "");
+    EXPECT_EQ(readFile(projectFile()), projectFileText("1.2.1"));
+}
+
+TEST_F(VersionCommandTagPatternTest, NothingToReleaseNamesTheTagOfThePattern) {
+    repository_.commit("feat: first");
+    repository_.tag("core@1.2.0");
+
+    const Result result = runVersionCommand();
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: no releasable commits since core@1.2.0\n");
+}
+
+TEST_F(VersionCommandTagPatternTest, ReleaseCommitsAndCreatesTheAnnotatedTagOfThePattern) {
+    prepareTaggedRelease();
+
+    const Result result = runVersionCommand({.release = true});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.2.1\ncommitted " + hash7(head()) + " chore(release): core@1.2.1\ntagged core@1.2.1\n");
+    EXPECT_EQ(result.err, "");
+    EXPECT_EQ(repository_.git({"log", "-1", "--format=%s"}), "chore(release): core@1.2.1\n");
+    EXPECT_EQ(repository_.git({"rev-parse", "core@1.2.1^{commit}"}), head() + "\n");
+    EXPECT_EQ(repository_.git({"for-each-ref", "--format=%(objecttype) %(contents:subject)", "refs/tags/core@1.2.1"}), "tag core@1.2.1\n");
+    EXPECT_EQ(repository_.git({"tag", "--list", "v*"}), "");
+}
+
+TEST_F(VersionCommandTagPatternTest, ReleaseDryRunNamesTheTagOfThePatternAndChangesNothing) {
+    const std::string fix = prepareTaggedRelease();
+    const std::string before = repository_.state();
+
+    const Result result = runVersionCommand({.dry_run = true, .release = true});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.2.1\n\n## 1.2.1 (2026-12-24)\n\n### Bug fixes\n\n- b (" + hash7(fix) +
+                                  ")\n\nwould commit chore(release): core@1.2.1\nwould tag core@1.2.1\n");
+    EXPECT_EQ(result.err, "");
+    EXPECT_EQ(repository_.state(), before);
+    EXPECT_EQ(readFile(projectFile()), projectFileText("1.2.0"));
+    EXPECT_FALSE(std::filesystem::exists(changelogFile()));
+}
+
+TEST_F(VersionCommandTagPatternTest, AnExistingTagOfThePatternForTheNewVersionIsRefused) {
+    prepareTaggedRelease();
+    repository_.tag("core@1.2.1");
+
+    const Result result = runVersionCommand({.release = true});
+
+    EXPECT_EQ(result.exit_code, kExitReleaseRefused);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: cannot release: tag core@1.2.1 already exists\n");
+    EXPECT_EQ(readFile(projectFile()), projectFileText("1.2.0"));
+}
+
+TEST_F(VersionCommandTagPatternTest, ADefaultTagForTheNewVersionDoesNotRefuseTheRelease) {
+    prepareTaggedRelease();
+    repository_.tag("v1.2.1");
+
+    const Result result = runVersionCommand({.release = true});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.err, "");
+}
+
+TEST_F(VersionCommandTagPatternTest, AFailedTagEndsWithTheCommandThatCreatesTheTagOfThePattern) {
+    prepareTaggedRelease();
+    repository_.git({"config", "tag.gpgSign", "true"});
+    repository_.git({"config", "gpg.program", (repository_.dir().path() / "missing-gpg").string()});
+
+    const Result result = runVersionCommand({.release = true});
+
+    EXPECT_EQ(result.exit_code, kExitGit);
+    EXPECT_TRUE(result.err.ends_with(
+            "notch: git tag failed: exit code 128\n"
+            "notch: core@1.2.1 is committed but not tagged; finish with: git tag -a core@1.2.1 -m core@1.2.1 " +
+            head() + "\n"))
+            << result.err;
+}
+
+// Missing tag warning
+
+TEST_F(VersionCommandTagPatternTest, AMissingTagWithADefaultOneWarnsAndCountsEveryCommit) {
+    repository_.commit("feat: first");
+    repository_.tag("v1.2.0");
+    repository_.commit("fix: b");
+
+    const Result result = runVersionCommand();
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.3.0\n");
+    EXPECT_EQ(result.err, kMissingTagWarning);
+}
+
+TEST_F(VersionCommandTagPatternTest, DryRunWarnsAboutTheMissingTagBeforeSkippedCommits) {
+    repository_.commit("feat: first");
+    repository_.tag("v1.2.0");
+    const std::string skipped = repository_.commit("wip");
+
+    const Result result = runVersionCommand({.dry_run = true});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(result.out.starts_with("1.2.0 -> 1.3.0\n")) << result.out;
+    EXPECT_EQ(result.err, std::string(kMissingTagWarning) + "notch: skipping " + hash7(skipped) + ": not a Conventional Commit: wip\n");
+}
+
+TEST_F(VersionCommandTagPatternTest, TheMissingTagWarningKeepsTheNothingToReleaseExitCode) {
+    repository_.commit("docs: a");
+    repository_.tag("v1.2.0");
+
+    const Result result = runVersionCommand();
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.err, std::string(kMissingTagWarning) + "notch: no releasable commits since the first commit\n");
+}
+
+TEST_F(VersionCommandTagPatternTest, TheCommandInTheWarningMakesOnlyLaterCommitsCount) {
+    repository_.commit("feat: first");
+    repository_.git({"tag", "-a", "v1.2.0", "-m", "v1.2.0"});
+    repository_.commit("fix: b");
+    ASSERT_EQ(runVersionCommand({.dry_run = true}).err, kMissingTagWarning);
+
+    // The command as the warning prints it, without the shell's quotes.
+    repository_.git({"tag", "core@1.2.0", "v1.2.0^{commit}"});
+    const Result result = runVersionCommand();
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.2.1\n");
+    EXPECT_EQ(result.err, "");
+}
+
+TEST_F(VersionCommandTagPatternTest, WithNeitherTagEveryCommitCountsWithoutAWarning) {
+    repository_.commit("feat: first");
+    repository_.commit("fix: b");
+
+    const Result result = runVersionCommand();
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.3.0\n");
+    EXPECT_EQ(result.err, "");
+}
+
+TEST_F(VersionCommandTagPatternTest, WithBothTagsThePatternsOneCountsWithoutAWarning) {
+    prepareTaggedRelease();
+    repository_.tag("v1.2.0");
+
+    const Result result = runVersionCommand();
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.2.1\n");
+    EXPECT_EQ(result.err, "");
+}
+
+TEST_F(VersionCommandTagPatternTest, ADefaultTagOnATreeGivesNoWarning) {
+    repository_.commit("feat: first");
+    repository_.git({"tag", "v1.2.0", "HEAD^{tree}"});
+
+    const Result result = runVersionCommand();
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.3.0\n");
+    EXPECT_EQ(result.err, "");
+}
+
+TEST_F(VersionCommandTagPatternTest, BothLinesOfTheWarningStartWithThePrefix) {
+    repository_.commit("feat: first");
+    repository_.tag("v1.2.0");
+    std::ostringstream err;
+
+    workOutVersion(findGit(), project(), kDate, false, "notch: core: ", err);
+
+    EXPECT_EQ(err.str(),
+              "notch: core: warning: no tag core@1.2.0, but v1.2.0 exists; counting every commit\n"
+              "notch: core: if v1.2.0 is this project's tag, create the missing one first: git tag core@1.2.0 \"v1.2.0^{commit}\"\n");
 }
 
 // Date

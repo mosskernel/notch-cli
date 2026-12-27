@@ -39,6 +39,23 @@ History readHistory(const std::filesystem::path &git, const Project &project) {
     return history;
 }
 
+// Warns, on two lines that each start with prefix, when project has its own Tag
+// pattern and lacks its Version tag, but the default pattern's tag names a
+// commit. Call it only when project's Version tag names no commit. Throws
+// GitError.
+void warnAboutMissingTag(const std::filesystem::path &git, const Project &project, std::string_view prefix,
+                         std::ostream &err) {
+    if (project.tag_pattern == kDefaultTagPattern) return;
+
+    const std::string default_tag = versionTag(kDefaultTagPattern, project.version);
+    if (!tagNamesCommit(git, project.root, default_tag)) return;
+
+    const std::string tag = versionTag(project.tag_pattern, project.version);
+    err << prefix << "warning: no tag " << tag << ", but " << default_tag << " exists; counting every commit\n"
+        << prefix << "if " << default_tag << " is this project's tag, create the missing one first: git tag " << tag
+        << " \"" << default_tag << "^{commit}\"\n";
+}
+
 // The first line of message, without its line ending.
 std::string_view firstLine(std::string_view message) {
     std::string_view line = message.substr(0, message.find('\n'));
@@ -165,6 +182,10 @@ std::optional<PendingVersion> workOutVersion(const std::filesystem::path &git, c
                                              std::string_view date, bool report_skipped, std::string_view prefix,
                                              std::ostream &err) {
     const History history = readHistory(git, project);
+    if (!history.since) {
+        warnAboutMissingTag(git, project, prefix, err);
+    }
+
     const std::vector<ConventionalCommit> commits = parseCommits(history.commits, report_skipped, prefix, err);
     const Bump bump = highestBump(commits);
     if (bump == Bump::kNone) {
