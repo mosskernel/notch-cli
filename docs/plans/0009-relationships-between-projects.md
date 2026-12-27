@@ -132,7 +132,7 @@ int runVersion(const Project &project, const Workspace *workspace, const Version
   the SemVer rules, build metadata, and numbers longer than 64 bits.
 - **Verify:** `notch run test` and `notch run lint` pass. Existing tests change only where they call
   `runVersion` or `workOutVersion`.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
