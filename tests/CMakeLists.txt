@@ -36,6 +36,8 @@ add_executable(notch_tests
     target_selection_test.cc
     version_command_test.cc
     version_end_to_end_test.cc
+    version_json_end_to_end_test.cc
+    version_report_test.cc
     versioning_test.cc
     workspace_command_test.cc
     workspace_discovery_test.cc

@@ -224,7 +224,7 @@ std::optional<PendingVersion> workOutVersion(const std::filesystem::path &git, c
         warnAboutMissingTag(git, project, prefix, err);
     }
 
-    const std::vector<ConventionalCommit> commits = parseCommits(history.commits, report_skipped, prefix, err);
+    std::vector<ConventionalCommit> commits = parseCommits(history.commits, report_skipped, prefix, err);
     std::vector<BundledVersion> raised = raisedVersions(bundled, prefix, err);
     const Bump bump = std::max(highestBump(commits), highestBump(raised));
     if (bump == Bump::kNone) {
@@ -235,7 +235,7 @@ std::optional<PendingVersion> workOutVersion(const std::filesystem::path &git, c
     const std::string version = nextVersion(project.version, bump);
     const std::string section = changelogSection(version, date, commits, raised);
 
-    return PendingVersion{version, versionTag(project.tag_pattern, version), section, std::move(raised)};
+    return PendingVersion{version, bump, versionTag(project.tag_pattern, version), section, std::move(commits), std::move(raised)};
 }
 
 std::vector<FileUpdate> fileUpdates(const Project &project, const PendingVersion &pending) {
