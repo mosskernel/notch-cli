@@ -107,7 +107,8 @@ Changelog section, then tagging that commit. Pushing it, or publishing it on a
 git host, is not part of a Release.
 
 - **Avoid:** publish, deploy, GitHub release (a page on the git host made from a Release)
-- **In code:** `VersionOptions::release`, `runVersion` in `src/notch/version_command.h`
+- **In code:** `VersionOptions::release`, `runVersion`, `runWorkspaceVersion` in `src/notch/version_command.h`;
+  `releaseCommitMessage` in `src/notch/versioning.h`
 - **See also:** [Bump](#bump), [Version](#version), [Version tag](#version-tag)
 
 ## Run order
@@ -155,7 +156,8 @@ such as `core@{version}`. A Project sets it with `tag` in its Project file;
 the default is `v{version}`.
 
 - **Avoid:** tag format, tag prefix
-- **In code:** not built yet ([spec 0008](docs/specs/0008-version-several-projects.md))
+- **In code:** `Project::tag_pattern`, `kDefaultTagPattern` in `src/notch/project.h`; `isValidTagPattern` in
+  `src/notch/project_rules.h`
 - **See also:** [Version tag](#version-tag)
 
 ## Target
@@ -195,7 +197,7 @@ The Project's Tag pattern gives its name. The Version tag of the current Version
 is where versioning starts counting commits; without one, every commit counts.
 
 - **Avoid:** release tag, baseline
-- **In code:** `versionTag` in `src/notch/versioning.h`
+- **In code:** `versionTag` in `src/notch/versioning.h`, `createTags` in `src/notch/version_steps.h`
 - **See also:** [Release](#release), [Tag pattern](#tag-pattern), [Version](#version)
 
 ## Workspace
