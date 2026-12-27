@@ -42,8 +42,18 @@ std::optional<std::string> releaseRefusal(const std::filesystem::path &git, cons
 // What a Project that has something to release is about to get.
 struct PendingVersion {
     std::string version;  // the new Version
+
+    // The level asked for, never kNone. It isn't always the difference between the
+    // two Versions: 1.0.0-rc.1 with a fix gives 1.0.0 and kPatch.
+    Bump bump;
+
     std::string tag;      // its Version tag, from the Project's Tag pattern
     std::string section;  // its Changelog section
+
+    // The Conventional Commits that section lists, newest first, also those that ask
+    // for no Bump. Commits that aren't Conventional Commits are left out. May be
+    // empty, when only bundled Projects ask for a Bump.
+    std::vector<ConventionalCommit> commits;
 
     // The bundled Projects whose recorded Version is lower than their current one,
     // by compareVersions, sorted by name. The Project file gets current as the
@@ -148,7 +158,9 @@ struct ReleaseRepository {
 
 // Commits exactly the files of updates, each at its target, with message, and
 // prints "committed <hash7> <first line of message>" to out. The updates must
-// have been written, and message is what releaseCommitMessage returned.
+// have been written, and message is what releaseCommitMessage returned. out may
+// discard what it gets, as std::ostream(nullptr) does; then nothing is printed to
+// it, and everything else stays the same.
 //
 // Returns the commit's full hash. When git fails, prints the GitError's output()
 // unchanged, ended with a newline when it isn't empty and has none, then
@@ -161,7 +173,8 @@ std::optional<std::string> commitUpdates(const ReleaseRepository &repository, st
                                          std::ostream &err);
 
 // Creates tags on commit, a full hash, in order: annotated tags, each with its
-// own name as message. Prints "tagged <tag>" to out for each.
+// own name as message. Prints "tagged <tag>" to out for each. out may discard
+// what it gets, as for commitUpdates.
 //
 // Stops at the first tag that fails. It prints that GitError to err as
 // commitUpdates does, and then, for that tag and each one after it, "notch: <tag>

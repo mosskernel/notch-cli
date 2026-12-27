@@ -68,6 +68,7 @@ add_library(notch_core STATIC
     src/notch/target_selection.cc
     src/notch/toml_reader.cc
     src/notch/version_command.cc
+    src/notch/version_report.cc
     src/notch/version_steps.cc
     src/notch/versioning.cc
     src/notch/workspace.cc

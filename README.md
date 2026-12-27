@@ -117,6 +117,29 @@ ones still need it. `notch version` without names reads the workspace too when t
 project declares a relationship.
 [Spec 0009](docs/specs/0009-relationships-between-projects.md) has the exact rules.
 
+### Versioning in CI
+
+With `--json`, `notch version` prints one JSON document instead of text, for a script to
+read. It works with every other option and with project names:
+
+```sh
+set -e
+result=$(notch version --all --json) || [ $? -eq 4 ]   # 4: nothing to release
+
+if [ "$(jq '.projects | length' <<< "$result")" -gt 0 ]; then
+    jq -r '.projects[] | "\(.folder): \(.previous_version) -> \(.version), tag \(.tag)"' <<< "$result"
+    jq -r '.projects[].changelog' <<< "$result" > body.md
+fi
+```
+
+The exit code is the same as without `--json`. When there is nothing to release, notch exits
+with 4 and still prints a document, with an empty `projects`. Any other failure stops this
+script. Warnings and problems go to stderr as text.
+
+When `--release` fails halfway, the document shows what was done: `release_commit` and
+`tagged` say which projects were released.
+[Spec 0010](docs/specs/0010-version-output-as-json.md) lists every key.
+
 ## Installing a release
 
 Download the archive for your platform from

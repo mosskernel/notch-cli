@@ -271,7 +271,7 @@ TEST(WorkspaceCommandTest, CommandsThatNeedNoWorkspaceIgnoreAnInvalidOne) {
 // notch version: usage errors
 
 TEST(WorkspaceCommandTest, VersionWithAnUnknownOrRepeatedOptionIsAUsageError) {
-    const std::string message = "version takes only --all, --dry-run and --release as options, got ";
+    const std::string message = "version takes only --all, --dry-run, --json and --release as options, got ";
 
     expectUsageError({"version", "--all", "--all"}, message + "'--all'");
     expectUsageError({"version", "--all", "--release", "--all"}, message + "'--all'");
@@ -280,6 +280,10 @@ TEST(WorkspaceCommandTest, VersionWithAnUnknownOrRepeatedOptionIsAUsageError) {
     expectUsageError({"version", "core", "--release", "app", "--release"}, message + "'--release'");
     expectUsageError({"version", "--dry-run", "core", "--dry-run"}, message + "'--dry-run'");
     expectUsageError({"version", "core", "--"}, message + "'--'");
+    expectUsageError({"version", "--json", "--all", "--json"}, message + "'--json'");
+    expectUsageError({"version", "--json", "core", "--json"}, message + "'--json'");
+    expectUsageError({"version", "--all", "--json", "--foo"}, message + "'--foo'");
+    expectUsageError({"version", "core", "--json", "--foo"}, message + "'--foo'");
 }
 
 TEST(WorkspaceCommandTest, VersionWithAnInvalidProjectNameIsAUsageError) {
@@ -290,6 +294,7 @@ TEST(WorkspaceCommandTest, VersionWithAnInvalidProjectNameIsAUsageError) {
         expectUsageError({"version", "core", name}, message);
         expectUsageError({"version", "--release", name}, message);
         expectUsageError({"version", "--all", name}, message);
+        expectUsageError({"version", "--json", name}, message);
     }
 }
 
@@ -299,12 +304,14 @@ TEST(WorkspaceCommandTest, VersionWithAllAndNamesIsAUsageError) {
     expectUsageError({"version", "--all", "core"}, message);
     expectUsageError({"version", "core", "--all"}, message);
     expectUsageError({"version", "core", "--dry-run", "--all", "--release", "app"}, message);
+    expectUsageError({"version", "--json", "--all", "core"}, message);
+    expectUsageError({"version", "core", "--json", "--all"}, message);
 }
 
 TEST(WorkspaceCommandTest, VersionReportsTheFirstBadArgumentBeforeAllWithNames) {
     expectUsageError({"version", "--all", "core", "2.0.0", "--foo"}, "version takes only project names, got '2.0.0'");
     expectUsageError({"version", "--all", "core", "--foo", "2.0.0"},
-                     "version takes only --all, --dry-run and --release as options, got '--foo'");
+                     "version takes only --all, --dry-run, --json and --release as options, got '--foo'");
 }
 
 TEST(WorkspaceCommandTest, VersionChecksItsArgumentsBeforeLoadingTheWorkspace) {
@@ -331,6 +338,12 @@ TEST(WorkspaceCommandTest, VersionWithAllOrNamesNeedsAWorkspaceFile) {
             {"version", "core"},
             {"version", "core", "2fast", "core"},
             {"version", "--dry-run", "core", "--release", "app"},
+            {"version", "--json", "--all"},
+            {"version", "--all", "--json"},
+            {"version", "--release", "--json", "--all", "--dry-run"},
+            {"version", "--json", "core"},
+            {"version", "core", "--json"},
+            {"version", "core", "--json", "app"},
     };
 
     for (const std::vector<std::string_view> &command_line : command_lines) {
@@ -359,10 +372,14 @@ TEST(WorkspaceCommandTest, VersionWithAllOrNamesPrintsTheDiagnosticsOfAnInvalidW
 
     for (const std::string_view argument : {"--all", "core"}) {
         const Result result = runNotch({"version", argument});
+        const Result as_json = runNotch({"version", "--json", argument});
 
         EXPECT_EQ(result.exit_code, kExitProject) << argument;
         EXPECT_EQ(result.out, "") << argument;
         EXPECT_TRUE(result.err.starts_with(file + ":1:")) << result.err;
+        EXPECT_EQ(as_json.exit_code, kExitProject) << argument;
+        EXPECT_EQ(as_json.out, "") << argument;
+        EXPECT_EQ(as_json.err, result.err) << argument;
     }
 }
 
@@ -379,6 +396,19 @@ TEST(WorkspaceCommandTest, VersionReportsEachUnknownProjectOnceInTheGivenOrder) 
     EXPECT_EQ(result.exit_code, kExitUsage);
     EXPECT_EQ(result.out, "");
     EXPECT_EQ(result.err, "notch: unknown project 'zip'\nnotch: unknown project 'nope'\n");
+}
+
+TEST(WorkspaceCommandTest, VersionWithJsonReportsAnUnknownProjectAndPrintsNoDocument) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\"]\n");
+    dir.write("app/notch.toml", kBuildFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"version", "demo", "--json", "nope"});
+
+    EXPECT_EQ(result.exit_code, kExitUsage);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: unknown project 'nope'\n");
 }
 
 // The Workspace has one Project, without a releasable commit.

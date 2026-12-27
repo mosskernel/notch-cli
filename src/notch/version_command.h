@@ -29,6 +29,7 @@ std::string localDate();
 struct VersionOptions {
     bool dry_run = false;  // print what would happen and change nothing
     bool release = false;  // also commit and tag
+    bool json = false;     // print the result as one JSON document instead of text
 };
 
 // Runs `notch version` for a loaded Project: works out the next Version from
@@ -118,6 +119,22 @@ struct VersionOptions {
 // content or index entry that can't be restored prints "notch: cannot restore
 // <path>: <reason>" to err, and the exit code stays that of the original
 // failure.
+//
+// With options.json, the run does the same, prints the same to err and returns the
+// same exit code, but none of the text above goes to out. Instead, one JSON
+// document, as printVersionReport in version_report.h prints it, goes to out once,
+// at the end:
+//
+//  - When the run returns kExitOk, also with dry_run: the document with this
+//    Project.
+//  - When it returns kExitNothingToRelease: {"projects":[]}.
+//  - With release, when step 7, 8 or 9 fails, so with kExitProject, kExitWrite or
+//    kExitGit: the document with this Project and what was done. release_commit is
+//    the full hash once step 8 has made the commit and null before that, and tagged
+//    is true once step 9 has created the tag.
+//  - When it fails in any other way, also in step 7 without release: nothing.
+//
+// Without release, and with dry_run, release_commit is null and tagged is false.
 //
 // The exit codes are in cli.h.
 int runVersion(const Project &project, const Workspace *workspace, const VersionOptions &options,
@@ -217,6 +234,24 @@ int runVersion(const Project &project, const Workspace *workspace, const Version
 //
 // Restoring, and what is printed for a file or index entry that can't be
 // restored, is as for runVersion; the exit code stays that of the first failure.
+//
+// With options.json, the run does the same, prints the same to err, summary lines
+// included, and returns the same exit code, but none of the text above goes to out.
+// Instead, one JSON document, as printVersionReport in version_report.h prints it,
+// goes to out once, at the end:
+//
+//  - When the run returns kExitOk, also with dry_run: the document with each
+//    Project that is left after step 4, in Member order.
+//  - When it returns kExitNothingToRelease, also when chosen is empty:
+//    {"projects":[]}.
+//  - With release, when step 7 or 8 fails, so with kExitProject, kExitWrite or
+//    kExitGit: the document with the same Projects and what was done. For each
+//    Project, release_commit is the full hash of its repository's commit, or null
+//    when that wasn't made, and tagged is whether its own tag was created.
+//  - When it fails in any other way, also in step 7 without release: nothing.
+//
+// Without release, and with dry_run, every release_commit is null and every tagged
+// is false.
 int runWorkspaceVersion(const Workspace &workspace, std::span<const Project *const> chosen,
                         const VersionOptions &options, std::string_view date, const FileWriter &write_file,
                         std::ostream &out, std::ostream &err);

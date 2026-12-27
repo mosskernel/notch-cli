@@ -98,10 +98,16 @@ constexpr int kExitInterrupted = 130;
 // about bundled and used Projects. With --all, it does so for every Member of the
 // Workspace, and with Project names for those Members, in Member order, a name
 // given twice counting once.
-// --all, --dry-run and --release may each be given once. Options and names may come
-// in any order, but --all and names exclude each other. It returns
+// --all, --dry-run, --json and --release may each be given once. Options and names
+// may come in any order, but --all and names exclude each other. It returns
 // kExitNothingToRelease, kExitGit, kExitWrite or kExitReleaseRefused when it
 // cannot.
+//
+// With --json, version does the same, with the same diagnostics and exit code, but
+// prints one JSON document to out instead of text, as runVersion and
+// runWorkspaceVersion in version_command.h describe. That includes
+// kExitNothingToRelease, with a document without Projects, and a Release that fails
+// after its checks. out stays empty for kExitUsage and for every other failure.
 int run(std::span<const std::string_view> args, std::ostream &out, std::ostream &err);
 
 }  // namespace notch
