@@ -92,7 +92,7 @@ int runWithReport(const VersionOptions &options, std::ostream &out, const Versio
   `version_command_test.cc` belongs to A, so the core tests `bump` and `commits` through `workOutVersion` in
   `version_report_test.cc` too.
 - **Verify:** `notch run test` and `notch run lint` pass, and no existing test changed.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
