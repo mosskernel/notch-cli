@@ -215,17 +215,18 @@ std::optional<RunRequest> parseRunRequest(std::span<const std::string_view> args
     return request;
 }
 
-// Whether project, the current one, is a Member of workspace: whether its
-// Project file is a Member's on disk. Prints the error to err when it isn't.
-bool checkIsMember(const Project &project, const Workspace &workspace, std::ostream &err) {
-    const bool is_member = std::ranges::any_of(workspace.projects, [&project](const Project &member) {
+// The Member of workspace that is project, the current one: the one with the same
+// Project file on disk. Points into workspace.projects. Prints the error to err
+// and returns nullptr when there is none.
+const Project *findMember(const Project &project, const Workspace &workspace, std::ostream &err) {
+    const auto member = std::ranges::find_if(workspace.projects, [&project](const Project &candidate) {
         std::error_code error;
-        return std::filesystem::equivalent(project.file, member.file, error);
+        return std::filesystem::equivalent(project.file, candidate.file, error);
     });
-    if (is_member) return true;
+    if (member != workspace.projects.end()) return &*member;
 
     err << "notch: " << project.file.string() << " is not a member of " << workspace.file.string() << '\n';
-    return false;
+    return nullptr;
 }
 
 // Loads the Workspace that dependency of project, the current one, needs. On
@@ -261,7 +262,7 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
     if (request->all || std::ranges::any_of(request->names, isQualified)) {
         workspace = loadWorkspaceFrom(project ? project->root : workspaceSearchStart(file), err);
         if (!workspace) return kExitProject;
-        if (project && !checkIsMember(*project, *workspace, err)) return kExitProject;
+        if (project && findMember(*project, *workspace, err) == nullptr) return kExitProject;
     }
 
     // The Workspace's own copy of the current Project replaces it.
@@ -284,7 +285,7 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
         const std::optional<OutsideDependency> outside = findOutsideDependency(projects, selection.targets);
         if (outside) {
             workspace = loadWorkspaceFor(*outside, *project, err);
-            if (!workspace || !checkIsMember(*project, *workspace, err)) return kExitProject;
+            if (!workspace || findMember(*project, *workspace, err) == nullptr) return kExitProject;
 
             projects = workspace->projects;
         }
@@ -356,15 +357,32 @@ std::optional<VersionRequest> parseVersionRequest(std::span<const std::string_vi
 
 // Runs `notch version` for the current Project: works out its next Version and
 // writes it with its Changelog section. With --release, also commits and tags
-// them.
+// them. Only a Project that bundles or uses another one needs the Workspace.
 int runProjectVersion(const std::optional<std::filesystem::path> &file, const VersionOptions &options,
                       std::ostream &out, std::ostream &err) {
     const std::optional<Project> project = loadProjectFor(file, err);
     if (!project) return kExitProject;
 
+    std::optional<Workspace> workspace;
+    const Project *member = nullptr;
+    if (!project->bundles.empty() || !project->uses.empty()) {
+        const std::optional<std::filesystem::path> workspace_file = findWorkspaceFile(project->root);
+        if (workspace_file) {
+            workspace = loadWorkspaceFile(*workspace_file, err);
+            if (!workspace) return kExitProject;
+
+            member = findMember(*project, *workspace, err);
+            if (member == nullptr) return kExitProject;
+        } else {
+            err << "notch: warning: no " << kWorkspaceFileName << " found in " << project->root.string()
+                << " or its parents; not checking bundled and used projects\n";
+        }
+    }
+
     // Without a date there is no Changelog section to write.
     const std::optional<std::string> date = dateFor(err);
     if (!date) return kExitWrite;
+    if (member != nullptr) return runVersion(*member, &*workspace, options, *date, writeFileAtomically, out, err);
 
     return runVersion(*project, nullptr, options, *date, writeFileAtomically, out, err);
 }

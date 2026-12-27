@@ -1,11 +1,15 @@
 // Tests of the command line for Workspaces, through run: usage errors, the
-// messages for a missing Workspace file and the names `notch version` takes,
-// against real files and git repositories in temporary folders.
+// messages for a missing Workspace file, the names `notch version` takes and when
+// plain `notch version` reads the Workspace, against real files and git
+// repositories in temporary folders.
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -26,6 +30,17 @@ constexpr std::string_view kInvalidFile = "[project\nname = 1\n";
 
 constexpr std::string_view kInvalidWorkspaceFile = "[workspace\nmembers = 1\n";
 
+constexpr std::string_view kTypesFile = "[project]\nname = \"types\"\nversion = \"1.2.0\"\ntag = \"types@{version}\"\n";
+
+constexpr std::string_view kApiFile =
+        "[project]\nname = \"api\"\nversion = \"1.4.0\"\ntag = \"api@{version}\"\n";
+
+constexpr std::string_view kApiWorkspaceFile = "[workspace]\nmembers = [\"types\", \"api\"]\n";
+
+// The two tables that make plain `notch version` look for the Workspace.
+constexpr std::string_view kBundlesTypes = "[project.bundles]\ntypes = \"1.2.0\"\n";
+constexpr std::string_view kUsesTypes = "[project.uses]\ntypes = \"1\"\n";
+
 struct Result {
     int exit_code;
     std::string out;
@@ -43,6 +58,27 @@ Result runNotch(const std::vector<std::string_view> &args) {
 // The error for a missing Workspace file, searched from start.
 std::string notFoundFrom(const std::filesystem::path &start) {
     return "notch: no notch-workspace.toml found in " + start.string() + " or its parents\n";
+}
+
+// The warning of plain `notch version` when no Workspace file is found from root.
+std::string uncheckedWarning(const std::filesystem::path &root) {
+    return "notch: warning: no notch-workspace.toml found in " + root.string() +
+           " or its parents; not checking bundled and used projects\n";
+}
+
+std::string readFile(const std::filesystem::path &file) {
+    std::ifstream stream(file, std::ios::binary);
+
+    return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+}
+
+// Writes the Projects types and api, the latter with the tables in relationships,
+// and commits everything with message, as a change to api.
+void commitTypesAndApi(const TestRepository &repository, std::string_view relationships, const std::string &message) {
+    repository.dir().write("types/notch.toml", kTypesFile);
+    repository.dir().write("api/notch.toml", std::string(kApiFile) + std::string(relationships));
+    repository.git({"add", "."});
+    repository.commit(message, "api/file.txt");
 }
 
 // Expects command_line to be a usage error with message, in a folder without a
@@ -395,7 +431,7 @@ TEST(WorkspaceCommandTest, VersionWithAllInAWorkspaceWithoutMembersHasNothingToR
     EXPECT_EQ(result.out, "");
 }
 
-TEST(WorkspaceCommandTest, PlainVersionIgnoresAnInvalidWorkspaceFile) {
+TEST(WorkspaceCommandTest, PlainVersionWithoutRelationshipsIgnoresAnInvalidWorkspaceFile) {
     const TestRepository repository;
     repository.dir().write("notch-workspace.toml", kInvalidWorkspaceFile);
     repository.dir().write("app/notch.toml", kBuildFile);
@@ -408,6 +444,166 @@ TEST(WorkspaceCommandTest, PlainVersionIgnoresAnInvalidWorkspaceFile) {
     EXPECT_EQ(result.exit_code, kExitOk) << result.err;
     EXPECT_TRUE(result.out.starts_with("1.0.0 -> 1.1.0\n")) << result.out;
     EXPECT_EQ(result.err, "");
+}
+
+// notch version: the Workspace of a Project with relationships
+
+TEST(WorkspaceCommandTest, PlainVersionWithoutAWorkspaceFileWarnsAndCountsItsOwnCommits) {
+    for (const std::string_view relationships : {kBundlesTypes, kUsesTypes}) {
+        const TestRepository repository;
+        commitTypesAndApi(repository, relationships, "feat: start");
+        const std::filesystem::path api = repository.dir().path() / "api";
+        const ScopedCurrentPath current(api);
+
+        const Result result = runNotch({"version"});
+
+        EXPECT_EQ(result.exit_code, kExitOk) << relationships;
+        EXPECT_EQ(result.out, "1.4.0 -> 1.5.0\n") << relationships;
+        EXPECT_EQ(result.err, uncheckedWarning(api));
+        EXPECT_TRUE(readFile(api / "notch.toml").ends_with(relationships)) << relationships;
+    }
+}
+
+TEST(WorkspaceCommandTest, PlainVersionWithoutAWorkspaceFileOrReleasableCommitsWarnsAndExitsFour) {
+    const TestRepository repository;
+    commitTypesAndApi(repository, kBundlesTypes, "chore: start");
+    const std::filesystem::path api = repository.dir().path() / "api";
+    const ScopedCurrentPath current(api);
+
+    const Result result = runNotch({"version"});
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, uncheckedWarning(api) + "notch: no releasable commits since the first commit\n");
+    EXPECT_EQ(repository.git({"status", "--porcelain"}), "");
+}
+
+TEST(WorkspaceCommandTest, PlainVersionWarnsAboutTheMissingWorkspaceFileBeforeItRunsGit) {
+    const TestRepository isolated_configuration;
+    const TempDir dir;
+    dir.write("notch.toml", std::string(kApiFile) + std::string(kBundlesTypes));
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"version"});
+
+    EXPECT_EQ(result.exit_code, kExitGit);
+    EXPECT_EQ(result.out, "");
+    EXPECT_TRUE(result.err.starts_with(uncheckedWarning(dir.path()) + "notch: ")) << result.err;
+}
+
+TEST(WorkspaceCommandTest, PlainVersionWithRelationshipsRunsInItsWorkspace) {
+    for (const std::string_view relationships : {kBundlesTypes, kUsesTypes}) {
+        const TestRepository repository;
+        repository.dir().write("notch-workspace.toml", kApiWorkspaceFile);
+        commitTypesAndApi(repository, relationships, "feat: start");
+        const ScopedCurrentPath current(repository.dir().path() / "api");
+
+        const Result result = runNotch({"version"});
+
+        EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+        EXPECT_EQ(result.out, "1.4.0 -> 1.5.0\n") << relationships;
+        EXPECT_EQ(result.err.find("no notch-workspace.toml found"), std::string::npos) << result.err;
+        EXPECT_TRUE(std::filesystem::exists(repository.dir().path() / "api" / "CHANGELOG.md")) << relationships;
+        EXPECT_FALSE(std::filesystem::exists(repository.dir().path() / "types" / "CHANGELOG.md")) << relationships;
+    }
+}
+
+TEST(WorkspaceCommandTest, PlainVersionWithRelationshipsNeedsAValidWorkspaceAndWritesNothing) {
+    for (const std::string_view relationships : {kBundlesTypes, kUsesTypes}) {
+        const TestRepository repository;
+        const std::string file = repository.dir().write("notch-workspace.toml", kInvalidWorkspaceFile).string();
+        commitTypesAndApi(repository, relationships, "feat: start");
+        const std::string before = repository.state();
+        const ScopedCurrentPath current(repository.dir().path() / "api");
+
+        const Result result = runNotch({"version", "--release"});
+
+        EXPECT_EQ(result.exit_code, kExitProject) << relationships;
+        EXPECT_EQ(result.out, "") << relationships;
+        EXPECT_TRUE(result.err.starts_with(file + ":1:")) << result.err;
+        EXPECT_EQ(repository.git({"status", "--porcelain"}), "") << relationships;
+        EXPECT_EQ(repository.state(), before) << relationships;
+    }
+}
+
+// The Workspace has a Member with the same name, so only the file tells them apart.
+TEST(WorkspaceCommandTest, PlainVersionWithRelationshipsMustBeInAMemberAndWritesNothing) {
+    const TestRepository repository;
+    const std::string workspace_file = repository.dir().write("notch-workspace.toml", "[workspace]\nmembers = [\"types\", \"other\"]\n").string();
+    repository.dir().write("other/notch.toml", kApiFile);
+    commitTypesAndApi(repository, kBundlesTypes, "feat: start");
+    const std::string before = repository.state();
+    const std::filesystem::path api = repository.dir().path() / "api";
+    const ScopedCurrentPath current(api);
+
+    const Result result = runNotch({"version", "--release"});
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: " + (api / "notch.toml").string() + " is not a member of " + workspace_file + "\n");
+    EXPECT_EQ(repository.git({"status", "--porcelain"}), "");
+    EXPECT_EQ(repository.state(), before);
+}
+
+// The folder that notch is started from has an invalid Workspace file of its own.
+TEST(WorkspaceCommandTest, PlainVersionWithFileSearchesTheWorkspaceFromTheProjectRoot) {
+    const TestRepository repository;
+    commitTypesAndApi(repository, kBundlesTypes, "feat: start");
+    const std::filesystem::path api = repository.dir().path() / "api";
+    const std::string file = (api / "notch.toml").string();
+    const TempDir elsewhere;
+    elsewhere.write("notch-workspace.toml", kInvalidWorkspaceFile);
+    const ScopedCurrentPath current(elsewhere.path());
+
+    const Result without_workspace = runNotch({"--file", file, "version", "--dry-run"});
+    repository.dir().write("notch-workspace.toml", kApiWorkspaceFile);
+    const Result with_workspace = runNotch({"--file", file, "version", "--dry-run"});
+
+    EXPECT_EQ(without_workspace.exit_code, kExitOk) << without_workspace.err;
+    EXPECT_EQ(without_workspace.err, uncheckedWarning(api));
+    EXPECT_EQ(with_workspace.exit_code, kExitOk) << with_workspace.err;
+    EXPECT_TRUE(with_workspace.out.starts_with("1.4.0 -> 1.5.0\n")) << with_workspace.out;
+    EXPECT_EQ(with_workspace.err.find("no notch-workspace.toml found"), std::string::npos) << with_workspace.err;
+}
+
+TEST(WorkspaceCommandTest, PlainVersionFindsItsMemberThroughASymlink) {
+    const TestRepository repository;
+    repository.dir().write("notch-workspace.toml", kApiWorkspaceFile);
+    commitTypesAndApi(repository, kBundlesTypes, "feat: start");
+    const std::filesystem::path top = repository.dir().path();
+    const TempDir elsewhere;
+    std::error_code error;
+    std::filesystem::create_directory_symlink(top, elsewhere.path() / "workspace", error);
+    if (error) GTEST_SKIP() << "cannot create a symlink: " << error.message();
+
+    // Below the Workspace, but not spelled as the Member is.
+    std::filesystem::create_directory_symlink(top / "api", top / "alias");
+
+    for (const std::filesystem::path &root : {elsewhere.path() / "workspace" / "api", top / "alias"}) {
+        const std::string file = (root / "notch.toml").string();
+
+        const Result result = runNotch({"--file", file, "version", "--dry-run"});
+
+        EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+        EXPECT_TRUE(result.out.starts_with("1.4.0 -> 1.5.0\n")) << result.out;
+        EXPECT_EQ(result.err.find("no notch-workspace.toml found"), std::string::npos) << result.err;
+    }
+}
+
+TEST(WorkspaceCommandTest, PlainVersionWithEmptyRelationshipTablesNeverSearchesTheWorkspace) {
+    const TestRepository repository;
+    commitTypesAndApi(repository, "[project.bundles]\n[project.uses]\n", "feat: start");
+    const ScopedCurrentPath current(repository.dir().path() / "api");
+
+    const Result without_workspace = runNotch({"version", "--dry-run"});
+    repository.dir().write("notch-workspace.toml", kInvalidWorkspaceFile);
+    const Result below_invalid_workspace = runNotch({"version", "--dry-run"});
+
+    EXPECT_EQ(without_workspace.exit_code, kExitOk);
+    EXPECT_EQ(without_workspace.err, "");
+    EXPECT_EQ(below_invalid_workspace.exit_code, kExitOk);
+    EXPECT_EQ(below_invalid_workspace.err, "");
+    EXPECT_EQ(below_invalid_workspace.out, without_workspace.out);
 }
 
 }  // namespace
