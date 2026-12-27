@@ -155,7 +155,7 @@ ProjectSelection selectProjects(std::span<const std::string_view> names, std::sp
   and `tests/workspace_version_end_to_end_test.cc`.
 - **Verify:** `notch run test` and `notch run lint` pass. Existing tests change only where they
   call `versionTag`, `releaseCommitMessage` or `commitsSince`.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
@@ -299,4 +299,8 @@ Decisions settle what its Contract leaves open.
 
 ## Deviations
 
-<Filled in during implementation.>
+- **Core:** `prefix` doesn't start every message. `cannot write`, `cannot restore` and
+  `<tag> is committed but not tagged` start with plain `notch: `, as the spec has them;
+  `ReleaseRepository::prefix` only starts the line of a failed git command.
+- **Core:** the spec gives no text for a Project file that lost its Version in a Workspace run.
+  It is `notch: <project>: <message>`, the spec's form for a problem about one Project.
