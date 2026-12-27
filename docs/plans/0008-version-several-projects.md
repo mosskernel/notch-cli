@@ -182,7 +182,7 @@ Decisions settle what its Contract leaves open.
   - The printer: `tag: <pattern>` right after `version:`, only when `sets_tag_pattern`, so also
     for an explicit `v{version}`.
 - **Verify:** `notch run test -- -R '^Project(Rules|Loader|Printer|Command)'`
-- [ ] Done
+- [x] Done
 
 ### B. git knows nested Projects
 
@@ -202,7 +202,7 @@ Decisions settle what its Contract leaves open.
   while `libs/core2` counts; a separate repository in a subfolder, which must not be listed; `workTreeTop` from a
   subfolder, through a symlink, and outside a repository.
 - **Verify:** `notch run test -- -R '^GitTest'`
-- [ ] Done
+- [x] Done
 
 ### C. One Project warns about its missing tag
 
@@ -219,7 +219,7 @@ Decisions settle what its Contract leaves open.
   with both, with `v1.2.0` on a tree, and gone after running the printed command. No existing
   test may change its expected output: that proves the default pattern.
 - **Verify:** `notch run test -- -R '^(VersionCommand|VersionEndToEnd|ReleaseEndToEnd)'`
-- [ ] Done
+- [x] Done
 
 ### D. A Workspace run versions and releases several Projects
 
@@ -250,7 +250,7 @@ Decisions settle what its Contract leaves open.
   for write failures and hooks for commit failures. `release_end_to_end_test.cc` shows how
   to make a tag fail.
 - **Verify:** `notch run test -- -R '^WorkspaceVersionTest'`
-- [ ] Done
+- [x] Done
 
 ### E. The command line versions several Projects
 
@@ -272,7 +272,7 @@ Decisions settle what its Contract leaves open.
   each once, no Workspace file for `--all` and for names (exit 3), `--file`, and plain `notch version`
   below a broken Workspace file. `runWorkspaceVersion` is a stub here that returns 4.
 - **Verify:** `notch run test -- -R '^(Cli|TargetSelection|WorkspaceCommand)'`
-- [ ] Done
+- [x] Done
 
 ## Integration
 
@@ -304,3 +304,5 @@ Decisions settle what its Contract leaves open.
   `ReleaseRepository::prefix` only starts the line of a failed git command.
 - **Core:** the spec gives no text for a Project file that lost its Version in a Workspace run.
   It is `notch: <project>: <message>`, the spec's form for a problem about one Project.
+- **D:** the spec leaves the order of the Projects in the "not released" line open. They are listed
+  in the order their repositories would have been released.
