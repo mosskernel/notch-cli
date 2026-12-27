@@ -366,6 +366,51 @@ TEST(WorkspaceLoaderTest, AnUnknownDependencyHidesCycles) {
     EXPECT_EQ(problemsIn(temp), (Strings{"core/notch.toml:7:28: depends_on names unknown target 'app/nope'"}));
 }
 
+TEST(WorkspaceLoaderTest, UnknownBundledAndUsedProjectsAreReportedAtTheirKeys) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"types\", \"api\"]\n");
+    writeProject(temp, "web", "web", "[project.uses]\napi = \"1\"\n  auth = \"3\"\n");
+    writeProject(temp, "types", "types");
+    writeProject(temp, "api", "api", "[project.bundles]\ntypes = \"1.0.0\"\ntypo = \"1.0.0\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:7:3: uses names unknown project 'auth'",
+                                        "api/notch.toml:7:1: bundles names unknown project 'typo'",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, UnknownNamesOfEveryKindAreReportedTogetherByMemberThenPosition) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"app\"]\n");
+    writeProject(temp, "web", "web",
+                 "[project.uses]\n"
+                 "zeta = \"1\"\n"
+                 "beta = \"1\"\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"nope/build\"]\n"
+                 "[project.bundles]\n"
+                 "alpha = \"1.0.0\"\n");
+    writeProject(temp, "app", "app", "[project.bundles]\ngamma = \"1.0.0\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:6:1: uses names unknown project 'zeta'",
+                                        "web/notch.toml:7:1: uses names unknown project 'beta'",
+                                        "web/notch.toml:10:15: depends_on names unknown project 'nope'",
+                                        "web/notch.toml:12:1: bundles names unknown project 'alpha'",
+                                        "app/notch.toml:6:1: bundles names unknown project 'gamma'",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, ARelationshipNamesAProjectAndNotItsFolder) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"api\", \"folder\"]\n");
+    writeProject(temp, "api", "api", "[project.bundles]\ntypes = \"1.0.0\"\n[project.uses]\nfolder = \"1\"\n");
+    writeProject(temp, "folder", "types");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"api/notch.toml:8:1: uses names unknown project 'folder'"}));
+}
+
 // Stage 5: cycles across Projects
 
 TEST(WorkspaceLoaderTest, ACycleIsReportedOnceAtTheEntryThatLeadsToItsSecondTarget) {

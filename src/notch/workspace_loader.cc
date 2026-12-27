@@ -11,6 +11,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -39,6 +40,11 @@ void throwIfAny(std::vector<Diagnostic> problems) {
 // The problem of dependency, an entry in project's file.
 Diagnostic atDependency(const Project &project, const Dependency &dependency, std::string message) {
     return Diagnostic{project.file, dependency.line, dependency.column, std::move(message)};
+}
+
+// The problem of relationship, an entry in project's file.
+Diagnostic atRelationship(const Project &project, const Relationship &relationship, std::string message) {
+    return Diagnostic{project.file, relationship.line, relationship.column, std::move(message)};
 }
 
 // Reads the [workspace] table. Returns the folder of every Member, relative to
@@ -147,8 +153,19 @@ void checkNames(const std::vector<Project> &projects) {
     throwIfAny(std::move(problems));
 }
 
-// Stage 4: checks that every Dependency in another Project exists.
-void checkDependencies(const std::vector<Project> &projects) {
+// Adds a problem for each entry of relationships, the table called table in
+// project's file, that no Project in projects has the name of.
+void addUnknownProjects(const std::vector<Project> &projects, const Project &project, std::string_view table, const std::vector<Relationship> &relationships, std::vector<Diagnostic> &problems) {
+    for (const Relationship &relationship : relationships) {
+        if (projectNamed(projects, relationship.project) != nullptr) continue;
+
+        problems.push_back(atRelationship(project, relationship, std::string(table) + " names unknown project '" + relationship.project + "'"));
+    }
+}
+
+// Stage 4: checks that every Dependency in another Project exists, and every
+// Project that another one bundles or uses.
+void checkReferences(const std::vector<Project> &projects) {
     std::vector<Diagnostic> problems;
     for (const Project &project : projects) {
         std::vector<Diagnostic> in_project;
@@ -164,6 +181,9 @@ void checkDependencies(const std::vector<Project> &projects) {
                 }
             }
         }
+        addUnknownProjects(projects, project, "bundles", project.bundles, in_project);
+        addUnknownProjects(projects, project, "uses", project.uses, in_project);
+
         sortByPosition(in_project);
         append(problems, std::move(in_project));
     }
@@ -230,7 +250,7 @@ Workspace loadWorkspace(const std::filesystem::path &file) {
     workspace.projects = loadMembers(distinctFolders(workspace.root, folders));
 
     checkNames(workspace.projects);
-    checkDependencies(workspace.projects);
+    checkReferences(workspace.projects);
     checkCycles(workspace.projects);
 
     return workspace;
