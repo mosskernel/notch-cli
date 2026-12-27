@@ -128,7 +128,7 @@ result=$(notch version --all --json) || [ $? -eq 4 ]   # 4: nothing to release
 
 if [ "$(jq '.projects | length' <<< "$result")" -gt 0 ]; then
     jq -r '.projects[] | "\(.folder): \(.previous_version) -> \(.version), tag \(.tag)"' <<< "$result"
-    jq -r '.projects[].changelog' <<< "$result" > release-notes.md
+    jq -r '.projects[].changelog' <<< "$result" > body.md
 fi
 ```
 
