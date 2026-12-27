@@ -49,6 +49,7 @@ configure_file(src/notch/version.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/not
 
 add_library(notch_core STATIC
     src/notch/changelog.cc
+    src/notch/chosen_versions.cc
     src/notch/cli.cc
     src/notch/dependency_graph.cc
     src/notch/discovery.cc

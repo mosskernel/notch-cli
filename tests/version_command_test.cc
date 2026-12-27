@@ -35,7 +35,7 @@ struct Result {
 Result runWith(const Project &project, const VersionOptions &options, const FileWriter &write_file) {
     std::ostringstream out;
     std::ostringstream err;
-    const int exit_code = runVersion(project, options, kDate, write_file, out, err);
+    const int exit_code = runVersion(project, nullptr, options, kDate, write_file, out, err);
 
     return {exit_code, out.str(), err.str()};
 }
@@ -460,7 +460,7 @@ TEST_F(VersionCommandTest, TheVersionLineIsPrintedBeforeTheFirstWrite) {
         }
     };
 
-    runVersion(loadProject(projectFile()), VersionOptions{}, kDate, write_file, output, output);
+    runVersion(loadProject(projectFile()), nullptr, VersionOptions{}, kDate, write_file, output, output);
 
     EXPECT_EQ(printed, "0.1.0 -> 0.2.0\n");
 }
@@ -470,7 +470,7 @@ TEST_F(VersionCommandTest, DryRunNamesSkippedCommitsBeforeTheVersionLine) {
     repository_.commit("feat: a");
     std::ostringstream output;
 
-    runVersion(loadProject(projectFile()), VersionOptions{.dry_run = true}, kDate, writeFileAtomically, output, output);
+    runVersion(loadProject(projectFile()), nullptr, VersionOptions{.dry_run = true}, kDate, writeFileAtomically, output, output);
 
     EXPECT_TRUE(output.str().starts_with("notch: skipping " + hash7(skipped) + ": not a Conventional Commit: wip\n0.1.0 -> 0.2.0\n")) << output.str();
 }
@@ -481,7 +481,7 @@ TEST_F(VersionCommandTest, ReleasePrintsTheVersionThenTheCommitThenTheTag) {
     prepareRelease();
     std::ostringstream output;
 
-    const int exit_code = runVersion(loadProject(projectFile()), VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
+    const int exit_code = runVersion(loadProject(projectFile()), nullptr, VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
 
     const std::string head = repository_.git({"rev-parse", "HEAD"});
     EXPECT_EQ(exit_code, kExitOk);
@@ -648,7 +648,7 @@ TEST_F(VersionCommandTest, AFailedCommitPrintsGitsOutputAfterTheVersionAndRestor
     const std::string before = repository_.state();
     std::ostringstream output;
 
-    const int exit_code = runVersion(loadProject(projectFile()), VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
+    const int exit_code = runVersion(loadProject(projectFile()), nullptr, VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
 
     EXPECT_EQ(exit_code, kExitGit);
     EXPECT_EQ(output.str(), "0.1.0 -> 0.2.0\none\ntwo\nnotch: git commit failed: exit code 1\n");
@@ -768,7 +768,7 @@ TEST_F(VersionCommandTest, AFailedTagKeepsTheCommitAndEndsWithTheCommandThatFini
     repository_.git({"config", "gpg.program", (repository_.dir().path() / "missing-gpg").string()});
     std::ostringstream output;
 
-    const int exit_code = runVersion(loadProject(projectFile()), VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
+    const int exit_code = runVersion(loadProject(projectFile()), nullptr, VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
 
     std::string head = repository_.git({"rev-parse", "HEAD"});
     head.pop_back();

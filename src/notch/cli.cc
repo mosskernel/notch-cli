@@ -366,7 +366,7 @@ int runProjectVersion(const std::optional<std::filesystem::path> &file, const Ve
     const std::optional<std::string> date = dateFor(err);
     if (!date) return kExitWrite;
 
-    return runVersion(*project, options, *date, writeFileAtomically, out, err);
+    return runVersion(*project, nullptr, options, *date, writeFileAtomically, out, err);
 }
 
 // Runs `notch version` with --all or Project names: loads the Workspace, without

@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "notch/chosen_versions.h"
 #include "notch/cli.h"
 #include "notch/git.h"
 #include "notch/project.h"
@@ -173,27 +174,6 @@ int checkReleasable(const std::filesystem::path &git, std::span<const std::files
     }
 
     return problems.exitCode();
-}
-
-// Step 4: adds each chosen Project that has something to release to pending.
-int workOutVersions(const std::filesystem::path &git, std::span<const Project *const> chosen, std::string_view date,
-                    bool report_skipped, std::vector<PendingProject> &pending, std::ostream &err) {
-    ProblemReport problems(err);
-    for (const Project *project : chosen) {
-        try {
-            std::optional<PendingVersion> version = workOutVersion(git, *project, {}, date, report_skipped,
-                                                                   "notch: " + project->name + ": ", err);
-            if (version) {
-                pending.push_back({project, *std::move(version), {}});
-            }
-        } catch (const GitError &error) {
-            problems.add(kExitGit, project->name + ": " + error.what());
-        }
-    }
-
-    if (problems.exitCode() != kExitOk) return problems.exitCode();
-
-    return pending.empty() ? kExitNothingToRelease : kExitOk;
 }
 
 // Step 5: none of the new tags exists.
@@ -398,9 +378,13 @@ int runWorkspaceVersion(const Workspace &workspace, std::span<const Project *con
         if (exit_code != kExitOk) return exit_code;
     }
 
+    ChosenVersions chosen_versions = workOutChosenVersions(git, workspace, chosen, date, options.dry_run, MessageStyle::kNamed, err);
+    if (chosen_versions.exit_code != kExitOk) return chosen_versions.exit_code;
+
     std::vector<PendingProject> pending;
-    exit_code = workOutVersions(git, chosen, date, options.dry_run, pending, err);
-    if (exit_code != kExitOk) return exit_code;
+    for (ChosenVersion &version : chosen_versions.versions) {
+        pending.push_back({version.project, std::move(version.pending), {}});
+    }
 
     if (options.release) {
         exit_code = checkNewTags(git, pending, err);
