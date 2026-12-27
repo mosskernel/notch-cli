@@ -11,47 +11,20 @@
 
 #include <gtest/gtest.h>
 
-#include "git_test_support.h"
 #include "notch/cli.h"
 #include "notch/files.h"
 #include "notch/project.h"
-#include "notch/version_command.h"
-#include "test_support.h"
+#include "workspace_test_support.h"
 
 namespace notch {
 namespace {
 
-using Args = std::vector<std::string_view>;
-
 constexpr std::string_view kBundlesTypes = "\n[project.bundles]\ntypes = \"1.2.0\"\n";
 constexpr std::string_view kUsesApi = "\n[project.uses]\napi = \"1\"\n";
 
-// A pre-commit hook that rejects every commit.
-constexpr std::string_view kRejectingHook = "#!/bin/sh\necho 'rejected by hook' >&2\nexit 1\n";
-
-struct Result {
-    int exit_code;
-    std::string out;
-    std::string err;
-};
-
-// Runs notch with args, started in folder.
-Result runIn(const std::filesystem::path &folder, const Args &args) {
-    const ScopedCurrentPath current(folder);
-    std::ostringstream out;
-    std::ostringstream err;
-    const int exit_code = run(args, out, err);
-
-    return {exit_code, out.str(), err.str()};
-}
-
-std::string hash7(const std::string &hash) {
-    return hash.substr(0, 7);
-}
-
 // The start of a Project file with the Tag pattern <name>@{version}.
 std::string projectTable(const std::string &name, const std::string &version) {
-    return "[project]\nname = \"" + name + "\"\nversion = \"" + version + "\"\ntag = \"" + name + "@{version}\"\n";
+    return projectFileText(name, version, name + "@{version}");
 }
 
 // The warning that web, which declares major Version 1, gives about api.
@@ -60,69 +33,13 @@ std::string warningAboutApi(const std::string &version, const std::string &major
            "\" in its [project.uses]\n";
 }
 
-// Each test gets an empty folder outside any repository, which is the Workspace
-// root. Tests create repositories in it: one in the root itself for Projects
-// that share it, or one in each of several subfolders.
-class RelationshipsEndToEndTest : public testing::Test {
+// Tests of Projects whose Tag pattern is <name>@{version}.
+class RelationshipsEndToEndTest : public WorkspaceFolderTest {
 protected:
-    RelationshipsEndToEndTest()
-        : today_(localDate()) {}
-
-    const std::filesystem::path &root() const { return work_.path(); }
-
-    // folder inside the Workspace root, as notch prints it.
-    std::string pathOf(const std::filesystem::path &folder) const { return (root() / folder).make_preferred().string(); }
-
-    // Runs notch in the Workspace root.
-    Result notch(const Args &args) const { return runIn(root(), args); }
-
-    void writeWorkspace(const std::string &members) const {
-        work_.write("notch-workspace.toml", "[workspace]\nmembers = [" + members + "]\n");
-    }
-
-    // Runs git in folder and returns its stdout. Throws when it fails.
-    std::string git(const std::filesystem::path &folder, std::vector<std::string> args) const {
-        args.insert(args.begin(), {"-C", (root() / folder).string()});
-        return git_.git(args);
-    }
-
-    // The hash that revision names in the repository of folder.
-    std::string hashOf(const std::filesystem::path &folder, const std::string &revision) const {
-        std::string hash = git(folder, {"rev-parse", revision});
-        while (hash.ends_with('\n')) {
-            hash.pop_back();
-        }
-
-        return hash;
-    }
-
-    // Creates a repository in folder; "" is the Workspace root.
-    void addRepository(const std::filesystem::path &folder) {
-        work_.mkdir(folder);
-        git(folder, {"init", "--quiet", "-b", "main"});
-        git(folder, {"config", "user.name", "Test"});
-        git(folder, {"config", "user.email", "test@example.com"});
-        repositories_.push_back(folder);
-    }
-
-    // Adds a line to file.txt in folder and commits it with everything already
-    // staged in its repository. Returns the full hash.
-    std::string commit(const std::string &message, const std::filesystem::path &folder) const {
-        const std::filesystem::path file = root() / folder / "file.txt";
-        const std::string before = std::filesystem::exists(file) ? readFile(file) : "";
-        work_.write(folder / "file.txt", before + "change\n");
-        git(folder, {"add", "--", "file.txt"});
-        git(folder, {"commit", "--quiet", "-m", message});
-
-        return hashOf(folder, "HEAD");
-    }
-
     // Commits text as the Project file in folder, which asks for no Bump, and puts
     // tag on that commit.
     void addProjectFile(const std::filesystem::path &folder, std::string_view text, const std::string &tag) const {
-        work_.write(folder / "notch.toml", text);
-        git(folder, {"add", "--", "notch.toml"});
-        commit("chore: add a project", folder);
+        commitProjectFile(folder, text);
         git(folder, {"tag", tag});
     }
 
@@ -165,72 +82,15 @@ protected:
         git("", {"clean", "--quiet", "--force", "--", "*CHANGELOG.md"});
     }
 
-    void addRejectingHook(const std::filesystem::path &repository) const {
-        const std::filesystem::path hook = work_.write(repository / ".git/hooks/pre-commit", kRejectingHook);
-        std::filesystem::permissions(hook, std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
-    }
-
     // The tags on HEAD's commit, one per line.
     std::string tagsOnHead(const std::filesystem::path &folder) const { return git(folder, {"tag", "--points-at", "HEAD"}); }
 
-    // What a run can change in folder: every file outside .git, and the refs and
-    // index of the repositories in it.
-    std::string snapshot(const std::filesystem::path &folder = "") const {
-        std::vector<std::filesystem::path> files;
-        std::filesystem::recursive_directory_iterator entry(root() / folder);
-        for (; entry != std::filesystem::recursive_directory_iterator(); ++entry) {
-            if (entry->path().filename() == ".git") {
-                entry.disable_recursion_pending();
-            } else if (entry->is_regular_file()) {
-                files.push_back(entry->path());
-            }
-        }
-        std::ranges::sort(files);
-
-        std::string text;
-        for (const std::filesystem::path &file : files) {
-            text += file.string() + ":\n" + readFile(file);
-        }
-        for (const std::filesystem::path &repository : repositories_) {
-            if (!folder.empty() && repository != folder) continue;
-
-            text += git(repository, {"for-each-ref", "--format=%(refname) %(objectname)"}) + git(repository, {"ls-files", "--stage"});
-        }
-
-        return text;
-    }
-
     std::string projectFileIn(const std::filesystem::path &folder) const { return readFile(root() / folder / "notch.toml"); }
-
-    std::string versionIn(const std::filesystem::path &folder) const { return loadProject(root() / folder / "notch.toml").version; }
 
     // The Version that the Project in folder records for the first Project it bundles.
     std::string recordedIn(const std::filesystem::path &folder) const {
         return loadProject(root() / folder / "notch.toml").bundles.at(0).version;
     }
-
-    std::string changelogIn(const std::filesystem::path &folder) const { return readFile(root() / folder / "CHANGELOG.md"); }
-
-    bool hasChangelog(const std::filesystem::path &folder) const {
-        return std::filesystem::exists(root() / folder / "CHANGELOG.md");
-    }
-
-    // The first lines of the Changelog section of version in text, dated today.
-    // When midnight passed since the test began, text decides which of the two
-    // days it is.
-    std::string sectionHeading(const std::string &text, const std::string &version) const {
-        const std::string date = text.find("(" + today_ + ")") != std::string::npos ? today_ : localDate();
-        return "## " + version + " (" + date + ")\n\n";
-    }
-
-    // Its folder is not used, but it isolates every git call from the machine's
-    // configuration.
-    TestRepository git_;
-    TempDir work_;
-
-private:
-    std::string today_;
-    std::vector<std::filesystem::path> repositories_;
 };
 
 // Project files
@@ -751,10 +611,10 @@ TEST_F(RelationshipsEndToEndTest, TypesAndApiInOneRepositoryAreReleasedInOneComm
     const Result released = notch({"version", "--all", "--release"});
 
     EXPECT_EQ(released.exit_code, kExitOk) << released.err;
-    EXPECT_EQ(released.out, "types: 1.2.0 -> 1.3.0\napi: 1.4.0 -> 1.5.0\ncommitted " + hash7(hashOf("", "HEAD")) +
+    EXPECT_EQ(released.out, "types: 1.2.0 -> 1.3.0\napi: 1.4.0 -> 1.5.0\ncommitted " + hash7(head("")) +
                                     " chore(release): 2 projects\ntagged types@1.3.0\ntagged api@1.5.0\n");
-    EXPECT_EQ(hashOf("", "HEAD^"), last);
-    EXPECT_EQ(git("", {"diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "HEAD"}),
+    EXPECT_EQ(gitLine("", {"rev-parse", "HEAD^"}), last);
+    EXPECT_EQ(filesInHead(""),
               "api/CHANGELOG.md\napi/notch.toml\ntypes/CHANGELOG.md\ntypes/notch.toml\n");
     EXPECT_EQ(tagsOnHead(""), "api@1.5.0\ntypes@1.3.0\n");
 
@@ -788,8 +648,8 @@ TEST_F(RelationshipsEndToEndTest, ABundledProjectInItsOwnRepositoryIsReleasedFir
     const Result released = notch({"version", "--all", "--release"});
 
     EXPECT_EQ(released.exit_code, kExitOk) << released.err;
-    EXPECT_EQ(released.out, "api: 1.4.0 -> 1.5.0\ntypes: 1.2.0 -> 1.3.0\ncommitted " + hash7(hashOf("two", "HEAD")) +
-                                    " chore(release): types@1.3.0\ntagged types@1.3.0\ncommitted " + hash7(hashOf("one", "HEAD")) +
+    EXPECT_EQ(released.out, "api: 1.4.0 -> 1.5.0\ntypes: 1.2.0 -> 1.3.0\ncommitted " + hash7(head("two")) +
+                                    " chore(release): types@1.3.0\ntagged types@1.3.0\ncommitted " + hash7(head("one")) +
                                     " chore(release): api@1.5.0\ntagged api@1.5.0\n");
 }
 
@@ -813,7 +673,7 @@ TEST_F(RelationshipsEndToEndTest, RunningAgainAfterTheBundlersReleaseFailedRelea
     const Result again = notch({"version", "--all", "--release"});
 
     EXPECT_EQ(again.exit_code, kExitOk);
-    EXPECT_EQ(again.out, "api: 1.4.0 -> 1.5.0\ncommitted " + hash7(hashOf("one", "HEAD")) +
+    EXPECT_EQ(again.out, "api: 1.4.0 -> 1.5.0\ncommitted " + hash7(head("one")) +
                                  " chore(release): api@1.5.0\ntagged api@1.5.0\n");
     EXPECT_EQ(again.err, "notch: api: bundles types 1.2.0 -> 1.3.0\nnotch: types: no releasable commits since types@1.3.0\n");
     EXPECT_EQ(recordedIn("one/api"), "1.3.0");

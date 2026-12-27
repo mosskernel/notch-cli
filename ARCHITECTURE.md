@@ -92,7 +92,8 @@ Elsewhere:
   `cli_test.cc` for the CLI, and `*_end_to_end_test.cc`, which drive whole commands
   on real folders, in-process or through the built binary.
   `test_support.h` has temporary folders and scoped environment;
-  `git_test_support.h` has throwaway repositories isolated from your git configuration.
+  `git_test_support.h` has throwaway repositories isolated from your git configuration;
+  `workspace_test_support.h` has the fixture of the end-to-end tests that version a Workspace.
 - [`scripts/`](scripts/): `install-notch.sh` (install a release), `package.sh` (build an
   archive), `platform.sh` (shared platform detection).
 - [`.github/workflows/`](.github/workflows/): `ci.yml`, `release-pr.yml` (develop to

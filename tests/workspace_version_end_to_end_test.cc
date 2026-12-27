@@ -2,9 +2,7 @@
 // Project file's Tag pattern and nested Projects change for plain `notch version`,
 // through run, on real folders and repositories.
 
-#include <algorithm>
 #include <filesystem>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -12,44 +10,15 @@
 
 #include <gtest/gtest.h>
 
-#include "git_test_support.h"
 #include "notch/cli.h"
-#include "notch/files.h"
-#include "notch/project.h"
-#include "notch/version_command.h"
 #include "test_support.h"
+#include "workspace_test_support.h"
 
 namespace notch {
 namespace {
 
-using Args = std::vector<std::string_view>;
-
-struct Result {
-    int exit_code;
-    std::string out;
-    std::string err;
-};
-
-// Runs notch with args, started in folder.
-Result runIn(const std::filesystem::path &folder, const Args &args) {
-    const ScopedCurrentPath current(folder);
-    std::ostringstream out;
-    std::ostringstream err;
-    const int exit_code = run(args, out, err);
-
-    return {exit_code, out.str(), err.str()};
-}
-
-std::string hash7(const std::string &hash) {
-    return hash.substr(0, 7);
-}
-
 bool contains(const std::string &text, std::string_view part) {
     return text.find(part) != std::string::npos;
-}
-
-std::string projectFileText(const std::string &name, const std::string &version, const std::string &tag_pattern) {
-    return "[project]\nname = \"" + name + "\"\nversion = \"" + version + "\"\ntag = \"" + tag_pattern + "\"\n";
 }
 
 // The arguments of the git command that ends err, after its last "git ". A part
@@ -73,72 +42,14 @@ std::vector<std::string> gitCommandAtEndOf(const std::string &err) {
     return args;
 }
 
-// Each test gets an empty folder outside any repository, which is the Workspace
-// root. Tests create repositories in it: one in the root itself for Projects
-// that share it, or one in each of several subfolders.
-class WorkspaceVersionEndToEndTest : public testing::Test {
+// Tests that choose the Tag pattern of each Project.
+class WorkspaceVersionEndToEndTest : public WorkspaceFolderTest {
 protected:
-    WorkspaceVersionEndToEndTest()
-        : today_(localDate()) {}
-
-    const std::filesystem::path &root() const { return work_.path(); }
-
-    // folder inside the Workspace root, as notch prints it.
-    std::string pathOf(const std::filesystem::path &folder) const { return (root() / folder).make_preferred().string(); }
-
-    // Runs notch in the Workspace root.
-    Result notch(const Args &args) const { return runIn(root(), args); }
-
-    void writeWorkspace(const std::string &members) const {
-        work_.write("notch-workspace.toml", "[workspace]\nmembers = [" + members + "]\n");
-    }
-
-    // Runs git in folder and returns its stdout. Throws when it fails.
-    std::string git(const std::filesystem::path &folder, std::vector<std::string> args) const {
-        args.insert(args.begin(), {"-C", (root() / folder).string()});
-        return git_.git(args);
-    }
-
-    // As git, without the final newlines.
-    std::string gitLine(const std::filesystem::path &folder, const std::vector<std::string> &args) const {
-        std::string line = git(folder, args);
-        while (line.ends_with('\n')) {
-            line.pop_back();
-        }
-
-        return line;
-    }
-
-    // Creates a repository in folder; "" is the Workspace root.
-    void addRepository(const std::filesystem::path &folder) {
-        work_.mkdir(folder);
-        git(folder, {"init", "--quiet", "-b", "main"});
-        git(folder, {"config", "user.name", "Test"});
-        git(folder, {"config", "user.email", "test@example.com"});
-        repositories_.push_back(folder);
-    }
-
-    // Adds a line to file, relative to the Workspace root, and commits it with
-    // everything already staged in its repository. Returns the full hash.
-    std::string commit(const std::string &message, const std::filesystem::path &file) const {
-        const std::filesystem::path full = root() / file;
-        const std::string before = std::filesystem::exists(full) ? readFile(full) : "";
-        work_.write(file, before + "change\n");
-
-        const std::filesystem::path folder = file.parent_path();
-        git(folder, {"add", "--", file.filename().string()});
-        git(folder, {"commit", "--quiet", "-m", message});
-
-        return gitLine(folder, {"rev-parse", "HEAD"});
-    }
-
     // Writes the Project file of name in folder and commits it, which asks for
     // no Bump.
     void addProject(const std::filesystem::path &folder, const std::string &name, const std::string &version,
                     const std::string &tag_pattern) const {
-        work_.write(folder / "notch.toml", projectFileText(name, version, tag_pattern));
-        git(folder, {"add", "--", "notch.toml"});
-        commit("chore: add " + name, folder / "file.txt");
+        commitProjectFile(folder, projectFileText(name, version, tag_pattern));
     }
 
     // Adds the Project name at Version 0.1.0 with the Tag pattern <name>@{version},
@@ -158,21 +69,9 @@ protected:
         addTaggedProject("one/app", "app");
         addTaggedProject("two/core", "core");
         addTaggedProject("three/net", "net");
-        commit("feat: a", "one/app/file.txt");
-        commit("feat: b", "two/core/file.txt");
-        commit("feat: c", "three/net/file.txt");
-    }
-
-    void addHook(const std::filesystem::path &repository, const std::string &name, const std::string &script) const {
-        const std::filesystem::path hook = work_.write(repository / ".git/hooks" / name, "#!/bin/sh\n" + script);
-        std::filesystem::permissions(hook, std::filesystem::perms::owner_exec, std::filesystem::perm_options::add);
-    }
-
-    std::string head(const std::filesystem::path &folder) const { return gitLine(folder, {"rev-parse", "HEAD"}); }
-
-    // The files that HEAD's commit changes, one per line.
-    std::string filesInHead(const std::filesystem::path &folder) const {
-        return git(folder, {"diff-tree", "--no-commit-id", "--name-only", "--no-renames", "-r", "HEAD"});
+        commit("feat: a", "one/app");
+        commit("feat: b", "two/core");
+        commit("feat: c", "three/net");
     }
 
     std::string messageOfHead(const std::filesystem::path &folder) const {
@@ -191,52 +90,11 @@ protected:
                   expected);
     }
 
-    // What a run can change in folder: every file outside .git, and the branch,
-    // refs and index of the repositories in it.
-    std::string snapshot(const std::filesystem::path &folder = "") const {
-        std::vector<std::filesystem::path> files;
-        std::filesystem::recursive_directory_iterator entry(root() / folder);
-        for (; entry != std::filesystem::recursive_directory_iterator(); ++entry) {
-            if (entry->path().filename() == ".git") {
-                entry.disable_recursion_pending();
-            } else if (entry->is_regular_file()) {
-                files.push_back(entry->path());
-            }
-        }
-        std::sort(files.begin(), files.end());
-
-        std::string text;
-        for (const std::filesystem::path &file : files) {
-            text += file.string() + ":\n" + readFile(file);
-        }
-        for (const std::filesystem::path &repository : repositories_) {
-            if (!folder.empty() && repository != folder) continue;
-
-            text += git(repository, {"worktree", "list", "--porcelain"}) +
-                    git(repository, {"for-each-ref", "--format=%(refname) %(objectname)"}) +
-                    git(repository, {"ls-files", "--stage"});
-        }
-
-        return text;
-    }
-
-    std::string versionIn(const std::filesystem::path &folder) const {
-        return loadProject(root() / folder / "notch.toml").version;
-    }
-
-    std::string changelogIn(const std::filesystem::path &folder) const { return readFile(root() / folder / "CHANGELOG.md"); }
-
-    bool hasChangelog(const std::filesystem::path &folder) const {
-        return std::filesystem::exists(root() / folder / "CHANGELOG.md");
-    }
-
-    // The Changelog section of version with one feature, dated today. When
-    // midnight passed since the test began, text decides which of the two days
-    // it is.
+    // The Changelog section of version with one feature, dated as in
+    // sectionHeading.
     std::string featureSectionIn(const std::string &text, const std::string &version, const std::string &subject,
                                  const std::string &hash) const {
-        const std::string date = contains(text, "(" + today_ + ")") ? today_ : localDate();
-        return "## " + version + " (" + date + ")\n\n### Features\n\n- " + subject + " (" + hash7(hash) + ")\n\n";
+        return sectionHeading(text, version) + "### Features\n\n- " + subject + " (" + hash7(hash) + ")\n\n";
     }
 
     // Checks that a real Release and a dry run of it both fail with exit_code
@@ -255,15 +113,6 @@ protected:
             EXPECT_EQ(snapshot(), before);
         }
     }
-
-    // Its folder is not used, but it isolates every git call from the machine's
-    // configuration.
-    TestRepository git_;
-    TempDir work_;
-
-private:
-    std::string today_;
-    std::vector<std::filesystem::path> repositories_;
 };
 
 // A Tag pattern from notch.toml, in plain notch version
@@ -271,9 +120,9 @@ private:
 TEST_F(WorkspaceVersionEndToEndTest, PlainVersionCountsFromTheTagOfThePatternInTheProjectFile) {
     addRepository("");
     addProject("", "core", "1.2.0", "core@{version}");
-    commit("feat!: old", "file.txt");
+    commit("feat!: old", "");
     git("", {"tag", "core@1.2.0"});
-    const std::string feature = commit("feat: new", "file.txt");
+    const std::string feature = commit("feat: new", "");
 
     const Result result = notch({"version"});
 
@@ -290,7 +139,7 @@ TEST_F(WorkspaceVersionEndToEndTest, PlainReleaseDryRunNamesTheTagOfThePatternIn
     addRepository("");
     addProject("", "core", "1.2.0", "core@{version}");
     git("", {"tag", "core@1.2.0"});
-    commit("feat: new", "file.txt");
+    commit("feat: new", "");
     const std::string before = snapshot();
 
     const Result result = notch({"version", "--release", "--dry-run"});
@@ -306,7 +155,7 @@ TEST_F(WorkspaceVersionEndToEndTest, PlainReleaseCreatesTheTagOfThePatternInTheP
         SCOPED_TRACE(prefix);
         addProject("", "core", "1.2.0", prefix + "{version}");
         git("", {"tag", prefix + "1.2.0"});
-        commit("feat: new", "file.txt");
+        commit("feat: new", "");
         const std::string tag = prefix + "1.3.0";
 
         const Result result = notch({"version", "--release"});
@@ -321,9 +170,9 @@ TEST_F(WorkspaceVersionEndToEndTest, PlainReleaseCreatesTheTagOfThePatternInTheP
 TEST_F(WorkspaceVersionEndToEndTest, ThePrintedCommandEndsTheMissingTagWarningOfAPlainRun) {
     addRepository("");
     addProject("", "core", "1.2.0", "core@{version}");
-    commit("feat!: old", "file.txt");
+    commit("feat!: old", "");
     git("", {"tag", "v1.2.0"});
-    commit("feat: new", "file.txt");
+    commit("feat: new", "");
 
     const Result warned = notch({"version", "--dry-run"});
 
@@ -345,7 +194,7 @@ TEST_F(WorkspaceVersionEndToEndTest, WithNeitherTagThereIsNoWarning) {
     writeWorkspace(R"(".")");
     addRepository("");
     addProject("", "core", "1.2.0", "core@{version}");
-    commit("feat: new", "file.txt");
+    commit("feat: new", "");
 
     EXPECT_EQ(notch({"version", "--dry-run"}).err, "");
     EXPECT_EQ(notch({"version", "--all", "--dry-run"}).err, "");
@@ -358,9 +207,9 @@ TEST_F(WorkspaceVersionEndToEndTest, ThePrintedCommandEndsTheMissingTagWarningOf
     addRepository("");
     addTaggedProject("app", "app");
     addProject("core", "core", "1.2.0", "core@{version}");
-    commit("feat!: old", "core/file.txt");
+    commit("feat!: old", "core");
     git("", {"tag", "v1.2.0"});
-    commit("feat: new", "core/file.txt");
+    commit("feat: new", "core");
     const std::string nothing_in_app = "notch: app: no releasable commits since app@0.1.0\n";
 
     const Result warned = notch({"version", "--all", "--dry-run"});
@@ -387,7 +236,7 @@ TEST_F(WorkspaceVersionEndToEndTest, ACommitInANestedProjectGivesTheOuterOneNoBu
     addRepository("");
     addTaggedProject("", "app");
     addTaggedProject("libs/core", "core");
-    commit("feat: only core", "libs/core/file.txt");
+    commit("feat: only core", "libs/core");
     const std::string before = snapshot();
     const std::string nothing = "no releasable commits since app@0.1.0\n";
 
@@ -414,7 +263,7 @@ TEST_F(WorkspaceVersionEndToEndTest, ACommitInsideAndOutsideANestedProjectCounts
     addTaggedProject("libs/core", "core");
     work_.write("main.txt", "main\n");
     git("", {"add", "--", "main.txt"});
-    commit("feat: both", "libs/core/file.txt");
+    commit("feat: both", "libs/core");
 
     const Result outer = notch({"version", "--dry-run"});
     const Result nested = runIn(root() / "libs/core", {"version", "--dry-run"});
@@ -431,7 +280,7 @@ TEST_F(WorkspaceVersionEndToEndTest, AnUntrackedProjectFileInASubfolderLeavesNot
     writeWorkspace(R"(".")");
     addRepository("");
     addTaggedProject("", "app");
-    commit("feat: a", "libs/core/file.txt");
+    commit("feat: a", "libs/core");
     work_.write("libs/core/notch.toml", projectFileText("core", "0.1.0", "core@{version}"));
 
     const Result plain = notch({"version", "--dry-run"});
@@ -450,9 +299,9 @@ TEST_F(WorkspaceVersionEndToEndTest, AllWritesEachMemberWithAReleasableCommitInM
     for (const std::string name : {"app", "core", "net"}) {
         addTaggedProject(name, name);
     }
-    const std::string in_app = commit("feat: a", "app/file.txt");
-    commit("docs: b", "core/file.txt");
-    const std::string in_net = commit("feat: c", "net/file.txt");
+    const std::string in_app = commit("feat: a", "app");
+    commit("docs: b", "core");
+    const std::string in_net = commit("feat: c", "net");
     const std::string core_before = snapshot("core");
     const std::string log_before = git("", {"for-each-ref"}) + git("", {"ls-files", "--stage"});
 
@@ -476,7 +325,7 @@ TEST_F(WorkspaceVersionEndToEndTest, NamesVersionOnlyThoseProjectsInMemberOrder)
     addRepository("");
     for (const std::string name : {"app", "core", "net"}) {
         addTaggedProject(name, name);
-        commit("feat: " + name, name + "/file.txt");
+        commit("feat: " + name, name);
     }
     const std::string app_before = snapshot("app");
 
@@ -495,7 +344,7 @@ TEST_F(WorkspaceVersionEndToEndTest, ANameGivenTwiceVersionsThatProjectOnce) {
     addRepository("");
     for (const std::string name : {"app", "core"}) {
         addTaggedProject(name, name);
-        commit("feat: " + name, name + "/file.txt");
+        commit("feat: " + name, name);
     }
 
     const Result result = notch({"version", "core", "--release", "core"});
@@ -514,10 +363,10 @@ TEST_F(WorkspaceVersionEndToEndTest, ANewVersionOfADependencyGivesNoBump) {
                                           "[targets.build]\ncommand = \"true\"\ndepends_on = [\"core/build\"]\n");
     work_.write("core/notch.toml", projectFileText("core", "0.1.0", "core@{version}") + "[targets.build]\ncommand = \"true\"\n");
     git("", {"add", "."});
-    commit("chore: start", "file.txt");
+    commit("chore: start", "");
     git("", {"tag", "app@0.1.0"});
     git("", {"tag", "core@0.1.0"});
-    commit("feat: b", "core/file.txt");
+    commit("feat: b", "core");
 
     const Result result = notch({"version", "--all"});
 
@@ -550,7 +399,7 @@ TEST_F(WorkspaceVersionEndToEndTest, AllAndNamesWorkInAWorkspaceRootWithoutAProj
     writeWorkspace(R"("libs/*")");
     addRepository("");
     addTaggedProject("libs/core", "core");
-    commit("feat: b", "libs/core/file.txt");
+    commit("feat: b", "libs/core");
     ASSERT_FALSE(std::filesystem::exists(root() / "notch.toml"));
 
     for (const std::string_view argument : {"--all", "core"}) {
@@ -568,9 +417,9 @@ TEST_F(WorkspaceVersionEndToEndTest, DryRunsPrintEachSectionAndChangeNothing) {
     addTaggedProject("one/app", "app");
     addTaggedProject("two/core", "core");
     addTaggedProject("one/net", "net");
-    const std::string in_app = commit("feat: a", "one/app/file.txt");
-    const std::string in_core = commit("feat: b", "two/core/file.txt");
-    const std::string in_net = commit("feat: c", "one/net/file.txt");
+    const std::string in_app = commit("feat: a", "one/app");
+    const std::string in_core = commit("feat: b", "two/core");
+    const std::string in_net = commit("feat: c", "one/net");
     const std::string before = snapshot();
 
     const Result dry_run = notch({"version", "--all", "--dry-run"});
@@ -605,8 +454,8 @@ TEST_F(WorkspaceVersionEndToEndTest, WhenTheLastFileCannotBeWrittenEveryFileIsRe
     const std::filesystem::path target = locked.write("core.toml", projectFileText("core", "0.1.0", "core@{version}"));
     work_.mkdir("core");
     std::filesystem::create_symlink(target, root() / "core/notch.toml");
-    commit("feat: a", "app/file.txt");
-    commit("feat: b", "core/file.txt");
+    commit("feat: a", "app");
+    commit("feat: b", "core");
     const std::string before = snapshot();
     std::filesystem::permissions(locked.path(), std::filesystem::perms::owner_write, std::filesystem::perm_options::remove);
 
@@ -635,8 +484,8 @@ TEST_F(WorkspaceVersionEndToEndTest, TwoProjectsInOneRepositoryAreReleasedInOneC
     addRepository("");
     addTaggedProject("app", "app");
     addTaggedProject("core", "core");
-    commit("feat: a", "app/file.txt");
-    const std::string last = commit("fix: b", "core/file.txt");
+    commit("feat: a", "app");
+    const std::string last = commit("fix: b", "core");
 
     const Result result = notch({"version", "--all", "--release"});
 
@@ -655,7 +504,7 @@ TEST_F(WorkspaceVersionEndToEndTest, OneProjectToReleaseGivesTheMessageWithItsTa
     addRepository("");
     addTaggedProject("app", "app");
     addTaggedProject("core", "core");
-    commit("feat: b", "core/file.txt");
+    commit("feat: b", "core");
 
     const Result result = notch({"version", "--all", "--release"});
 
@@ -671,9 +520,9 @@ TEST_F(WorkspaceVersionEndToEndTest, ProjectsInTwoRepositoriesGetACommitInEachAn
     addTaggedProject("one/app", "app");
     addTaggedProject("two/core", "core");
     addTaggedProject("one/net", "net");
-    commit("feat: a", "one/app/file.txt");
-    commit("feat: b", "two/core/file.txt");
-    commit("feat: c", "one/net/file.txt");
+    commit("feat: a", "one/app");
+    commit("feat: b", "two/core");
+    commit("feat: c", "one/net");
 
     const Result result = notch({"version", "--all", "--release"});
 
@@ -715,7 +564,7 @@ TEST_F(WorkspaceVersionEndToEndTest, AShallowSecondRepositoryRefusesTheWholeRele
     writeWorkspace(R"("one/app", "two")");
     addRepository("one");
     addTaggedProject("one/app", "app");
-    commit("feat: a", "one/app/file.txt");
+    commit("feat: a", "one/app");
     git_.dir().write("notch.toml", projectFileText("core", "0.1.0", "core@{version}"));
     git_.git({"add", "--", "notch.toml"});
     git_.commit("chore: add core");
@@ -735,7 +584,7 @@ TEST_F(WorkspaceVersionEndToEndTest, AnExistingNewTagRefusesTheWholeRelease) {
 
 TEST_F(WorkspaceVersionEndToEndTest, RunningAgainAfterARejectedCommitReleasesTheRest) {
     addThreeRepositories();
-    addHook("two", "pre-commit", "echo 'rejected by hook' >&2\nexit 1\n");
+    addRejectingHook("two");
     const std::string two_before = snapshot("two");
     const std::string three_before = snapshot("three");
 
@@ -771,8 +620,8 @@ TEST_F(WorkspaceVersionEndToEndTest, ThePrintedCommandFinishesAReleaseWhoseSecon
     addRepository("");
     addTaggedProject("app", "app");
     addTaggedProject("core", "core");
-    commit("feat: a", "app/file.txt");
-    commit("feat: b", "core/file.txt");
+    commit("feat: a", "app");
+    commit("feat: b", "core");
     // git can't have both the tag core@0.2.0 and one below that name.
     git("", {"tag", "core@0.2.0/blocker"});
 
@@ -801,7 +650,7 @@ TEST_F(WorkspaceVersionEndToEndTest, ASharedTagPatternInOneRepositoryIsRefused) 
     work_.write("app/notch.toml", "[project]\nname = \"app\"\nversion = \"0.1.0\"\n");
     work_.write("core/notch.toml", "[project]\nname = \"core\"\nversion = \"0.1.0\"\n");
     git("", {"add", "."});
-    commit("feat: start", "app/file.txt");
+    commit("feat: start", "app");
     const std::string before = snapshot();
 
     for (const std::string_view argument : {"--all", "app", "core"}) {
@@ -820,7 +669,7 @@ TEST_F(WorkspaceVersionEndToEndTest, OneTagPatternInSeparateRepositoriesIsFine) 
         addRepository(name);
         work_.write(name + "/notch.toml", "[project]\nname = \"" + name + "\"\nversion = \"0.1.0\"\n");
         git(name, {"add", "."});
-        commit("feat: start", name + "/file.txt");
+        commit("feat: start", name);
     }
 
     const Result result = notch({"version", "--all", "--release"});
@@ -834,7 +683,7 @@ TEST_F(WorkspaceVersionEndToEndTest, AChosenProjectOutsideAnyRepositoryStopsTheR
     writeWorkspace(R"("one/app", "loose")");
     addRepository("one");
     addTaggedProject("one/app", "app");
-    commit("feat: a", "one/app/file.txt");
+    commit("feat: a", "one/app");
     work_.write("loose/notch.toml", projectFileText("loose", "0.1.0", "loose@{version}"));
     const std::string before = snapshot();
 
