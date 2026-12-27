@@ -295,7 +295,7 @@ Decisions settle what its Contract leaves open.
     on a scratch Workspace with two Projects in one repository and one in another
 
   Windows and macOS are proven only by CI, once the branch is pushed.
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
