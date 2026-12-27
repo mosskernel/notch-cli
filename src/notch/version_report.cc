@@ -93,6 +93,7 @@ std::string escaped(char character) {
         default:
             break;
     }
+
     if (character >= 0x20) return std::string(1, character);
 
     constexpr std::string_view kDigits = "0123456789abcdef";
