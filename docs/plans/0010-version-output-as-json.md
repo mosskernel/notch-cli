@@ -119,7 +119,7 @@ The tests have no JSON parser: compare with exact text.
   refused Release (7), and without `release` a failed write (6) and a lost Version (3). `err` must equal that of
   the same run without `json`, once for a dry run with a skipped commit and once for a failed tag.
 - **Verify:** `notch run test -- -R '^(VersionCommand|VersionEndToEnd|ReleaseEndToEnd|RelationshipsEndToEnd)'`
-- [ ] Done
+- [x] Done
 
 ### B. A Workspace run reports as JSON
 
@@ -140,7 +140,7 @@ The tests have no JSON parser: compare with exact text.
   without `release` a failed write (6). `err`, summary lines included, must equal that of the same
   run without `json`.
 - **Verify:** `notch run test -- -R '^(WorkspaceVersion|RelationshipsEndToEnd)'`
-- [ ] Done
+- [x] Done
 
 ### C. The command line takes `--json`
 
@@ -153,7 +153,7 @@ The tests have no JSON parser: compare with exact text.
   names, `--json --json`, `--foo` after `--json`, and that stdout is empty for each usage error and for an
   invalid Project file.
 - **Verify:** `notch run test -- -R '^(Cli|WorkspaceCommand)'`
-- [ ] Done
+- [x] Done
 
 ## Integration
 
