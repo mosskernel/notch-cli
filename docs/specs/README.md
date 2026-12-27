@@ -11,4 +11,4 @@
 | [0007 Workspaces](0007-workspaces.md) | Implemented | Lets a developer run Targets across several Projects, in one git repository or many, and make a Target depend on one in another Project. |
 | [0008 Version several Projects](0008-version-several-projects.md) | Implemented | Lets a developer give each Project its own Version tags, and version or release every changed Project of a Workspace with `notch version --all`. |
 | [0009 Relationships between Projects](0009-relationships-between-projects.md) | Implemented | Lets a developer declare which Projects a Project bundles or uses, so that a bundled Project's new Version raises its bundler and a used Project's new major Version gives a warning. |
-| [0010 Version output as JSON](0010-version-output-as-json.md) | Accepted | Lets CI read what `notch version` did, or would do, from one JSON document with `notch version --json`. |
+| [0010 Version output as JSON](0010-version-output-as-json.md) | Implemented | Lets CI read what `notch version` did, or would do, from one JSON document with `notch version --json`. |

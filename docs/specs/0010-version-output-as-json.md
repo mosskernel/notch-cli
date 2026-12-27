@@ -1,6 +1,6 @@
 # 0010. Version output as JSON
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-27
 
 ## Problem
