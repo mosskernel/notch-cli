@@ -1526,6 +1526,21 @@ TEST_F(WorkspaceVersionJsonTest, ASharedTagPatternGivesNoDocument) {
     EXPECT_EQ(result.out, "");
 }
 
+TEST_F(WorkspaceVersionJsonTest, AChosenProjectOutsideAnyRepositoryGivesNoDocument) {
+    addTaggedMember(repository_, "app");
+    repository_.commit("feat: a", "app/file.txt");
+    const TempDir outside;
+    addMember(outside, "core", "core", "v{version}");
+
+    for (const VersionOptions &options : {kWrite, kRelease}) {
+        const Result result = runJson(options);
+
+        EXPECT_EQ(result.exit_code, kExitGit);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err, "notch: core: " + member("core").root.string() + " is not in a git repository\n");
+    }
+}
+
 TEST_F(WorkspaceVersionJsonTest, ARefusedReleaseGivesNoDocument) {
     addTaggedMember(repository_, "app");
     repository_.commit("feat: a", "app/file.txt");
