@@ -1,6 +1,6 @@
-// Tests of the command line for Workspaces, through run: usage errors and the
-// messages for a missing Workspace file, against real files in temporary
-// folders.
+// Tests of the command line for Workspaces, through run: usage errors, the
+// messages for a missing Workspace file and the names `notch version` takes,
+// against real files and git repositories in temporary folders.
 
 #include <filesystem>
 #include <sstream>
@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include "git_test_support.h"
 #include "notch/cli.h"
 #include "test_support.h"
 
@@ -236,6 +237,177 @@ TEST(WorkspaceCommandTest, CommandsThatNeedNoWorkspaceIgnoreAnInvalidOne) {
     EXPECT_EQ(build.exit_code, kExitOk);
     EXPECT_EQ(build.err, "> build: echo ran > marker.txt\n");
     EXPECT_TRUE(std::filesystem::exists(dir.path() / "app" / "marker.txt"));
+}
+
+// notch version: usage errors
+
+TEST(WorkspaceCommandTest, VersionWithAnUnknownOrRepeatedOptionIsAUsageError) {
+    const std::string message = "version takes only --all, --dry-run and --release as options, got ";
+
+    expectUsageError({"version", "--all", "--all"}, message + "'--all'");
+    expectUsageError({"version", "--all", "--release", "--all"}, message + "'--all'");
+    expectUsageError({"version", "--all", "--foo"}, message + "'--foo'");
+    expectUsageError({"version", "core", "--foo"}, message + "'--foo'");
+    expectUsageError({"version", "core", "--release", "app", "--release"}, message + "'--release'");
+    expectUsageError({"version", "--dry-run", "core", "--dry-run"}, message + "'--dry-run'");
+    expectUsageError({"version", "core", "--"}, message + "'--'");
+}
+
+TEST(WorkspaceCommandTest, VersionWithAnInvalidProjectNameIsAUsageError) {
+    for (const std::string_view name : {"2.0.0", "", "Core", "core/build", "_core", "a b"}) {
+        const std::string message = "version takes only project names, got '" + std::string(name) + "'";
+
+        expectUsageError({"version", name}, message);
+        expectUsageError({"version", "core", name}, message);
+        expectUsageError({"version", "--release", name}, message);
+        expectUsageError({"version", "--all", name}, message);
+    }
+}
+
+TEST(WorkspaceCommandTest, VersionWithAllAndNamesIsAUsageError) {
+    const std::string message = "version takes --all or project names, not both";
+
+    expectUsageError({"version", "--all", "core"}, message);
+    expectUsageError({"version", "core", "--all"}, message);
+    expectUsageError({"version", "core", "--dry-run", "--all", "--release", "app"}, message);
+}
+
+TEST(WorkspaceCommandTest, VersionReportsTheFirstBadArgumentBeforeAllWithNames) {
+    expectUsageError({"version", "--all", "core", "2.0.0", "--foo"}, "version takes only project names, got '2.0.0'");
+    expectUsageError({"version", "--all", "core", "--foo", "2.0.0"},
+                     "version takes only --all, --dry-run and --release as options, got '--foo'");
+}
+
+TEST(WorkspaceCommandTest, VersionChecksItsArgumentsBeforeLoadingTheWorkspace) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", kInvalidWorkspaceFile);
+    const ScopedCurrentPath current(dir.path());
+
+    EXPECT_EQ(runNotch({"version", "--all", "core"}).exit_code, kExitUsage);
+    EXPECT_EQ(runNotch({"version", "core", "2.0.0"}).exit_code, kExitUsage);
+}
+
+// notch version: finding the Workspace
+
+TEST(WorkspaceCommandTest, VersionWithAllOrNamesNeedsAWorkspaceFile) {
+    const TempDir dir;
+    // Neither run needs a current Project, so the invalid one isn't loaded.
+    dir.write("notch.toml", kInvalidFile);
+    const std::filesystem::path start = dir.mkdir("a/b");
+    const ScopedCurrentPath current(start);
+    const std::vector<std::vector<std::string_view>> command_lines = {
+            {"version", "--all"},
+            {"version", "--all", "--dry-run", "--release"},
+            {"version", "--release", "--all", "--dry-run"},
+            {"version", "core"},
+            {"version", "core", "2fast", "core"},
+            {"version", "--dry-run", "core", "--release", "app"},
+    };
+
+    for (const std::vector<std::string_view> &command_line : command_lines) {
+        const Result result = runNotch(command_line);
+
+        EXPECT_EQ(result.exit_code, kExitProject) << command_line.back();
+        EXPECT_EQ(result.out, "") << command_line.back();
+        EXPECT_EQ(result.err, notFoundFrom(start)) << command_line.back();
+    }
+}
+
+TEST(WorkspaceCommandTest, VersionWithFileSearchesTheWorkspaceFromItsFolder) {
+    const TempDir dir;
+    const std::filesystem::path folder = dir.mkdir("work/app");
+    const ScopedCurrentPath current(dir.mkdir("elsewhere"));
+    const std::string file = (folder / "notch.toml").string();
+
+    EXPECT_EQ(runNotch({"--file", file, "version", "--all"}).err, notFoundFrom(folder));
+    EXPECT_EQ(runNotch({"--file", file, "version", "core"}).err, notFoundFrom(folder));
+}
+
+TEST(WorkspaceCommandTest, VersionWithAllOrNamesPrintsTheDiagnosticsOfAnInvalidWorkspaceFile) {
+    const TempDir dir;
+    const std::string file = dir.write("notch-workspace.toml", kInvalidWorkspaceFile).string();
+    const ScopedCurrentPath current(dir.path());
+
+    for (const std::string_view argument : {"--all", "core"}) {
+        const Result result = runNotch({"version", argument});
+
+        EXPECT_EQ(result.exit_code, kExitProject) << argument;
+        EXPECT_EQ(result.out, "") << argument;
+        EXPECT_TRUE(result.err.starts_with(file + ":1:")) << result.err;
+    }
+}
+
+// notch version: names
+
+TEST(WorkspaceCommandTest, VersionReportsEachUnknownProjectOnceInTheGivenOrder) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\"]\n");
+    dir.write("app/notch.toml", kBuildFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"version", "zip", "demo", "nope", "--release", "zip"});
+
+    EXPECT_EQ(result.exit_code, kExitUsage);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: unknown project 'zip'\nnotch: unknown project 'nope'\n");
+}
+
+// The Workspace has one Project, without a releasable commit.
+TEST(WorkspaceCommandTest, VersionWithAllOrAKnownNameRunsInTheWorkspace) {
+    const TestRepository repository;
+    repository.dir().write("notch-workspace.toml", "[workspace]\nmembers = [\"app\"]\n");
+    repository.dir().write("app/notch.toml", kBuildFile);
+    repository.git({"add", "."});
+    repository.commit("chore: start", "app/file.txt");
+    const std::string file = (repository.dir().path() / "app" / "notch.toml").string();
+    const TempDir elsewhere;
+    const std::vector<std::vector<std::string_view>> arguments = {
+            {"version", "--all"},
+            {"version", "demo"},
+            {"version", "demo", "--release", "demo"},
+            {"version", "--dry-run", "--all"},
+    };
+
+    for (const std::vector<std::string_view> &command_line : arguments) {
+        std::vector<std::string_view> with_file = {"--file", file};
+        with_file.insert(with_file.end(), command_line.begin(), command_line.end());
+
+        const ScopedCurrentPath outside(elsewhere.path());
+        const Result from_file = runNotch(with_file);
+        const ScopedCurrentPath top(repository.dir().path());
+        const Result from_folder = runNotch(command_line);
+
+        EXPECT_EQ(from_file.exit_code, kExitNothingToRelease) << from_file.err;
+        EXPECT_EQ(from_file.out, "");
+        EXPECT_EQ(from_folder.exit_code, kExitNothingToRelease) << from_folder.err;
+        EXPECT_EQ(from_folder.out, "");
+    }
+}
+
+TEST(WorkspaceCommandTest, VersionWithAllInAWorkspaceWithoutMembersHasNothingToRelease) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[workspace]\nmembers = []\n");
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"version", "--all"});
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease) << result.err;
+    EXPECT_EQ(result.out, "");
+}
+
+TEST(WorkspaceCommandTest, PlainVersionIgnoresAnInvalidWorkspaceFile) {
+    const TestRepository repository;
+    repository.dir().write("notch-workspace.toml", kInvalidWorkspaceFile);
+    repository.dir().write("app/notch.toml", kBuildFile);
+    repository.git({"add", "."});
+    repository.commit("feat: start", "app/file.txt");
+    const ScopedCurrentPath current(repository.dir().path() / "app");
+
+    const Result result = runNotch({"version", "--dry-run"});
+
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_TRUE(result.out.starts_with("1.0.0 -> 1.1.0\n")) << result.out;
+    EXPECT_EQ(result.err, "");
 }
 
 }  // namespace

@@ -5,6 +5,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "notch/project.h"
 #include "notch/qualified_name.h"
@@ -12,11 +13,11 @@
 namespace notch {
 namespace {
 
-// Adds problem to selection, unless it already has it.
-void addProblem(Selection &selection, const std::string &problem) {
-    if (std::ranges::find(selection.problems, problem) != selection.problems.end()) return;
+// Adds problem to problems, unless it is already there.
+void addProblem(std::vector<std::string> &problems, const std::string &problem) {
+    if (std::ranges::find(problems, problem) != problems.end()) return;
 
-    selection.problems.push_back(problem);
+    problems.push_back(problem);
 }
 
 }  // namespace
@@ -31,9 +32,9 @@ Selection selectTargets(std::span<const std::string_view> names, std::string_vie
         if (project != nullptr && project->targets.contains(target->target)) {
             selection.targets.push_back(*target);
         } else if (is_qualified && target && project == nullptr) {
-            addProblem(selection, "unknown project '" + target->project + "'");
+            addProblem(selection.problems, "unknown project '" + target->project + "'");
         } else {
-            addProblem(selection, "unknown target '" + std::string(name) + "'");
+            addProblem(selection.problems, "unknown target '" + std::string(name) + "'");
         }
     }
 
@@ -53,15 +54,28 @@ Selection selectFromAll(std::span<const std::string_view> names, std::span<const
         }
 
         if (!found) {
-            addProblem(selection, "no project in the workspace has target '" + target + "'");
+            addProblem(selection.problems, "no project in the workspace has target '" + target + "'");
         }
     }
 
     return selection;
 }
 
-ProjectSelection selectProjects(std::span<const std::string_view> /*names*/, std::span<const Project> /*projects*/) {
-    return {};
+ProjectSelection selectProjects(std::span<const std::string_view> names, std::span<const Project> projects) {
+    ProjectSelection selection;
+    for (const Project &project : projects) {
+        if (!names.empty() && std::ranges::find(names, project.name) == names.end()) continue;
+
+        selection.projects.push_back(&project);
+    }
+
+    for (const std::string_view name : names) {
+        if (projectNamed(projects, name) != nullptr) continue;
+
+        addProblem(selection.problems, "unknown project '" + std::string(name) + "'");
+    }
+
+    return selection;
 }
 
 }  // namespace notch
