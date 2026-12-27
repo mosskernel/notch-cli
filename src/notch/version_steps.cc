@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -118,12 +119,17 @@ FileUpdate changelogUpdate(const Project &project, std::string_view section) {
     }
 }
 
-// The Project file with new_version. Throws FileError, and ProjectError when
-// the file no longer holds a Version.
-FileUpdate projectFileUpdate(const Project &project, std::string_view new_version) {
+// The Project file with pending's Version and recorded Versions. Throws
+// FileError, and ProjectError when the file no longer holds one of those.
+FileUpdate projectFileUpdate(const Project &project, const PendingVersion &pending) {
+    std::map<std::string, std::string> recorded_versions;
+    for (const BundledVersion &bundled : pending.raised) {
+        recorded_versions[bundled.name] = bundled.current;
+    }
+
     try {
         const std::string before = readFile(project.file);
-        return {project.file, before, withVersion(before, new_version), writeTarget(project.file)};
+        return {project.file, before, withVersion(before, pending.version, recorded_versions), writeTarget(project.file)};
     } catch (const std::system_error &error) {
         throw FileError(project.file, error);
     }
@@ -179,8 +185,8 @@ std::optional<std::string> releaseRefusal(const std::filesystem::path &git, cons
 }
 
 std::optional<PendingVersion> workOutVersion(const std::filesystem::path &git, const Project &project,
-                                             std::string_view date, bool report_skipped, std::string_view prefix,
-                                             std::ostream &err) {
+                                             std::span<const BundledVersion> /*bundled*/, std::string_view date,
+                                             bool report_skipped, std::string_view prefix, std::ostream &err) {
     const History history = readHistory(git, project);
     if (!history.since) {
         warnAboutMissingTag(git, project, prefix, err);
@@ -194,11 +200,11 @@ std::optional<PendingVersion> workOutVersion(const std::filesystem::path &git, c
     }
 
     const std::string version = nextVersion(project.version, bump);
-    return PendingVersion{version, versionTag(project.tag_pattern, version), changelogSection(version, date, commits)};
+    return PendingVersion{version, versionTag(project.tag_pattern, version), changelogSection(version, date, commits), {}};
 }
 
 std::vector<FileUpdate> fileUpdates(const Project &project, const PendingVersion &pending) {
-    return {changelogUpdate(project, pending.section), projectFileUpdate(project, pending.version)};
+    return {changelogUpdate(project, pending.section), projectFileUpdate(project, pending)};
 }
 
 int writeUpdates(std::span<const FileUpdate> updates, WriteFailure on_failure, const FileWriter &write_file,

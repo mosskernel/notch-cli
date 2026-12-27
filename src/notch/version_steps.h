@@ -22,6 +22,7 @@
 
 #include "notch/project.h"
 #include "notch/version_command.h"
+#include "notch/versioning.h"
 
 namespace notch {
 
@@ -43,15 +44,30 @@ struct PendingVersion {
     std::string version;  // the new Version
     std::string tag;      // its Version tag, from the Project's Tag pattern
     std::string section;  // its Changelog section
+
+    // The bundled Projects whose recorded Version is lower than their current one,
+    // by compareVersions, sorted by name. The Project file gets current as the
+    // recorded Version of each, and section names them. May be empty.
+    std::vector<BundledVersion> raised;
 };
 
-// Works out project's next Version from the commits since its Version tag that
-// change a path under its root, without those of nested Projects. Every commit
-// counts when the Version tag names no commit. date is the Changelog section's
-// date, as YYYY-MM-DD. Writes no file.
+// Works out project's next Version from two things: the commits since its Version
+// tag that change a path under its root, without those of nested Projects, and the
+// Projects it bundles. Every commit counts when the Version tag names no commit.
+// date is the Changelog section's date, as YYYY-MM-DD. Writes no file.
 //
-// Returns std::nullopt when no commit asks for a Bump. Prints to err, in this
-// order, each line starting with prefix:
+// bundled holds every Project that project bundles, sorted by name, also those
+// whose recorded Version is equal to the current one or ahead of it. The caller
+// has worked out each one's current Version. It is empty when project bundles
+// none, and when there is no Workspace to look them up in; project.bundles itself
+// is not read.
+//
+// The Bump is the highest level that a commit asks for, by bumpFor, or a bundled
+// Project, by bumpBetween its recorded and its current Version. The section lists
+// the commits and the raised ones.
+//
+// Returns std::nullopt when neither a commit nor a bundled Project asks for a
+// Bump. Prints to err, in this order, each line starting with prefix:
 //
 //  1. When the Tag pattern isn't v{version}, its tag for the current Version
 //     names no commit and v<Version> does, the missing tag warning: "warning: no
@@ -61,14 +77,19 @@ struct PendingVersion {
 //  2. With report_skipped, "skipping <hash7>: not a Conventional Commit: <first
 //     line>" for each commit that doesn't parse. Without it, such commits are
 //     skipped silently.
-//  3. When it returns std::nullopt, "no releasable commits since <tag>", or
+//  3. By name, one line for each of bundled whose recorded Version differs from
+//     the current one by compareVersions: "bundles <name> <recorded> ->
+//     <current>" when it is lower, which makes it one of raised, and "warning:
+//     records <name> <recorded>, but <name> is at <current>" when it is ahead.
+//     One that is ahead asks for no Bump and is never raised.
+//  4. When it returns std::nullopt, "no releasable commits since <tag>", or
 //     "... since the first commit" when the Version tag names no commit.
 //
-// project.root must be in a repository with commits. Doesn't check whether the
-// new tag exists. Throws GitError.
+// Doesn't check whether the new tag exists. Throws GitError when a git command
+// fails, also when project.root is in no repository or in one without commits.
 std::optional<PendingVersion> workOutVersion(const std::filesystem::path &git, const Project &project,
-                                             std::string_view date, bool report_skipped, std::string_view prefix,
-                                             std::ostream &err);
+                                             std::span<const BundledVersion> bundled, std::string_view date,
+                                             bool report_skipped, std::string_view prefix, std::ostream &err);
 
 // One of the two files of a Project that get the new Version.
 struct FileUpdate {
@@ -88,11 +109,13 @@ public:
 };
 
 // The updates that give project its pending Version: the Changelog with the
-// section added, then the Project file with the new Version. A missing Changelog
-// is created. Reads both files and writes nothing.
+// section added, then the Project file with the new Version and, for each of
+// pending.raised, its current Version as the recorded one. A missing Changelog is
+// created. Reads both files and writes nothing.
 //
 // Throws FileError when a file can't be read, and ProjectError, as withVersion
-// does, when the Project file no longer holds a Version.
+// does, when the Project file no longer holds a Version or one of the recorded
+// Versions to change.
 std::vector<FileUpdate> fileUpdates(const Project &project, const PendingVersion &pending);
 
 // What writeUpdates does with the files it has written when a later one fails.

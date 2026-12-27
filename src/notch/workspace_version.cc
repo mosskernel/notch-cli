@@ -181,7 +181,7 @@ int workOutVersions(const std::filesystem::path &git, std::span<const Project *c
     ProblemReport problems(err);
     for (const Project *project : chosen) {
         try {
-            std::optional<PendingVersion> version = workOutVersion(git, *project, date, report_skipped,
+            std::optional<PendingVersion> version = workOutVersion(git, *project, {}, date, report_skipped,
                                                                    "notch: " + project->name + ": ", err);
             if (version) {
                 pending.push_back({project, *std::move(version), {}});

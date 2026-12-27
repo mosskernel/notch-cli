@@ -43,7 +43,7 @@ int runVersionSteps(const Project &project, const VersionOptions &options, std::
         if (refusal) return refuseRelease(*refusal, err);
     }
 
-    const std::optional<PendingVersion> pending = workOutVersion(git, project, date, options.dry_run, kPrefix, err);
+    const std::optional<PendingVersion> pending = workOutVersion(git, project, {}, date, options.dry_run, kPrefix, err);
     if (!pending) return kExitNothingToRelease;
     if (options.release && tagExists(git, project.root, pending->tag)) return refuseRelease("tag " + pending->tag + " already exists", err);
 

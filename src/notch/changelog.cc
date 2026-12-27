@@ -89,7 +89,8 @@ std::string_view missingNewlines(std::string_view text) {
 }  // namespace
 
 std::string changelogSection(std::string_view version, std::string_view date,
-                             std::span<const ConventionalCommit> commits) {
+                             std::span<const ConventionalCommit> commits,
+                             std::span<const BundledVersion> /*bundled*/) {
     std::string breaking;
     std::map<std::string, std::string, std::less<>> entries_by_type;
     for (const ConventionalCommit &commit : commits) {

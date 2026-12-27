@@ -1004,7 +1004,7 @@ TEST_F(VersionCommandTagPatternTest, BothLinesOfTheWarningStartWithThePrefix) {
     repository_.tag("v1.2.0");
     std::ostringstream err;
 
-    workOutVersion(findGit(), project(), kDate, false, "notch: core: ", err);
+    workOutVersion(findGit(), project(), {}, kDate, false, "notch: core: ", err);
 
     EXPECT_EQ(err.str(),
               "notch: core: warning: no tag core@1.2.0, but v1.2.0 exists; counting every commit\n"
