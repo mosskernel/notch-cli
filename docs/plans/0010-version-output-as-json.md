@@ -2,7 +2,7 @@
 
 - **Spec:** [0010](../specs/0010-version-output-as-json.md)
 - **Branch:** `feat/version-json`
-- **Status:** Approved
+- **Status:** In progress
 
 ## Tree
 
