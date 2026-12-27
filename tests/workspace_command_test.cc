@@ -4,8 +4,6 @@
 // repositories in temporary folders.
 
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -16,6 +14,7 @@
 
 #include "git_test_support.h"
 #include "notch/cli.h"
+#include "notch/files.h"
 #include "test_support.h"
 
 namespace notch {
@@ -64,12 +63,6 @@ std::string notFoundFrom(const std::filesystem::path &start) {
 std::string uncheckedWarning(const std::filesystem::path &root) {
     return "notch: warning: no notch-workspace.toml found in " + root.string() +
            " or its parents; not checking bundled and used projects\n";
-}
-
-std::string readFile(const std::filesystem::path &file) {
-    std::ifstream stream(file, std::ios::binary);
-
-    return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
 }
 
 // Writes the Projects types and api, the latter with the tables in relationships,
