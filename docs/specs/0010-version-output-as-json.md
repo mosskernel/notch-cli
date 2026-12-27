@@ -186,6 +186,15 @@ renaming a key, or changing its type or meaning, is a breaking change.
 - **Assumption:** keys are in snake_case, like `depends_on` in the Project file.
 - **Assumption:** a failed write without `--release` gives no document. A Workspace run
   restores every file, and for one Project stderr names the file that was written.
+- **`folder` has symlinks resolved**, as the current folder does. So it is `.` whenever the two
+  are the same folder on disk, but a Member reached through a symlink gives the folder that the
+  link leads to. It is also absolute when the current folder can't be read.
+- **Each invalid byte gives one U+FFFD**: every byte that isn't part of a valid UTF-8 sequence.
+  Overlong forms, surrogates and code points above U+10FFFF are invalid.
+- **The document has no spaces between tokens.** Control characters below U+0020 are escaped, as
+  `\n`, `\t` or `\u001b`; `/` and characters outside ASCII are not.
+- **On Windows the document ends with `\r\n`**, like every line notch prints there. JSON readers
+  skip it.
 - **Known limitation:** a folder whose name isn't valid UTF-8 can't be given exactly.
 
 ## Acceptance criteria
