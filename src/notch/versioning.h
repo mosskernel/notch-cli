@@ -5,6 +5,7 @@
 // function here is pure: it reads no files, runs no programs and has no
 // clock.
 
+#include <compare>
 #include <optional>
 #include <span>
 #include <string>
@@ -66,6 +67,38 @@ Bump bumpFor(const ConventionalCommit &commit);
 //
 // Throws std::invalid_argument when bump is kNone.
 std::string nextVersion(std::string_view version, Bump bump);
+
+// Compares two Versions by SemVer precedence: less when left comes before right.
+// Both must be valid SemVer strings without a leading "v". Numbers of any length
+// work.
+//
+// The major, minor and patch numbers are compared as numbers, in that order.
+// When they are equal, a Version with a prerelease comes before the one without.
+// Two prereleases are compared by their dot-separated identifiers, from left to
+// right: numeric ones as numbers, others by their ASCII characters, and a
+// numeric one comes before any other. When all are equal, the one with fewer
+// identifiers comes first. Build metadata doesn't count, so 1.0.0+a and 1.0.0+b
+// are equivalent.
+std::weak_ordering compareVersions(std::string_view left, std::string_view right);
+
+// The level that a bundled Project asks its bundler for, when from is its
+// recorded Version and to its current one. Both must be valid SemVer strings
+// without a leading "v". Numbers of any length work. The first of these that
+// applies:
+// - kNone when to isn't later than from by compareVersions, so also when only the
+//   build metadata differs;
+// - kMajor when to has a higher major number;
+// - kMinor when to has a higher minor number;
+// - kPatch otherwise: to has a higher patch number, or the same numbers and only
+//   a later prerelease, as in 1.0.0-rc.1 -> 1.0.0.
+// Prereleases don't change the level of a higher number: 1.4.0 -> 2.0.0-rc.1 is
+// kMajor.
+Bump bumpBetween(std::string_view from, std::string_view to);
+
+// The major number of version, as text: "2" for "2.0.0-rc.1". version must be a
+// valid SemVer string without a leading "v". The result has no leading zero, so
+// two major Versions are the same exactly when their texts are.
+std::string majorVersion(std::string_view version);
 
 // The name of the Version tag for version: tag_pattern with version in place of
 // {version}. tag_pattern must be a valid Tag pattern, as in Project::tag_pattern,
