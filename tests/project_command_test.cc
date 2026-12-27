@@ -328,6 +328,38 @@ TEST(ProjectCommandTest, ATagPatternIsPrintedAfterTheVersion) {
     }
 }
 
+TEST(ProjectCommandTest, RelationshipsArePrintedAfterTheDescriptionInNameOrder) {
+    const TempDir dir;
+    dir.write("notch.toml", std::string(kMinimalFile) +
+                                    "description = \"Admin pages\"\n"
+                                    "[project.uses]\nauth = \"3\"\napi = \"1\"\n"
+                                    "[project.bundles]\ntypes = \"1.2.0\"\n");
+
+    const Result result = runProjectIn(dir.path());
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(result.out.starts_with(
+            "name: demo\n"
+            "version: 1.0.0\n"
+            "description: Admin pages\n"
+            "bundles: types 1.2.0\n"
+            "uses: api 1, auth 3\n"
+            "root: "))
+            << result.out;
+    EXPECT_EQ(result.err, "");
+}
+
+TEST(ProjectCommandTest, EmptyRelationshipTablesPrintNothing) {
+    const TempDir dir;
+    dir.write("notch.toml", std::string(kMinimalFile) + "[project.bundles]\n[project.uses]\n");
+
+    const Result result = runProjectIn(dir.path());
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(result.out.starts_with("name: demo\nversion: 1.0.0\nroot: ")) << result.out;
+    EXPECT_EQ(result.err, "");
+}
+
 TEST(ProjectCommandTest, ValidTargetNamesAreAccepted) {
     const TempDir dir;
     dir.write("notch.toml", std::string(kMinimalFile) +

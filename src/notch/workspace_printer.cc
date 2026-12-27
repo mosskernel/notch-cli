@@ -16,6 +16,22 @@ std::string padded(const std::string &text, std::size_t width) {
     return text + std::string(width - text.size(), ' ');
 }
 
+// Returns what follows the folder on project's line, such as
+// "  (bundles types 1.2.0; uses api 1, auth 3)"; empty without relationships.
+std::string relationshipSuffix(const Project &project) {
+    if (project.bundles.empty() && project.uses.empty()) return "";
+
+    std::string text;
+    if (!project.bundles.empty()) {
+        text += "bundles " + relationshipList(project.bundles);
+    }
+    if (!project.uses.empty()) {
+        text += (text.empty() ? "uses " : "; uses ") + relationshipList(project.uses);
+    }
+
+    return "  (" + text + ")";
+}
+
 void printProjects(const Workspace &workspace, std::ostream &out) {
     if (workspace.projects.empty()) {
         out << "projects: none\n";
@@ -34,7 +50,7 @@ void printProjects(const Workspace &workspace, std::ostream &out) {
         // Gives "." for the Workspace root itself.
         const std::string folder = project.root.lexically_relative(workspace.root).generic_string();
 
-        out << "  " << padded(project.name, name_width) << "  " << padded(project.version, version_width) << "  " << folder << '\n';
+        out << "  " << padded(project.name, name_width) << "  " << padded(project.version, version_width) << "  " << folder << relationshipSuffix(project) << '\n';
         printTargetLines(project, "    ", out);
     }
 }
