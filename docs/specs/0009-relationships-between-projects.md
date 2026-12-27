@@ -253,6 +253,31 @@ for the Workspace from the Project root, before it runs git:
 - **Known limitation:** when git can't read an unchosen bundled Project's history, notch
   can't tell whether it has something to release, and leaves that notice out.
 - **Known limitation:** an older notch reports the two new tables as unknown keys.
+- **Reading, one entry with several problems:** a name and its value are checked
+  separately, so both can be reported. For the name only the first of these is: invalid,
+  the Project itself, in both tables.
+- **Reading, stages 4 and 5:** the new problems are sorted in with those of `depends_on`, by
+  Member order, then position.
+- **Reading, the lines of one Project in step 4** come in this order: the missing tag warning,
+  skipped commits, then a line for each recorded Version that is raised or ahead, by name.
+  `no releasable commits` comes last, and only when no bundled Project asks for a Bump either.
+- **Reading, the notices** come in the order of the table: something to release, still bundles,
+  then uses. Each kind goes by the Member order of `<project>`, then by `<name>`, with one line
+  for each pair.
+- **Reading, "has something to release":** the Project's own commits or its recorded Versions ask
+  for a Bump, given the current Versions in this run. If `types` has a `feat` waiting and `sdk`
+  bundles it through `api`, `notch version sdk` therefore names `types` but not `api`.
+- **Reading, a git failure in step 4** for a chosen Project ends the run with exit 5 after the
+  lines of every Project, without notices. Its bundlers are compared with the Version in its
+  Project file.
+- **Reading, a shared Tag pattern** is still checked only by Workspace runs with `--all` or
+  names, also when plain `notch version` reads the Workspace.
+- **Reading, a recorded Version that is gone** from the Project file when notch writes it is
+  handled like a Version that is gone, exit 3:
+  `cannot set the version: the Project file has no project.bundles.<name> string`.
+- **Reading, the order of repositories** follows the relationships of every Member in the
+  repositories to release, also through a chain of those repositories. The `would` lines of a dry run have the
+  same order. Repositories in a longer loop count as bundling from each other.
 
 ## Acceptance criteria
 
