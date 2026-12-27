@@ -2,7 +2,7 @@
 
 - **Spec:** [0009](../specs/0009-relationships-between-projects.md)
 - **Branch:** `feat/project-relationships`
-- **Status:** Draft
+- **Status:** Approved
 
 ## Tree
 
@@ -241,14 +241,15 @@ and report it.
 - **Needs:** core
 - **Owns:** `src/notch/workspace_version.cc`, `tests/workspace_version_test.cc`
 - **Brief:** Reorder the result of `groupByRepository`, which step 8 and the `would` lines of a dry run
-  both follow. Between the repositories to release, one leads to another when a Member in it, chosen or not,
-  bundles one in the other. A repository waits for each one it leads to, directly or through others,
+  both follow. Between the repositories to release, one leads to another when a Project in it that gets a new
+  Version bundles one in the other that gets one too. A repository waits for each one it leads to, directly or through others,
   unless that one also leads back to it. Repeatedly take the first repository, by first chosen
   Member, that waits for none of those left. Steps 1 to 3 keep their order.
 
   Give both Projects a commit of their own in the tests, so they don't need E. Cover: a bundler that
   comes first in Member order; a chain over three repositories; two that bundle from each other, and a third
-  that bundles from one of them; repositories without a relationship; the first Release failing,
+  that bundles from one of them; two that would bundle from each other only through a Project without a
+  new Version; repositories without a relationship; the first Release failing,
   which leaves the bundler's repository untouched and gives both summary lines; the order of the dry run.
 - **Verify:** `notch run test -- -R '^WorkspaceVersionTest'`
 - [ ] Done

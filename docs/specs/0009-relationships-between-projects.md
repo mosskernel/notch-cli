@@ -183,8 +183,9 @@ They are printed in every run that reaches step 4, also with `--dry-run` and whe
 there is nothing to release. They never change the exit code.
 
 **Step 8** (Release) takes repositories in a new order: one that holds a bundled
-Project comes before one that holds its bundler. Otherwise, and when two repositories
-bundle from each other, the order stays that of their first chosen Member.
+Project comes before one that holds its bundler. Only Projects that get a new Version in the
+run count. Otherwise, and when two repositories bundle from each other, the order stays
+that of their first chosen Member.
 
 **Plain `notch version`** in a Project with an entry in `bundles` or `uses` searches
 for the Workspace from the Project root, before it runs git:
@@ -275,9 +276,12 @@ for the Workspace from the Project root, before it runs git:
 - **Reading, a recorded Version that is gone** from the Project file when notch writes it is
   handled like a Version that is gone, exit 3:
   `cannot set the version: the Project file has no project.bundles.<name> string`.
-- **Reading, the order of repositories** follows the relationships of every Member in the
-  repositories to release, also through a chain of those repositories. The `would` lines of a dry run have the
-  same order. Repositories in a longer loop count as bundling from each other.
+- **Only Projects that get a new Version order the repositories.** A relationship of any other
+  Project could make two repositories seem to bundle from each other, and `api` could then
+  be released before `types`.
+- **Reading, the order of repositories** also follows a chain of the repositories to release. The
+  `would` lines of a dry run have the same order. Repositories in a longer loop count as
+  bundling from each other.
 
 ## Acceptance criteria
 
