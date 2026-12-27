@@ -47,10 +47,11 @@ constexpr std::string_view kUsage =
         "                      --all runs them in every project of the workspace;\n"
         "                      arguments after -- go to the target's last step\n"
         "  workspace           print the Workspace as notch understands it\n"
-        "  version [--all] [--dry-run] [--release] [<project>...]\n"
+        "  version [--all] [--dry-run] [--json] [--release] [<project>...]\n"
         "                      bump the Version from Conventional Commits;\n"
         "                      <project>... or --all versions those projects, or\n"
         "                      every project, of the workspace;\n"
+        "                      --json prints the result as JSON;\n"
         "                      --release also commits and tags\n";
 
 int usageError(std::string_view message, std::ostream &err) {
@@ -339,10 +340,12 @@ std::optional<VersionRequest> parseVersionRequest(std::span<const std::string_vi
             request.all = true;
         } else if (arg == "--dry-run" && !request.options.dry_run) {
             request.options.dry_run = true;
+        } else if (arg == "--json" && !request.options.json) {
+            request.options.json = true;
         } else if (arg == "--release" && !request.options.release) {
             request.options.release = true;
         } else if (arg.starts_with('-')) {
-            return fail("version takes only --all, --dry-run and --release as options, got '" + std::string(arg) + "'");
+            return fail("version takes only --all, --dry-run, --json and --release as options, got '" + std::string(arg) + "'");
         } else if (!isValidProjectName(arg)) {
             return fail("version takes only project names, got '" + std::string(arg) + "'");
         } else {
@@ -408,7 +411,7 @@ int runChosenVersions(const std::optional<std::filesystem::path> &file, const Ve
     return runWorkspaceVersion(*workspace, selection.projects, request.options, *date, writeFileAtomically, out, err);
 }
 
-// Runs `notch version [--all] [--dry-run] [--release] [<project>...]`: checks
+// Runs `notch version [--all] [--dry-run] [--json] [--release] [<project>...]`: checks
 // args, then versions the current Project or, with --all or names, Projects of
 // the Workspace.
 int runVersionSubcommand(const std::optional<std::filesystem::path> &file, std::span<const std::string_view> args,
