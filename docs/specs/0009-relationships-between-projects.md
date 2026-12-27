@@ -287,73 +287,73 @@ for the Workspace from the Project root, before it runs git:
 
 Project file:
 
-- [ ] Both tables load as regular tables, inline tables and dotted keys. Empty and
+- [x] Both tables load as regular tables, inline tables and dotted keys. Empty and
       absent tables change nothing.
-- [ ] Each problem in the first table above gives its message at its position and exit 3,
+- [x] Each problem in the first table above gives its message at its position and exit 3,
       and several are all reported. For `uses`, `"0"` and `"12"` are valid, and `""`,
       `"01"`, `"1.2"`, `"^1"` and `"-1"` are not.
-- [ ] An unknown name in either table, and bundle cycles of two and three Projects, give
+- [x] An unknown name in either table, and bundle cycles of two and three Projects, give
       their message and exit 3. Two Projects that use each other are valid.
-- [ ] `notch project` and `notch workspace` print the relationships as above, and print
+- [x] `notch project` and `notch workspace` print the relationships as above, and print
       exactly what they did before for Projects without any.
 
 Bundles:
 
-- [ ] With `api` bundling `types` and having no commits, a `fix`, a `feat` and a breaking
+- [x] With `api` bundling `types` and having no commits, a `fix`, a `feat` and a breaking
       change in `types` give `api` a patch, minor and major Bump under `--all`.
-- [ ] With a `feat` in `api` and a `fix` in `types`, `api` gets a minor Bump. With a `fix` in
+- [x] With a `feat` in `api` and a `fix` in `types`, `api` gets a minor Bump. With a `fix` in
       `api` and a `feat` in `types`, also a minor one.
-- [ ] A `docs` commit in `types` gives neither a Bump.
-- [ ] When `sdk` bundles `api` and `api` bundles `types`, a `feat` in `types` gives all three a
+- [x] A `docs` commit in `types` gives neither a Bump.
+- [x] When `sdk` bundles `api` and `api` bundles `types`, a `feat` in `types` gives all three a
       minor Bump, whatever their Member order. Output stays in Member order.
-- [ ] After `types` was released alone twice, 1.2.0 -> 1.2.1 -> 1.3.0, `notch version --all`
+- [x] After `types` was released alone twice, 1.2.0 -> 1.2.1 -> 1.3.0, `notch version --all`
       gives `api` one minor Bump and records 1.3.0. This also holds when `types` has its
       own repository.
-- [ ] Each row of the level table gives its level.
-- [ ] Only the values of the Version and of the raised recorded Versions change in the
+- [x] Each row of the level table gives its level.
+- [x] Only the values of the Version and of the raised recorded Versions change in the
       Project file. Comments, spacing and line endings stay.
-- [ ] `api`'s Changelog section ends with the `Bundled projects` group, and holds only that
+- [x] `api`'s Changelog section ends with the `Bundled projects` group, and holds only that
       group when `api` has no commits.
-- [ ] Running `notch version --all --release` again exits 4.
-- [ ] A recorded Version that is ahead gives its warning, no Bump, and stays, also when
+- [x] Running `notch version --all --release` again exits 4.
+- [x] A recorded Version that is ahead gives its warning, no Bump, and stays, also when
       `api` gets a new Version from its own commits.
-- [ ] `--dry-run` prints the same lines and changes no file.
+- [x] `--dry-run` prints the same lines and changes no file.
 
 Uses:
 
-- [ ] A minor or patch Version of `api` gives `web` no Bump and no warning.
-- [ ] A new major Version of `api` gives the warning and leaves `web`'s files alone. It comes
+- [x] A minor or patch Version of `api` gives `web` no Bump and no warning.
+- [x] A new major Version of `api` gives the warning and leaves `web`'s files alone. It comes
       back on later runs that choose `api` or `web`, also when they exit 4, and stops once
       `web` declares the new major Version.
-- [ ] A declared major Version above the current one gives the warning too.
-- [ ] A run that chooses neither `api` nor `web` gives no warning.
+- [x] A declared major Version above the current one gives the warning too.
+- [x] A run that chooses neither `api` nor `web` gives no warning.
 
 Chosen Projects:
 
-- [ ] `notch version types` leaves `api`'s files alone and prints the "still bundles" notice.
+- [x] `notch version types` leaves `api`'s files alone and prints the "still bundles" notice.
       `notch version types api` versions both, without the notice.
-- [ ] `notch version api`, with a `feat` waiting in `types`, leaves `types` alone, doesn't
+- [x] `notch version api`, with a `feat` waiting in `types`, leaves `types` alone, doesn't
       raise `api` for it, and prints the "has something to release" notice. The same
       notice appears for `notch version sdk` in the chain above.
 
 One Project:
 
-- [ ] After `types` was released, `notch version` in `api` gives the same Version, files and
+- [x] After `types` was released, `notch version` in `api` gives the same Version, files and
       Changelog as `notch version api`, and stdout is `1.4.0 -> 1.5.0`.
-- [ ] Without a Workspace file it prints the warning, counts only `api`'s own commits and
+- [x] Without a Workspace file it prints the warning, counts only `api`'s own commits and
       keeps the recorded Version. Without such commits it exits 4.
-- [ ] With an invalid Workspace, or one that `api` is no Member of, it exits 3 and writes
+- [x] With an invalid Workspace, or one that `api` is no Member of, it exits 3 and writes
       nothing.
-- [ ] In a Project without relationships, `notch version` works below an invalid Workspace
+- [x] In a Project without relationships, `notch version` works below an invalid Workspace
       file, and its output doesn't change.
 
 Releases:
 
-- [ ] With `types` and `api` in one repository, `notch version --all --release` makes one
+- [x] With `types` and `api` in one repository, `notch version --all --release` makes one
       commit with their four files and two tags.
-- [ ] With `api` before `types` in Member order and each in its own repository, `types` is
+- [x] With `api` before `types` in Member order and each in its own repository, `types` is
       released first. When that fails, `api`'s repository is untouched.
-- [ ] When `api`'s Release fails after that of `types`, running again releases `api` with the
+- [x] When `api`'s Release fails after that of `types`, running again releases `api` with the
       Version it would have had.
-- [ ] Two repositories that bundle from each other are released in the order of their
+- [x] Two repositories that bundle from each other are released in the order of their
       first chosen Member.
