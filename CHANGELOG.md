@@ -1,3 +1,16 @@
+## 0.2.0 (2026-12-27)
+
+### Features
+
+- **version:** print the result as json with --json (#13) (a3ceff9)
+- version projects by what they bundle and use (#12) (8aae23f)
+- version and release several projects with their own tags (#11) (248e73f)
+- run targets across projects with workspaces (#9) (8bc4ce9)
+
+### Documentation
+
+- use the installed notch to pass arguments after -- (a847e97)
+
 ## 0.1.0 (2026-12-24)
 
 ### Features
