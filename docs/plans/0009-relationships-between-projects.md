@@ -156,7 +156,7 @@ and report it.
   `Relationship`; the valid and invalid major Versions of the acceptance criteria; and a file with
   several problems at once.
 - **Verify:** `notch run test -- -R '^Project(Loader|Rules)'`
-- [ ] Done
+- [x] Done
 
 ### B. A Workspace's relationships are checked
 
@@ -173,7 +173,7 @@ and report it.
   chain that isn't a cycle, two Projects that use each other, one that bundles a Project that uses it,
   and a stage 4 problem that hides a cycle.
 - **Verify:** `notch run test -- -R '^WorkspaceLoader'`
-- [ ] Done
+- [x] Done
 
 ### C. Both reports print relationships
 
@@ -187,7 +187,7 @@ and report it.
   table alone, both, and neither, for which the existing expected output must not change. Build
   Projects by hand.
 - **Verify:** `notch run test -- -R '^(Project(Printer|Command)|WorkspacePrinter)'`
-- [ ] Done
+- [x] Done
 
 ### D. The Changelog and the Project file take new recorded Versions
 
@@ -206,7 +206,7 @@ and report it.
   order mark, comments and non-ASCII text on the same line, single quotes, an entry in `uses` with
   the same name, and entries that aren't named, which stay as they are.
 - **Verify:** `notch run test -- -R '^(Changelog|ProjectVersion)'`
-- [ ] Done
+- [x] Done
 
 ### E. Bundled Versions raise their bundler, and notices are printed
 
@@ -234,7 +234,7 @@ and report it.
   the Project, the notices, and exit 4. Tasks run in parallel, so don't assert the "Bundled
   projects" group or changed recorded Versions in files: those are D's, and integration proves them.
 - **Verify:** `notch run test -- -R '^(ChosenVersions|VersionCommand|VersionEndToEnd|ReleaseEndToEnd|WorkspaceVersion)'`
-- [ ] Done
+- [x] Done
 
 ### F. Repositories are released bundled-first
 
@@ -252,7 +252,7 @@ and report it.
   new Version; repositories without a relationship; the first Release failing,
   which leaves the bundler's repository untouched and gives both summary lines; the order of the dry run.
 - **Verify:** `notch run test -- -R '^WorkspaceVersionTest'`
-- [ ] Done
+- [x] Done
 
 ### G. Plain `notch version` finds the Workspace
 
@@ -268,7 +268,7 @@ and report it.
   another folder, a Workspace reached through a symlink, a broken Workspace file with and without
   relationships, and that nothing is written on exit 3. Check the warning together with exit 4 and exit 0.
 - **Verify:** `notch run test -- -R '^(Cli|WorkspaceCommand)'`
-- [ ] Done
+- [x] Done
 
 ## Integration
 
