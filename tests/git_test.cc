@@ -4,8 +4,10 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -42,6 +44,7 @@ std::vector<std::string> messagesOf(const std::vector<Commit> &commits) {
 }
 
 using Messages = std::vector<std::string>;
+using Folders = std::vector<std::filesystem::path>;
 
 TEST(GitTest, FindGitReturnsAnAbsolutePath) {
     const std::filesystem::path git = findGit();
@@ -384,6 +387,206 @@ TEST(GitTest, AFailingGitLogKeepsGitsReason) {
 
     EXPECT_TRUE(error.starts_with("git log failed: fatal: ")) << error;
 }
+
+TEST(GitTest, WorkTreeTopOfASubfolderIsTheTopFolder) {
+    const TestRepository repository;
+    const std::filesystem::path subfolder = repository.dir().mkdir("libs/core");
+
+    EXPECT_EQ(workTreeTop(findGit(), repository.dir().path()), repository.dir().path());
+    EXPECT_EQ(workTreeTop(findGit(), subfolder), repository.dir().path());
+}
+
+TEST(GitTest, WorkTreeTopThroughASymlinkIsTheRealTopFolder) {
+    const TestRepository repository;
+    const std::filesystem::path subfolder = repository.dir().mkdir("libs/core");
+    const TempDir elsewhere;
+    const std::filesystem::path link = elsewhere.path() / "link";
+    std::error_code error;
+    std::filesystem::create_directory_symlink(subfolder, link, error);
+    if (error) GTEST_SKIP() << "cannot create a symlink: " << error.message();
+
+    EXPECT_EQ(workTreeTop(findGit(), link), repository.dir().path());
+}
+
+TEST(GitTest, WorkTreeTopOutsideARepositoryKeepsGitsReason) {
+    const TestRepository isolated_configuration;
+    const TempDir outside;
+
+    const std::string error = errorOf([&] { workTreeTop(findGit(), outside.path()); });
+
+    EXPECT_TRUE(error.starts_with("git rev-parse failed: fatal: ")) << error;
+}
+
+TEST(GitTest, WithoutNestedProjectFilesThereAreNoNestedProjects) {
+    const TestRepository repository;
+    repository.commit("feat: root", "notch.toml");
+    repository.commit("feat: other name", "libs/core/my-notch.toml");
+    repository.commit("feat: folder with the name", "docs/notch.toml/page.md");
+
+    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), Folders{});
+}
+
+TEST(GitTest, NestedProjectFoldersAreFoundAtAnyDepthAndSorted) {
+    const TestRepository repository;
+    repository.commit("feat: root", "notch.toml");
+    repository.commit("feat: tools", "tools/notch.toml");
+    repository.commit("feat: core2", "libs/core2/notch.toml");
+    repository.commit("feat: core", "libs/core/notch.toml");
+
+    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), (Folders{"libs/core", "libs/core2", "tools"}));
+}
+
+TEST(GitTest, AFolderInsideANestedProjectIsNotListed) {
+    const TestRepository repository;
+    repository.commit("feat: deep", "libs/core/deep/er/notch.toml");
+    repository.commit("feat: sibling", "libs/core-x/notch.toml");
+    repository.commit("feat: core", "libs/core/notch.toml");
+
+    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), (Folders{"libs/core", "libs/core-x"}));
+}
+
+TEST(GitTest, NestedProjectFoldersAreRelativeToAProjectRootInASubfolder) {
+    const TestRepository repository;
+    repository.commit("feat: top", "notch.toml");
+    repository.commit("feat: app", "app/notch.toml");
+    repository.commit("feat: plugin", "app/plugin/notch.toml");
+    repository.commit("feat: core", "core/notch.toml");
+
+    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path() / "app"), Folders{"plugin"});
+}
+
+TEST(GitTest, OnlyATrackedProjectFileMakesANestedProject) {
+    const TestRepository repository;
+    repository.commit("feat: removed", "removed/notch.toml");
+    repository.git({"rm", "--quiet", "removed/notch.toml"});
+    repository.git({"commit", "--quiet", "-m", "feat: remove"});
+    repository.dir().write("staged/notch.toml", "new\n");
+    repository.git({"add", "--all"});
+    repository.dir().write("untracked/notch.toml", "new\n");
+
+    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), Folders{"staged"});
+}
+
+TEST(GitTest, AnUnmergedProjectFileIsListedOnce) {
+    const TestRepository repository;
+    repository.commit("chore: base", "core/notch.toml");
+    repository.git({"switch", "--quiet", "-c", "side"});
+    repository.dir().write("core/notch.toml", "side\n");
+    repository.git({"commit", "--quiet", "--all", "-m", "feat: side"});
+    repository.git({"switch", "--quiet", "main"});
+    repository.dir().write("core/notch.toml", "main\n");
+    repository.git({"commit", "--quiet", "--all", "-m", "feat: main"});
+    EXPECT_THROW(repository.git({"merge", "--quiet", "side"}), std::runtime_error);
+    ASSERT_NE(repository.git({"ls-files", "--unmerged"}), "");
+
+    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), Folders{"core"});
+}
+
+TEST(GitTest, ASeparateRepositoryInASubfolderIsNotANestedProject) {
+    const TestRepository repository;
+    repository.commit("feat: a");
+    const std::filesystem::path inner = repository.dir().mkdir("inner");
+    repository.dir().write("inner/notch.toml", "new\n");
+    repository.git({"init", "--quiet", inner.string()});
+    repository.git({"-C", inner.string(), "add", "--all"});
+
+    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), Folders{});
+    EXPECT_EQ(nestedProjectFolders(findGit(), inner), Folders{});
+}
+
+TEST(GitTest, NestedProjectFoldersKeepsGitsReason) {
+    const TestRepository isolated_configuration;
+    const TempDir outside;
+
+    const std::string error = errorOf([&] { nestedProjectFolders(findGit(), outside.path()); });
+
+    EXPECT_TRUE(error.starts_with("git ls-files failed: fatal: ")) << error;
+}
+
+TEST(GitTest, ACommitThatChangesOnlyAnExcludedFolderDoesNotCount) {
+    const TestRepository repository;
+    repository.commit("feat: core", "libs/core/x");
+    repository.commit("fix: core2", "libs/core2/x");
+    repository.dir().write("libs/core/x", "both\n");
+    repository.git({"add", "--all"});
+    repository.commit("feat: both", "app.txt");
+
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt, Folders{"libs/core"});
+
+    EXPECT_EQ(messagesOf(commits), (Messages{"feat: both", "fix: core2"}));
+}
+
+TEST(GitTest, EveryExcludedFolderIsLeftOut) {
+    const TestRepository repository;
+    repository.commit("feat: core", "libs/core/x");
+    repository.commit("feat: net", "libs/net/x");
+    repository.commit("fix: app", "app.txt");
+
+    const std::vector<Commit> commits =
+            commitsSince(findGit(), repository.dir().path(), std::nullopt, Folders{"libs/core", "libs/net"});
+
+    EXPECT_EQ(messagesOf(commits), Messages{"fix: app"});
+}
+
+TEST(GitTest, ExcludedFoldersAreRelativeToAProjectRootInASubfolder) {
+    const TestRepository repository;
+    repository.commit("feat: plugin", "app/plugin/x");
+    repository.commit("fix: app", "app/x");
+    repository.commit("feat: same name elsewhere", "plugin/x");
+    repository.commit("fix: same name deeper", "app/deep/plugin/x");
+
+    const std::vector<Commit> commits =
+            commitsSince(findGit(), repository.dir().path() / "app", std::nullopt, Folders{"plugin"});
+
+    EXPECT_EQ(messagesOf(commits), (Messages{"fix: same name deeper", "fix: app"}));
+}
+
+TEST(GitTest, AMergeThatBringsOnlyAnExcludedFolderDoesNotCount) {
+    const TestRepository repository;
+    repository.commit("chore: base");
+    repository.git({"switch", "--quiet", "-c", "side"});
+    repository.commit("feat: core", "core/x");
+    repository.git({"switch", "--quiet", "main"});
+    repository.git({"merge", "--quiet", "--no-ff", "-m", "feat: merge core", "side"});
+
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt, Folders{"core"});
+
+    EXPECT_EQ(messagesOf(commits), Messages{"chore: base"});
+}
+
+TEST(GitTest, NestedProjectFoldersWithSpacesAndNonAsciiLettersCanBeExcluded) {
+    const TestRepository repository;
+    const Folders expected = {"a folder", std::filesystem::path(u8"caf\u00e9")};
+    for (const std::filesystem::path &folder : expected) {
+        repository.dir().write(folder / "notch.toml", "new\n");
+    }
+    repository.git({"add", "--all"});
+    repository.git({"commit", "--quiet", "-m", "feat: nested"});
+    repository.commit("fix: app");
+
+    const Folders folders = nestedProjectFolders(findGit(), repository.dir().path());
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt, folders);
+
+    EXPECT_EQ(folders, expected);
+    EXPECT_EQ(messagesOf(commits), Messages{"fix: app"});
+}
+
+#ifndef _WIN32
+// Windows doesn't allow "*" in a folder name.
+TEST(GitTest, ExcludedFoldersAreTakenLiterally) {
+    const TestRepository repository;
+    repository.dir().write("[x]*/notch.toml", "new\n");
+    repository.git({"add", "--all"});
+    repository.git({"commit", "--quiet", "-m", "feat: nested"});
+    repository.commit("fix: matched by the pattern", "xa/file.txt");
+
+    const Folders folders = nestedProjectFolders(findGit(), repository.dir().path());
+    const std::vector<Commit> commits = commitsSince(findGit(), repository.dir().path(), std::nullopt, folders);
+
+    EXPECT_EQ(folders, Folders{"[x]*"});
+    EXPECT_EQ(messagesOf(commits), Messages{"fix: matched by the pattern"});
+}
+#endif
 
 TEST(GitTest, AFullRepositoryIsNotAShallowClone) {
     const TestRepository repository;

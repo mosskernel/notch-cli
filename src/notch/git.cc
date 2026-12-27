@@ -92,16 +92,27 @@ std::string withoutFinalNewline(std::string text) {
     return text;
 }
 
+// The path that git printed in UTF-8.
+std::filesystem::path pathFromUtf8(std::string_view utf8) {
+    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
+// path in UTF-8 and with forward slashes, as git takes it in a pathspec.
+std::string pathspecText(const std::filesystem::path &path) {
+    const std::u8string utf8 = path.generic_u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
 // The pathspec that matches only path, in UTF-8 and with forward slashes.
 // Without ":(literal)", a file name such as "[x]*" would be a pattern. The
 // option --literal-pathspecs does the same, but git passes it on to hooks,
 // where it would break their own patterns.
 std::string literalPathspec(const std::filesystem::path &path) {
-    const std::u8string utf8 = path.generic_u8string();
-    return ":(literal)" + std::string(utf8.begin(), utf8.end());
+    return ":(literal)" + pathspecText(path);
 }
 
-// Whether file is somewhere in folder. Both are absolute, without symlinks.
+// Whether file is folder or somewhere in it. Both are absolute, without
+// symlinks, or relative to the same folder.
 bool isInside(const std::filesystem::path &file, const std::filesystem::path &folder) {
     const std::filesystem::path relative = file.lexically_relative(folder);
     return !relative.empty() && *relative.begin() != "..";
@@ -161,14 +172,39 @@ std::filesystem::path workTreeTop(const std::filesystem::path &git, const std::f
 
     const std::string top = withoutFinalNewline(result.out);
     std::error_code error;
-    std::filesystem::path canonical = std::filesystem::canonical(std::u8string(top.begin(), top.end()), error);
+    std::filesystem::path canonical = std::filesystem::canonical(pathFromUtf8(top), error);
     if (error) throw commandFailed("rev-parse", top + ": " + error.message());
 
     return canonical;
 }
 
-std::vector<std::filesystem::path> nestedProjectFolders(const std::filesystem::path & /*git*/, const std::filesystem::path & /*root*/) {
-    return {};
+std::vector<std::filesystem::path> nestedProjectFolders(const std::filesystem::path &git, const std::filesystem::path &root) {
+    const CapturedResult result = runGit(git, root, {"ls-files", "-z", "--", ":(glob)**/notch.toml"});
+    if (result.exit_code != 0) throw commandFailed("ls-files", result);
+
+    std::vector<std::filesystem::path> folders;
+    for (std::string_view rest = result.out; !rest.empty();) {
+        const std::string_view file = rest.substr(0, rest.find('\0'));
+        rest.remove_prefix(std::min(file.size() + 1, rest.size()));
+
+        std::filesystem::path folder = pathFromUtf8(file).parent_path();
+        if (!folder.empty()) {
+            folders.push_back(std::move(folder));
+        }
+    }
+
+    // Paths sort by component, so a folder comes right before everything in it.
+    std::sort(folders.begin(), folders.end());
+
+    // This drops duplicates too: an unmerged file is listed once per version.
+    std::vector<std::filesystem::path> outermost;
+    for (std::filesystem::path &folder : folders) {
+        if (!outermost.empty() && isInside(folder, outermost.back())) continue;
+
+        outermost.push_back(std::move(folder));
+    }
+
+    return outermost;
 }
 
 bool tagNamesCommit(const std::filesystem::path &git, const std::filesystem::path &root, std::string_view tag) {
@@ -177,14 +213,18 @@ bool tagNamesCommit(const std::filesystem::path &git, const std::filesystem::pat
 
 std::vector<Commit> commitsSince(const std::filesystem::path &git, const std::filesystem::path &root,
                                  const std::optional<std::string> &since,
-                                 std::span<const std::filesystem::path> /*excluded*/) {
+                                 std::span<const std::filesystem::path> excluded) {
     const std::string range = since ? "refs/tags/" + *since + "..HEAD" : "HEAD";
 
     // The --no options and the encoding override the user's configuration,
     // which could change the commits listed or add text to the output.
-    const CapturedResult result = runGit(git, root,
-                                         {"log", "-z", "--full-history", "--no-follow", "--no-show-signature",
-                                          "--encoding=UTF-8", "--format=%H%x00%B", range, "--", "."});
+    std::vector<std::string> log = {"log", "-z", "--full-history", "--no-follow", "--no-show-signature",
+                                    "--encoding=UTF-8", "--format=%H%x00%B", range, "--", "."};
+    for (const std::filesystem::path &folder : excluded) {
+        log.push_back(":(exclude,literal)" + pathspecText(folder));
+    }
+
+    const CapturedResult result = runGit(git, root, log);
     if (result.exit_code != 0) throw commandFailed("log", result);
 
     return parseLog(result.out);
