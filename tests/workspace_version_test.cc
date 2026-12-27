@@ -889,5 +889,26 @@ TEST_F(WorkspaceVersionTest, AFailedSecondTagKeepsTheCommitAndPrintsTheCommandTh
     expectAnnotatedTagOnHead(repository_, "core@0.2.0");
 }
 
+TEST_F(WorkspaceVersionTest, AFailedTagPrintsTheFinishingCommandOfThatTagAndOfEachTagAfterIt) {
+    for (const std::string name : {"app", "core", "net"}) {
+        addTaggedMember(repository_, name);
+        repository_.commit("feat: a", name + "/file.txt");
+    }
+    // git can't have both the tag core@0.2.0 and one below that name.
+    repository_.tag("core@0.2.0/blocker");
+
+    const Result result = run(kRelease);
+
+    ASSERT_EQ(result.exit_code, kExitGit) << result.err;
+    const std::string commit = head(repository_);
+    EXPECT_TRUE(result.out.ends_with("committed " + hash7(commit) + " chore(release): 3 projects\ntagged app@0.2.0\n")) << result.out;
+    const std::string finish = "finish with: git -C \"" + top(repository_) + "\" tag -a ";
+    EXPECT_TRUE(result.err.ends_with("\nnotch: core@0.2.0 is committed but not tagged; " + finish + "core@0.2.0 -m core@0.2.0 " + commit +
+                                     "\nnotch: net@0.2.0 is committed but not tagged; " + finish + "net@0.2.0 -m net@0.2.0 " + commit + "\n"))
+            << result.err;
+    EXPECT_FALSE(contains(result.err, "app@0.2.0 is committed but not tagged")) << result.err;
+    EXPECT_EQ(tagsOnHead(repository_), "app@0.2.0\n");
+}
+
 }  // namespace
 }  // namespace notch
