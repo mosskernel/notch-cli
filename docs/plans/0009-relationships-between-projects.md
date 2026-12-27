@@ -2,7 +2,7 @@
 
 - **Spec:** [0009](../specs/0009-relationships-between-projects.md)
 - **Branch:** `feat/project-relationships`
-- **Status:** Approved
+- **Status:** In progress
 
 ## Tree
 
