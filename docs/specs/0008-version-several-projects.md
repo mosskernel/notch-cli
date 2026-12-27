@@ -274,72 +274,72 @@ the exit code stays that of the first failure. No new exit codes.
 
 Tag pattern:
 
-- [ ] Without `tag`, `notch version` and `notch version --release` behave and
+- [x] Without `tag`, `notch version` and `notch version --release` behave and
       print exactly as before.
-- [ ] With `tag = "core@{version}"` at 1.2.0, only commits since `core@1.2.0`
+- [x] With `tag = "core@{version}"` at 1.2.0, only commits since `core@1.2.0`
       count, and `--release` commits `chore(release): core@1.3.0` and creates the
       annotated tag `core@1.3.0`.
-- [ ] `core/v{version}` and `{version}` are valid.
-- [ ] `""`, `core`, `{version}{version}`, `a b{version}`, `-{version}`, `/{version}`,
+- [x] `core/v{version}` and `{version}` are valid.
+- [x] `""`, `core`, `{version}{version}`, `a b{version}`, `-{version}`, `/{version}`,
       `a..{version}`, `{version}/` and `{version}.lock` each give the invalid tag
       message at the value and exit 3. `tag = 1` gives `tag must be a string`.
-- [ ] `notch project` prints the `tag:` line only when the key is set.
-- [ ] With `v1.2.0` but no `core@1.2.0`, both warning lines appear, every commit
+- [x] `notch project` prints the `tag:` line only when the key is set.
+- [x] With `v1.2.0` but no `core@1.2.0`, both warning lines appear, every commit
       counts, and the exit code is 0. After the printed command, the warning is
       gone and only commits since `v1.2.0` count.
-- [ ] With neither tag there is no warning.
+- [x] With neither tag there is no warning.
 
 Commits that count:
 
-- [ ] A `feat` that changes only `libs/core`, which holds a tracked `notch.toml`,
+- [x] A `feat` that changes only `libs/core`, which holds a tracked `notch.toml`,
       gives the Project at the repository root no Bump.
-- [ ] A `feat` that changes `libs/core` and a file outside it counts for both.
-- [ ] An untracked `notch.toml` in a subfolder leaves nothing out.
+- [x] A `feat` that changes `libs/core` and a file outside it counts for both.
+- [x] An untracked `notch.toml` in a subfolder leaves nothing out.
 
 Workspace runs:
 
-- [ ] `notch version --all` writes the Version and Changelog of each Member with a
+- [x] `notch version --all` writes the Version and Changelog of each Member with a
       releasable commit, prints their lines in Member order, leaves other Members'
       files alone, and commits nothing.
-- [ ] `notch version net core` handles only those two, in Member order.
+- [x] `notch version net core` handles only those two, in Member order.
       `notch version core core` handles `core` once.
-- [ ] When `core` gets a new Version and `app`, which depends on it, has no
+- [x] When `core` gets a new Version and `app`, which depends on it, has no
       commits, `app` keeps its Version.
-- [ ] With nothing to release anywhere, it prints a line for each Project, writes
+- [x] With nothing to release anywhere, it prints a line for each Project, writes
       nothing and exits 4. With one Project to release it exits 0.
-- [ ] Both work in a Workspace root without a `notch.toml`.
-- [ ] `--dry-run`, with and without `--release`, prints the output of step 6 and
+- [x] Both work in a Workspace root without a `notch.toml`.
+- [x] `--dry-run`, with and without `--release`, prints the output of step 6 and
       changes no file, index, commit or tag.
-- [ ] When the last file can't be written, all files are as before and it exits 6.
+- [x] When the last file can't be written, all files are as before and it exits 6.
 
 Workspace releases:
 
-- [ ] Two Projects in one repository give one commit with exactly their four
+- [x] Two Projects in one repository give one commit with exactly their four
       files, the message above, and two annotated tags on it.
-- [ ] One Project to release gives `chore(release): <tag>`.
-- [ ] Projects in two repositories give one commit in each, with only its own
+- [x] One Project to release gives `chore(release): <tag>`.
+- [x] Projects in two repositories give one commit in each, with only its own
       Projects' tags.
-- [ ] Running the same command again exits 4.
-- [ ] A dirty, shallow or detached second repository gives its message and exit 7,
+- [x] Running the same command again exits 4.
+- [x] A dirty, shallow or detached second repository gives its message and exit 7,
       and nothing is written in either. Two unready repositories are both reported.
-- [ ] An existing new tag gives its message and exit 7, and nothing is written.
-- [ ] When a hook rejects the commit in the second of three repositories, the
+- [x] An existing new tag gives its message and exit 7, and nothing is written.
+- [x] When a hook rejects the commit in the second of three repositories, the
       first keeps its Release, the second is restored, the third is untouched,
       both summary lines are printed, and it exits 5. Once the hook passes, running
       again releases the other two.
-- [ ] When creating the second of two tags fails, the commit and first tag stay,
+- [x] When creating the second of two tags fails, the commit and first tag stay,
       the finishing command is printed, running it completes the Release, and
       notch exits 5.
 
 Errors:
 
-- [ ] Two Members with one Tag pattern in one repository give the message and
+- [x] Two Members with one Tag pattern in one repository give the message and
       exit 3, also when only one was named. In separate repositories they are fine.
-- [ ] A chosen Project outside any repository gives
+- [x] A chosen Project outside any repository gives
       `notch: <project>: <root> is not in a git repository` and exits 5, with
       nothing written.
-- [ ] `--all core`, `--all --all`, `--foo` and `2.0.0` are usage errors with exit 2,
+- [x] `--all core`, `--all --all`, `--foo` and `2.0.0` are usage errors with exit 2,
       and `nope` gives `unknown project` with exit 2.
-- [ ] Without a Workspace file, `--all` and names exit 3, and plain `notch version`
+- [x] Without a Workspace file, `--all` and names exit 3, and plain `notch version`
       still works.
-- [ ] `notch --help` shows the new `version` lines.
+- [x] `notch --help` shows the new `version` lines.
