@@ -2,7 +2,9 @@
 // files. Only the file writer is sometimes a fake, for writes that fail.
 
 #include <algorithm>
+#include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1144,6 +1146,411 @@ TEST_F(WorkspaceVersionTest, AFailedTagPrintsTheFinishingCommandOfThatTagAndOfEa
             << result.err;
     EXPECT_FALSE(contains(result.err, "app@0.2.0 is committed but not tagged")) << result.err;
     EXPECT_EQ(tagsOnHead(repository_), "app@0.2.0\n");
+}
+
+// JSON
+
+constexpr std::string_view kNoProjects = "{\"projects\":[]}\n";
+
+// One Project in the expected document. The defaults are those of a Project at
+// Version 0.1.0 that gets a feature and isn't released.
+struct ExpectedProject {
+    std::string name;
+    std::string folder;
+    std::string changelog;  // as in the file, with real newlines
+    std::string commits;    // the items of the JSON array
+    std::string version = "0.2.0";
+    std::string bump = "minor";
+    std::string bundles = "";  // the items of the JSON array
+    std::optional<std::string> release_commit = std::nullopt;
+    bool tagged = false;
+};
+
+// The Project called name in folder, whose only commit is hash, "feat: a".
+ExpectedProject withFeature(const std::string &name, const std::string &folder, const std::string &hash) {
+    return {.name = name,
+            .folder = folder,
+            .changelog = featureSection("0.2.0", "a", hash),
+            .commits = "{\"hash\":\"" + hash + R"(","type":"feat","scope":null,"subject":"a","breaking":false,"breaking_note":null})"};
+}
+
+// The same Project after its release commit, tagged or not.
+ExpectedProject released(ExpectedProject project, const std::string &commit, bool tagged) {
+    project.release_commit = commit;
+    project.tagged = tagged;
+    return project;
+}
+
+// The text of the document with projects, whose Tag patterns are <name>@{version}.
+std::string document(const std::vector<ExpectedProject> &projects) {
+    std::string items;
+    for (const ExpectedProject &project : projects) {
+        std::string changelog;
+        for (const char character : project.changelog) {
+            changelog += character == '\n' ? "\\n" : std::string(1, character);
+        }
+
+        items += (items.empty() ? "{\"name\":\"" : ",{\"name\":\"") + project.name +
+                 "\",\"folder\":\"" + project.folder +
+                 "\",\"previous_version\":\"0.1.0\",\"version\":\"" + project.version +
+                 "\",\"bump\":\"" + project.bump +
+                 "\",\"tag\":\"" + project.name + "@" + project.version +
+                 "\",\"changelog\":\"" + changelog +
+                 "\",\"commits\":[" + project.commits +
+                 "],\"bundles\":[" + project.bundles +
+                 "],\"release_commit\":" + (project.release_commit ? "\"" + *project.release_commit + "\"" : "null") +
+                 ",\"tagged\":" + (project.tagged ? "true" : "false") + "}";
+    }
+
+    return "{\"projects\":[" + items + "]}\n";
+}
+
+// Runs everything in the top folder of repository_, so its Members have their own
+// name as folder.
+class WorkspaceVersionJsonTest : public WorkspaceVersionTest {
+protected:
+    // Everything a run can change.
+    struct State {
+        std::vector<std::optional<std::string>> files;  // each Member's Project file and Changelog
+        std::vector<std::string> repositories;
+
+        bool operator==(const State &) const = default;
+    };
+
+    // Runs with options, puts everything back, and runs again with json. Expects
+    // that both runs give the same exit code and err and change the same. Returns
+    // the second one. others are the repositories besides repository_.
+    Result runJson(VersionOptions options, const std::vector<const TestRepository *> &others = {},
+                   const std::vector<std::string> &names = {}, const FileWriter &write_file = writeFileAtomically) const {
+        // With a fixed time, both runs make commits and tags with the same hashes.
+        const ScopedEnvironmentVariable author_date("GIT_AUTHOR_DATE", "2026-12-24T12:00:00Z");
+        const ScopedEnvironmentVariable committer_date("GIT_COMMITTER_DATE", "2026-12-24T12:00:00Z");
+        const ScopedCurrentPath current(repository_.dir().path());
+        std::vector<const TestRepository *> repositories = others;
+        repositories.push_back(&repository_);
+        const State before = state(repositories);
+        std::vector<std::string> heads;
+        for (const TestRepository *repository : repositories) {
+            heads.push_back(head(*repository));
+        }
+
+        const Result text = run(options, names, write_file);
+        const State after_text = state(repositories);
+        for (std::size_t i = 0; i < repositories.size(); ++i) {
+            rewind(*repositories[i], heads[i]);
+        }
+        restoreFiles(before.files);
+        EXPECT_EQ(state(repositories), before);
+
+        options.json = true;
+        const Result json = run(options, names, write_file);
+
+        EXPECT_EQ(json.exit_code, text.exit_code);
+        EXPECT_EQ(json.err, text.err);
+        EXPECT_EQ(state(repositories), after_text);
+
+        return json;
+    }
+
+    // The folder of the Member name in repository, one of those besides repository_.
+    static std::string besideFolder(const TestRepository &repository, const std::string &name) {
+        return "../" + repository.dir().path().filename().string() + "/" + name;
+    }
+
+private:
+    std::vector<std::filesystem::path> files() const {
+        std::vector<std::filesystem::path> files;
+        for (const Project &project : workspace_.projects) {
+            files.push_back(project.file);
+            files.push_back(project.root / "CHANGELOG.md");
+        }
+
+        return files;
+    }
+
+    State state(const std::vector<const TestRepository *> &repositories) const {
+        State state;
+        for (const std::filesystem::path &file : files()) {
+            state.files.push_back(std::filesystem::is_regular_file(file) ? std::optional(readFile(file)) : std::nullopt);
+        }
+        for (const TestRepository *repository : repositories) {
+            state.repositories.push_back(repository->state());
+        }
+
+        return state;
+    }
+
+    void restoreFiles(const std::vector<std::optional<std::string>> &contents) const {
+        const std::vector<std::filesystem::path> paths = files();
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            if (contents[i]) {
+                writeFileAtomically(paths[i], *contents[i]);
+            } else if (std::filesystem::is_regular_file(paths[i])) {
+                std::filesystem::remove(paths[i]);
+            }
+        }
+    }
+
+    // Takes the branch back to commit and removes the tags on later commits. Leaves
+    // the files.
+    static void rewind(const TestRepository &repository, const std::string &commit) {
+        std::istringstream tags(repository.git({"tag", "--no-merged", commit}));
+        for (std::string tag; std::getline(tags, tag);) {
+            repository.git({"tag", "-d", tag});
+        }
+        repository.git({"reset", "--quiet", commit});
+    }
+};
+
+TEST_F(WorkspaceVersionJsonTest, ListsEachProjectWithANewVersionInMemberOrder) {
+    addTaggedMember(repository_, "net");
+    addTaggedMember(repository_, "app");
+    addTaggedMember(repository_, "core");
+    const std::string feature = repository_.commit("feat: a", "core/file.txt");
+    const std::string fix = repository_.commit("fix: b", "net/file.txt");
+
+    const Result result = runJson(kWrite);
+
+    ExpectedProject net;
+    net.name = "net";
+    net.folder = "net";
+    net.changelog = "## 0.1.1 (2026-12-24)\n\n### Bug fixes\n\n- b (" + hash7(fix) + ")\n\n";
+    net.commits = "{\"hash\":\"" + fix + R"(","type":"fix","scope":null,"subject":"b","breaking":false,"breaking_note":null})";
+    net.version = "0.1.1";
+    net.bump = "patch";
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, document({net, withFeature("core", "core", feature)}));
+    EXPECT_EQ(result.err, "notch: app: no releasable commits since app@0.1.0\n");
+    EXPECT_EQ(versionInFile("net"), "0.1.1");
+    EXPECT_EQ(versionInFile("core"), "0.2.0");
+}
+
+TEST_F(WorkspaceVersionJsonTest, ListsOnlyTheChosenProjects) {
+    std::vector<std::string> hashes;
+    for (const std::string name : {"app", "core", "net"}) {
+        addTaggedMember(repository_, name);
+        hashes.push_back(repository_.commit("feat: a", name + "/file.txt"));
+    }
+
+    const Result result = runJson(kWrite, {}, {"net", "core"});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, document({withFeature("core", "core", hashes[1]), withFeature("net", "net", hashes[2])}));
+}
+
+TEST_F(WorkspaceVersionJsonTest, AWorkspaceWithoutProjectsGivesAnEmptyDocument) {
+    repository_.commit("feat: a");
+
+    const Result result = runJson(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.out, kNoProjects);
+    EXPECT_EQ(result.err, "notch: the workspace has no projects\n");
+}
+
+TEST_F(WorkspaceVersionJsonTest, NothingToReleaseGivesAnEmptyDocument) {
+    addTaggedMember(repository_, "app");
+    addTaggedMember(repository_, "core");
+
+    for (const VersionOptions &options : {kWrite, kDryRun, kRelease, kReleaseDryRun}) {
+        const Result result = runJson(options);
+
+        EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+        EXPECT_EQ(result.out, kNoProjects);
+    }
+}
+
+TEST_F(WorkspaceVersionJsonTest, ABundlerWithoutCommitsOfItsOwnListsWhatItBundles) {
+    addTaggedMember(repository_, "core");
+    addBundler(repository_, "app", {"core"});
+    const std::string feature = repository_.commit("feat: a", "core/file.txt");
+
+    const Result result = runJson(kWrite);
+
+    ExpectedProject app;
+    app.name = "app";
+    app.folder = "app";
+    app.changelog = "## 0.2.0 (2026-12-24)\n\n### Bundled projects\n\n- core 0.1.0 -> 0.2.0\n\n";
+    app.bundles = R"({"name":"core","previous_version":"0.1.0","version":"0.2.0"})";
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, document({withFeature("core", "core", feature), app}));
+    EXPECT_EQ(result.err, "notch: app: bundles core 0.1.0 -> 0.2.0\n");
+}
+
+TEST_F(WorkspaceVersionJsonTest, ADryRunGivesTheDocumentAndChangesNothing) {
+    addTaggedMember(repository_, "app");
+    addTaggedMember(repository_, "core");
+    const std::string a = repository_.commit("feat: a", "app/file.txt");
+    const std::string b = repository_.commit("feat: a", "core/file.txt");
+    const std::string skipped = repository_.commit("Update core", "core/file.txt");
+    const std::string before = snapshot({&repository_});
+
+    for (const VersionOptions &options : {kDryRun, kReleaseDryRun}) {
+        const Result result = runJson(options);
+
+        EXPECT_EQ(result.exit_code, kExitOk);
+        EXPECT_EQ(result.out, document({withFeature("app", "app", a), withFeature("core", "core", b)}));
+        EXPECT_EQ(result.err, "notch: core: skipping " + hash7(skipped) + ": not a Conventional Commit: Update core\n");
+        EXPECT_EQ(snapshot({&repository_}), before);
+    }
+}
+
+TEST_F(WorkspaceVersionJsonTest, TwoProjectsReleasedInOneRepositoryHaveTheSameReleaseCommit) {
+    addTaggedMember(repository_, "app");
+    addTaggedMember(repository_, "core");
+    const std::string a = repository_.commit("feat: a", "app/file.txt");
+    const std::string b = repository_.commit("feat: a", "core/file.txt");
+
+    const Result result = runJson(kRelease);
+
+    const std::string commit = head(repository_);
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_EQ(result.out, document({released(withFeature("app", "app", a), commit, true),
+                                    released(withFeature("core", "core", b), commit, true)}));
+    EXPECT_EQ(result.err, "");
+    expectAnnotatedTagOnHead(repository_, "app@0.2.0");
+    expectAnnotatedTagOnHead(repository_, "core@0.2.0");
+}
+
+TEST_F(WorkspaceVersionJsonTest, ABundlerThatIsReleasedLastKeepsItsPlaceAndItsOwnReleaseCommit) {
+    const TestRepository second;
+    addBundler(repository_, "api", {"types"}, "0.2.0");
+    addTaggedMember(second, "types");
+    const std::string a = repository_.commit("feat: a", "api/file.txt");
+    const std::string b = second.commit("feat: a", "types/file.txt");
+    // Lets the bundler's commit through only once the bundled Project is tagged.
+    repository_.addHook("pre-commit", "git --git-dir='" + (second.dir().path() / ".git").generic_string() +
+                                              "' rev-parse --quiet --verify refs/tags/types@0.2.0 >&2\n");
+
+    const Result result = runJson(kRelease, {&second});
+
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_EQ(result.out, document({released(withFeature("api", "api", a), head(repository_), true),
+                                    released(withFeature("types", besideFolder(second, "types"), b), head(second), true)}));
+}
+
+TEST_F(WorkspaceVersionJsonTest, ARejectedCommitGivesTheReleasesUpToThatRepository) {
+    const TestRepository second;
+    const TestRepository third;
+    addTaggedMember(repository_, "app");
+    addTaggedMember(second, "core");
+    addTaggedMember(third, "net");
+    const std::string a = repository_.commit("feat: a", "app/file.txt");
+    const std::string b = second.commit("feat: a", "core/file.txt");
+    const std::string c = third.commit("feat: a", "net/file.txt");
+    second.addHook("pre-commit", kRejectingHook);
+
+    const Result result = runJson(kRelease, {&second, &third});
+
+    EXPECT_EQ(result.exit_code, kExitGit);
+    EXPECT_EQ(result.out, document({released(withFeature("app", "app", a), head(repository_), true),
+                                    withFeature("core", besideFolder(second, "core"), b),
+                                    withFeature("net", besideFolder(third, "net"), c)}));
+    EXPECT_TRUE(result.err.ends_with("\nnotch: released: app@0.2.0\nnotch: not released: core, net\n")) << result.err;
+}
+
+TEST_F(WorkspaceVersionJsonTest, AFailedSecondTagGivesACommitThatIsNotTagged) {
+    addTaggedMember(repository_, "app");
+    addTaggedMember(repository_, "core");
+    const std::string a = repository_.commit("feat: a", "app/file.txt");
+    const std::string b = repository_.commit("feat: a", "core/file.txt");
+    // git can't have both the tag core@0.2.0 and one below that name.
+    repository_.tag("core@0.2.0/blocker");
+
+    const Result result = runJson(kRelease);
+
+    const std::string commit = head(repository_);
+    EXPECT_EQ(result.exit_code, kExitGit);
+    EXPECT_EQ(result.out, document({released(withFeature("app", "app", a), commit, true),
+                                    released(withFeature("core", "core", b), commit, false)}));
+    EXPECT_TRUE(result.err.ends_with(" tag -a core@0.2.0 -m core@0.2.0 " + commit + "\n")) << result.err;
+}
+
+TEST_F(WorkspaceVersionJsonTest, AChangelogThatCannotBeWrittenInTheSecondRepositoryKeepsTheFirstRelease) {
+    const TestRepository second;
+    addTaggedMember(repository_, "app");
+    addTaggedMember(second, "core");
+    const std::string a = repository_.commit("feat: a", "app/file.txt");
+    const std::string b = second.commit("feat: a", "core/file.txt");
+
+    const Result result = runJson(kRelease, {&second}, {}, failingFor(changelogPath("core")));
+
+    EXPECT_EQ(result.exit_code, kExitWrite);
+    EXPECT_EQ(result.out, document({released(withFeature("app", "app", a), head(repository_), true),
+                                    withFeature("core", besideFolder(second, "core"), b)}));
+    EXPECT_EQ(result.err, cannotWrite(changelogPath("core")) +
+                                  "notch: released: app@0.2.0\nnotch: not released: core\n");
+}
+
+TEST_F(WorkspaceVersionJsonTest, AFileThatCannotBeReadGivesADocumentOnlyWithRelease) {
+    const TestRepository second;
+    addTaggedMember(repository_, "app");
+    addTaggedMember(second, "core");
+    const std::string a = repository_.commit("feat: a", "app/file.txt");
+    const std::string b = second.commit("feat: a", "core/file.txt");
+    second.dir().mkdir("core/CHANGELOG.md");
+
+    const Result release = runJson(kRelease, {&second});
+    const Result write = runJson(kWrite, {&second});
+
+    EXPECT_EQ(release.exit_code, kExitWrite);
+    EXPECT_EQ(release.out, document({withFeature("app", "app", a), withFeature("core", besideFolder(second, "core"), b)}));
+    EXPECT_TRUE(release.err.ends_with("\nnotch: not released: app, core\n")) << release.err;
+    EXPECT_EQ(write.exit_code, kExitWrite);
+    EXPECT_EQ(write.out, "");
+}
+
+TEST_F(WorkspaceVersionJsonTest, AProjectFileThatLostItsVersionGivesADocumentOnlyWithRelease) {
+    addTaggedMember(repository_, "app");
+    repository_.dir().write("app/notch.toml", "[project]\nname = \"app\"\n");
+    repository_.git({"add", "--", "app/notch.toml"});
+    const std::string a = repository_.commit("feat: a", "app/file.txt");
+
+    const Result release = runJson(kRelease);
+    const Result write = runJson(kWrite);
+
+    EXPECT_EQ(release.exit_code, kExitProject);
+    EXPECT_EQ(release.out, document({withFeature("app", "app", a)}));
+    EXPECT_EQ(write.exit_code, kExitProject);
+    EXPECT_EQ(write.out, "");
+}
+
+TEST_F(WorkspaceVersionJsonTest, ASharedTagPatternGivesNoDocument) {
+    addMember(repository_.dir(), "app", "app", "v{version}");
+    addMember(repository_.dir(), "core", "core", "v{version}");
+    repository_.commit("feat: a", "app/file.txt");
+
+    const Result result = runJson(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_EQ(result.out, "");
+}
+
+TEST_F(WorkspaceVersionJsonTest, ARefusedReleaseGivesNoDocument) {
+    addTaggedMember(repository_, "app");
+    repository_.commit("feat: a", "app/file.txt");
+    repository_.tag("app@0.2.0");
+
+    const Result existing_tag = runJson(kRelease);
+    repository_.dir().write("app/file.txt", "changed\n");
+    const Result dirty = runJson(kRelease);
+
+    EXPECT_EQ(existing_tag.exit_code, kExitReleaseRefused);
+    EXPECT_EQ(existing_tag.out, "");
+    EXPECT_EQ(dirty.exit_code, kExitReleaseRefused);
+    EXPECT_EQ(dirty.out, "");
+}
+
+TEST_F(WorkspaceVersionJsonTest, AFailedWriteWithoutReleaseGivesNoDocument) {
+    addTaggedMember(repository_, "app");
+    addTaggedMember(repository_, "core");
+    commitFeatures(repository_, {"app", "core"});
+
+    const Result result = runJson(kWrite, {}, {}, failingFor(member("core").file));
+
+    EXPECT_EQ(result.exit_code, kExitWrite);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, cannotWrite(member("core").file));
 }
 
 }  // namespace

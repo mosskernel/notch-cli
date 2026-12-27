@@ -21,6 +21,7 @@
 #include "notch/cli.h"
 #include "notch/git.h"
 #include "notch/project.h"
+#include "notch/version_report.h"
 #include "notch/version_steps.h"
 #include "notch/versioning.h"
 #include "notch/workspace.h"
@@ -341,9 +342,16 @@ int writeAll(std::span<const PendingProject> pending, const FileWriter &write_fi
     return writeUpdates(updates, WriteFailure::kRestore, write_file, err);
 }
 
-// Step 8 for one repository. Adds what it finishes to progress.
+// The entry of report for project, which must have one. Member names are unique.
+ReportedProject &entryOf(VersionReport &report, const Project &project) {
+    return *std::ranges::find(report.projects, project.name, &ReportedProject::name);
+}
+
+// Step 8 for one repository. Adds what it finishes to progress and to the entries
+// of its Projects in report.
 int releaseRepository(const std::filesystem::path &git, const PendingRepository &repository,
-                      const FileWriter &write_file, ReleaseProgress &progress, std::ostream &out, std::ostream &err) {
+                      const FileWriter &write_file, ReleaseProgress &progress, VersionReport &report,
+                      std::ostream &out, std::ostream &err) {
     std::vector<FileUpdate> updates;
     for (const PendingProject *item : repository.projects) {
         updates.insert(updates.end(), item->updates.begin(), item->updates.end());
@@ -359,9 +367,16 @@ int releaseRepository(const std::filesystem::path &git, const PendingRepository 
     if (!commit) return kExitGit;
 
     ++progress.committed;
+    for (const PendingProject *item : repository.projects) {
+        entryOf(report, *item->project).release_commit = commit;
+    }
+
     const std::size_t created = createTags(release, tags, *commit, out, err);
     for (const std::string &tag : std::span(tags).first(created)) {
         progress.tags.push_back(tag);
+    }
+    for (const PendingProject *item : std::span(repository.projects).first(created)) {
+        entryOf(report, *item->project).tagged = true;
     }
 
     return created == tags.size() ? kExitOk : kExitGit;
@@ -391,14 +406,14 @@ void printSummary(std::span<const PendingRepository> repositories, const Release
 // Steps 7 and 8 with release: reads every file, then releases one repository at
 // a time and stops at the first failure.
 int releaseAll(const std::filesystem::path &git, std::span<PendingProject> pending,
-               std::span<const PendingRepository> repositories, const FileWriter &write_file, std::ostream &out,
-               std::ostream &err) {
+               std::span<const PendingRepository> repositories, const FileWriter &write_file, VersionReport &report,
+               std::ostream &out, std::ostream &err) {
     ReleaseProgress progress;
     int exit_code = readUpdates(pending, err);
     for (const PendingRepository &repository : repositories) {
         if (exit_code != kExitOk) break;
 
-        exit_code = releaseRepository(git, repository, write_file, progress, out, err);
+        exit_code = releaseRepository(git, repository, write_file, progress, report, out, err);
     }
 
     if (exit_code != kExitOk) {
@@ -408,11 +423,11 @@ int releaseAll(const std::filesystem::path &git, std::span<PendingProject> pendi
     return exit_code;
 }
 
-}  // namespace
-
-int runWorkspaceVersion(const Workspace &workspace, std::span<const Project *const> chosen,
-                        const VersionOptions &options, std::string_view date, const FileWriter &write_file,
-                        std::ostream &out, std::ostream &err) {
+// The steps of runWorkspaceVersion, as a VersionRun: fills report, and prints the
+// text output to out.
+int runSteps(const Workspace &workspace, std::span<const Project *const> chosen, const VersionOptions &options,
+             std::string_view date, const FileWriter &write_file, VersionReport &report, std::ostream &out,
+             std::ostream &err) {
     if (chosen.empty()) {
         err << "notch: the workspace has no projects\n";
         return kExitNothingToRelease;
@@ -455,6 +470,9 @@ int runWorkspaceVersion(const Workspace &workspace, std::span<const Project *con
 
     const std::vector<PendingRepository> to_release = bundledFirst(groupByRepository(pending, trees.tops, repositories));
 
+    for (const PendingProject &item : pending) {
+        report.projects.push_back(reportedProject(*item.project, item.pending));
+    }
     printVersions(pending, options.dry_run, out);
     if (options.dry_run) {
         if (options.release) {
@@ -463,12 +481,22 @@ int runWorkspaceVersion(const Workspace &workspace, std::span<const Project *con
         return kExitOk;
     }
 
-    if (options.release) return releaseAll(git, pending, to_release, write_file, out, err);
+    if (options.release) return releaseAll(git, pending, to_release, write_file, report, out, err);
 
     exit_code = readUpdates(pending, err);
     if (exit_code != kExitOk) return exit_code;
 
     return writeAll(pending, write_file, err);
+}
+
+}  // namespace
+
+int runWorkspaceVersion(const Workspace &workspace, std::span<const Project *const> chosen,
+                        const VersionOptions &options, std::string_view date, const FileWriter &write_file,
+                        std::ostream &out, std::ostream &err) {
+    return runWithReport(options, out, [&](VersionReport &report, std::ostream &text_out) {
+        return runSteps(workspace, chosen, options, date, write_file, report, text_out, err);
+    });
 }
 
 }  // namespace notch
