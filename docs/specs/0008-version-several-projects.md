@@ -1,6 +1,6 @@
 # 0008. Version several Projects
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-26
 
 Builds on [spec 0007](0007-workspaces.md), which defines the Workspace, its
