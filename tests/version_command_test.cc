@@ -10,6 +10,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -19,6 +21,7 @@
 #include "notch/git.h"
 #include "notch/project.h"
 #include "notch/version_steps.h"
+#include "notch/versioning.h"
 #include "test_support.h"
 
 namespace notch {
@@ -1009,6 +1012,108 @@ TEST_F(VersionCommandTagPatternTest, BothLinesOfTheWarningStartWithThePrefix) {
     EXPECT_EQ(err.str(),
               "notch: core: warning: no tag core@1.2.0, but v1.2.0 exists; counting every commit\n"
               "notch: core: if v1.2.0 is this project's tag, create the missing one first: git tag core@1.2.0 \"v1.2.0^{commit}\"\n");
+}
+
+// Bundled Projects
+
+// Runs workOutVersion on the Project at Version 0.1.0.
+class VersionCommandBundledTest : public VersionCommandTest {
+protected:
+    struct WorkedOut {
+        std::optional<PendingVersion> pending;
+        std::string err;
+    };
+
+    WorkedOut workOut(const std::vector<BundledVersion> &bundled, bool report_skipped = false) const {
+        std::ostringstream err;
+        std::optional<PendingVersion> pending =
+                workOutVersion(findGit(), loadProject(projectFile()), bundled, kDate, report_skipped, "notch: demo: ", err);
+
+        return {std::move(pending), err.str()};
+    }
+
+    // The names of raised, in order.
+    static std::vector<std::string> names(const std::vector<BundledVersion> &raised) {
+        std::vector<std::string> names;
+        for (const BundledVersion &version : raised) {
+            names.push_back(version.name);
+        }
+
+        return names;
+    }
+};
+
+TEST_F(VersionCommandBundledTest, ARaisedBundledProjectAsksForItsLevelWithoutCommits) {
+    tagCurrentVersion();
+
+    const WorkedOut result = workOut({{"types", "1.2.0", "1.3.0"}});
+
+    ASSERT_TRUE(result.pending);
+    EXPECT_EQ(result.pending->version, "0.2.0");
+    EXPECT_EQ(result.pending->tag, "v0.2.0");
+    ASSERT_EQ(names(result.pending->raised), std::vector<std::string>{"types"});
+    EXPECT_EQ(result.pending->raised[0].recorded, "1.2.0");
+    EXPECT_EQ(result.pending->raised[0].current, "1.3.0");
+    EXPECT_EQ(result.err, "notch: demo: bundles types 1.2.0 -> 1.3.0\n");
+}
+
+TEST_F(VersionCommandBundledTest, TheHighestLevelOfCommitsAndBundledProjectsWins) {
+    tagCurrentVersion();
+    repository_.commit("fix: a");
+
+    EXPECT_EQ(workOut({{"a", "1.0.0", "1.0.1"}, {"b", "1.0.0", "1.1.0"}, {"c", "1.0.0", "1.0.1"}}).pending->version, "0.2.0");
+
+    repository_.commit("feat!: b");
+
+    EXPECT_EQ(workOut({{"a", "1.0.0", "1.0.1"}}).pending->version, "1.0.0");
+}
+
+TEST_F(VersionCommandBundledTest, OnlyRaisedOnesAreKeptNextToEqualAndAheadOnes) {
+    tagCurrentVersion();
+
+    const WorkedOut result = workOut({{"ahead", "2.0.0", "1.9.0"}, {"build", "1.0.0+a", "1.0.0+b"}, {"equal", "1.0.0", "1.0.0"}, {"raised", "1.0.0-rc.1", "1.0.0"}});
+
+    ASSERT_TRUE(result.pending);
+    EXPECT_EQ(result.pending->version, "0.1.1");
+    EXPECT_EQ(names(result.pending->raised), std::vector<std::string>{"raised"});
+    EXPECT_EQ(result.err,
+              "notch: demo: warning: records ahead 2.0.0, but ahead is at 1.9.0\n"
+              "notch: demo: bundles raised 1.0.0-rc.1 -> 1.0.0\n");
+}
+
+TEST_F(VersionCommandBundledTest, AnAheadOneAsksForNothing) {
+    tagCurrentVersion();
+
+    const WorkedOut result = workOut({{"types", "2.0.0", "1.9.0"}});
+
+    EXPECT_FALSE(result.pending);
+    EXPECT_EQ(result.err,
+              "notch: demo: warning: records types 2.0.0, but types is at 1.9.0\n"
+              "notch: demo: no releasable commits since v0.1.0\n");
+}
+
+TEST_F(VersionCommandBundledTest, SkippedCommitsAreNamedBeforeBundledProjects) {
+    tagCurrentVersion();
+    const std::string skipped = repository_.commit("wip");
+
+    const WorkedOut result = workOut({{"types", "1.2.0", "1.2.1"}}, true);
+
+    EXPECT_EQ(result.err, "notch: demo: skipping " + hash7(skipped) +
+                                  ": not a Conventional Commit: wip\n"
+                                  "notch: demo: bundles types 1.2.0 -> 1.2.1\n");
+}
+
+TEST_F(VersionCommandBundledTest, WorkingOutAVersionOutsideARepositoryThrows) {
+    const TempDir elsewhere;
+    const Project project = loadProject(elsewhere.write("notch.toml", projectFileText("0.1.0")));
+    std::ostringstream err;
+
+    EXPECT_THROW(workOutVersion(findGit(), project, {}, kDate, false, "notch: ", err), GitError);
+}
+
+TEST_F(VersionCommandBundledTest, WorkingOutAVersionWithoutCommitsThrowsAlsoWithRaisedOnes) {
+    EXPECT_THROW(workOut({}), GitError);
+    EXPECT_THROW(workOut({{"types", "1.2.0", "1.3.0"}}), GitError);
 }
 
 // Date

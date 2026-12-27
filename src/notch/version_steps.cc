@@ -1,6 +1,7 @@
 #include "notch/version_steps.h"
 
 #include <algorithm>
+#include <compare>
 #include <cstddef>
 #include <filesystem>
 #include <map>
@@ -10,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "notch/cli.h"
@@ -90,6 +92,36 @@ Bump highestBump(const std::vector<ConventionalCommit> &commits) {
     Bump highest = Bump::kNone;
     for (const ConventionalCommit &commit : commits) {
         highest = std::max(highest, bumpFor(commit));
+    }
+
+    return highest;
+}
+
+// The ones of bundled whose recorded Version is lower than the current one, in the
+// same order. Names each of them on err, after prefix, and each one whose recorded
+// Version is ahead.
+std::vector<BundledVersion> raisedVersions(std::span<const BundledVersion> bundled, std::string_view prefix,
+                                           std::ostream &err) {
+    std::vector<BundledVersion> raised;
+    for (const BundledVersion &version : bundled) {
+        const std::weak_ordering order = compareVersions(version.recorded, version.current);
+        if (order < 0) {
+            err << prefix << "bundles " << version.name << ' ' << version.recorded << " -> " << version.current << '\n';
+            raised.push_back(version);
+        } else if (order > 0) {
+            err << prefix << "warning: records " << version.name << ' ' << version.recorded << ", but " << version.name
+                << " is at " << version.current << '\n';
+        }
+    }
+
+    return raised;
+}
+
+// The highest level any of bundled asks for.
+Bump highestBump(std::span<const BundledVersion> bundled) {
+    Bump highest = Bump::kNone;
+    for (const BundledVersion &version : bundled) {
+        highest = std::max(highest, bumpBetween(version.recorded, version.current));
     }
 
     return highest;
@@ -185,7 +217,7 @@ std::optional<std::string> releaseRefusal(const std::filesystem::path &git, cons
 }
 
 std::optional<PendingVersion> workOutVersion(const std::filesystem::path &git, const Project &project,
-                                             std::span<const BundledVersion> /*bundled*/, std::string_view date,
+                                             std::span<const BundledVersion> bundled, std::string_view date,
                                              bool report_skipped, std::string_view prefix, std::ostream &err) {
     const History history = readHistory(git, project);
     if (!history.since) {
@@ -193,14 +225,17 @@ std::optional<PendingVersion> workOutVersion(const std::filesystem::path &git, c
     }
 
     const std::vector<ConventionalCommit> commits = parseCommits(history.commits, report_skipped, prefix, err);
-    const Bump bump = highestBump(commits);
+    std::vector<BundledVersion> raised = raisedVersions(bundled, prefix, err);
+    const Bump bump = std::max(highestBump(commits), highestBump(raised));
     if (bump == Bump::kNone) {
         err << prefix << "no releasable commits since " << history.since.value_or("the first commit") << '\n';
         return std::nullopt;
     }
 
     const std::string version = nextVersion(project.version, bump);
-    return PendingVersion{version, versionTag(project.tag_pattern, version), changelogSection(version, date, commits), {}};
+    const std::string section = changelogSection(version, date, commits, raised);
+
+    return PendingVersion{version, versionTag(project.tag_pattern, version), section, std::move(raised)};
 }
 
 std::vector<FileUpdate> fileUpdates(const Project &project, const PendingVersion &pending) {
