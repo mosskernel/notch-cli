@@ -32,10 +32,19 @@ struct VersionOptions {
 };
 
 // Runs `notch version` for a loaded Project: works out the next Version from
-// the commits since the Version tag, then writes it to project.file and its
-// section to the Changelog in project.root. With options.release, also commits
-// those two files and puts the new Version tag on that commit; without it,
-// never commits or tags.
+// the commits since the Version tag and the Projects it bundles, then writes it to
+// project.file, with the recorded Versions that it raises, and its section to the
+// Changelog in project.root. With options.release, also commits those two files
+// and puts the new Version tag on that commit; without it, never commits or tags.
+//
+// workspace is the loaded Workspace whose relationships count, or nullptr when
+// there is none; then project.bundles and project.uses are not looked at: only
+// commits count and the recorded Versions stay as they are. When it isn't nullptr,
+// project must be one of the objects in workspace->projects, not a copy. The
+// Version, notices and warnings are then those of runWorkspaceVersion with only
+// this Project chosen, but its Tag patterns check isn't made, and the lines about
+// this Project don't name it. Finding and loading the Workspace, and warning that
+// there is none, is for the caller.
 //
 // date is the section's date, as YYYY-MM-DD. Results go to out and problems
 // to err, each problem as "notch: <message>". <hash7> is the first 7
@@ -62,10 +71,17 @@ struct VersionOptions {
 //     one first: git tag <tag> "v<Version>^{commit}"". The warning doesn't change
 //     the exit code. With dry_run, then prints "notch: skipping <hash7>: not a
 //     Conventional Commit: <first line>" to err for each commit that doesn't
-//     parse. Without it, such commits are skipped silently.
-//  4. When no commit asks for a Bump, prints "notch: no releasable commits
-//     since <tag>", or "... since the first commit" when <tag> names no commit,
-//     to err and returns kExitNothingToRelease.
+//     parse. Without it, such commits are skipped silently. With a workspace,
+//     then compares each bundled Project's recorded Version with the one in its
+//     Project file, by name, and prints "notch: bundles <name> <old> -> <new>" to
+//     err for one that is lower, and "notch: warning: records <name> <recorded>,
+//     but <name> is at <version>" for one that is ahead.
+//  4. When no commit and no bundled Project asks for a Bump, prints "notch: no
+//     releasable commits since <tag>", or "... since the first commit" when <tag>
+//     names no commit, to err. With a workspace, then prints the notices about two
+//     Projects that workOutChosenVersions in chosen_versions.h lists, whether or
+//     not there is a Bump; they don't change the exit code. Without a Bump,
+//     returns kExitNothingToRelease.
 //  5. With release, when refs/tags/<new tag> exists, whatever it points at,
 //     prints "notch: cannot release: tag <new tag> already exists" and returns
 //     kExitReleaseRefused.
@@ -79,8 +95,9 @@ struct VersionOptions {
 //     write <path>: <reason>" and returns kExitWrite. If the Changelog was
 //     written by then, that line is followed by "notch: <path> was already
 //     written" without release; with release, the Changelog is restored
-//     instead. When the Project file no longer holds a Version, prints the
-//     diagnostics and returns kExitProject; nothing is written then.
+//     instead. When the Project file no longer holds a Version, or a recorded
+//     Version to change, prints the diagnostics and returns kExitProject;
+//     nothing is written then.
 //  8. Without release, returns kExitOk. With release, commits exactly the two
 //     files, each at its writeTarget, with releaseCommitMessage as message, and
 //     prints "committed <hash7> chore(release): <new tag>" to out. When that
@@ -103,12 +120,13 @@ struct VersionOptions {
 // failure.
 //
 // The exit codes are in cli.h.
-int runVersion(const Project &project, const VersionOptions &options, std::string_view date,
-               const FileWriter &write_file, std::ostream &out, std::ostream &err);
+int runVersion(const Project &project, const Workspace *workspace, const VersionOptions &options,
+               std::string_view date, const FileWriter &write_file, std::ostream &out, std::ostream &err);
 
 // Runs `notch version --all` or `notch version <project>...`: versions each
-// chosen Project from its own commits, and with options.release releases them,
-// in one commit per repository that carries a Version tag for each.
+// chosen Project from its own commits and the Projects it bundles, and with
+// options.release releases them, in one commit per repository that carries a
+// Version tag for each.
 //
 // workspace is a loaded Workspace. chosen point into workspace.projects, in
 // Member order, each once. date, options, write_file, out and err are as for
@@ -134,11 +152,17 @@ int runVersion(const Project &project, const VersionOptions &options, std::strin
 //     cannot release in <top folder>: <reason>", with the reason of
 //     releaseRefusal, kExitReleaseRefused. A GitError is "notch: <top folder>:
 //     <what()>", kExitGit.
-//  4. Works out each new Version, as workOutVersion does: warnings, skipped
-//     commits with dry_run, and "notch: <project>: no releasable commits since
-//     <tag>", or "... since the first commit". Such a Project is left out from
-//     here on. When none is left, returns kExitNothingToRelease. A GitError is
-//     "notch: <project>: <what()>", kExitGit.
+//  4. Works out each new Version, bundled Projects before their bundlers, as
+//     workOutChosenVersions in chosen_versions.h does. Prints for each Project, in
+//     Member order: the missing tag warning, skipped commits with dry_run,
+//     "notch: <project>: bundles <name> <old> -> <new>" for each recorded Version
+//     that is raised, "notch: <project>: warning: records <name> <recorded>, but
+//     <name> is at <version>" for each that is ahead, and, when no commit and no
+//     bundled Project asks for a Bump, "notch: <project>: no releasable commits
+//     since <tag>", or "... since the first commit". Such a Project is left out
+//     from here on. A GitError is "notch: <project>: <what()>", kExitGit.
+//     Without a GitError, then prints the notices about two Projects. When no
+//     Project is left, returns kExitNothingToRelease.
 //  5. With release, checks that no new tag exists, whatever it points at:
 //     "notch: <project>: cannot release: tag <tag> already exists",
 //     kExitReleaseRefused. A GitError is as in step 4.
@@ -151,19 +175,29 @@ int runVersion(const Project &project, const VersionOptions &options, std::strin
 //  7. Reads every file of the run and works out its new content before the first
 //     write, also with release. When a file can't be read, prints "notch: cannot
 //     write <path>: <reason>" and returns kExitWrite; when a Project file no
-//     longer holds a Version, prints "notch: <project>: <message>" for each
-//     diagnostic of the ProjectError and returns kExitProject.
+//     longer holds a Version, or a recorded Version to change, prints "notch:
+//     <project>: <message>" for each diagnostic of the ProjectError and returns
+//     kExitProject.
 //     With release, the summary lines below follow either.
 //     Without release, writes each Project's Changelog and then its Project file,
 //     and returns kExitOk. When a write fails, prints "notch: cannot write
 //     <path>: <reason>", restores every file written in this run and returns
 //     kExitWrite.
-//  8. With release, handles one repository at a time, in the order of their first
-//     chosen Member: writes its files, commits exactly those with
-//     releaseCommitMessage of its tags, then puts an annotated tag for each
-//     Project, with its own name as message, on that commit. Prints "committed
-//     <hash7> <subject>" and a "tagged <tag>" line for each to out. Returns
-//     kExitOk when every repository is done.
+//  8. With release, handles one repository at a time, in the order given below:
+//     writes its files, commits exactly those with releaseCommitMessage of its
+//     tags, then puts an annotated tag for each Project, with its own name as
+//     message, on that commit. Prints "committed <hash7> <subject>" and a "tagged
+//     <tag>" line for each to out. Returns kExitOk when every repository is done.
+//
+// The order of the repositories in step 8, and of the "would" lines in step 6, puts
+// one that holds a bundled Project before one that holds its bundler. Only the
+// Projects that get a new Version count. One repository leads to another when such
+// a Project in it bundles one in the other. A repository waits for each one that it
+// leads to, directly or through others, unless that one also leads back to it. The
+// next one is each time the first, by first chosen Member, that waits for none of
+// those left. So without relationships between them, and when they bundle from each
+// other, the order is that of their first chosen Member. Steps 1 to 3 always
+// have that order.
 //
 // When step 8 fails, later repositories are not touched:
 //  - A failed write prints "notch: cannot write <path>: <reason>", restores that

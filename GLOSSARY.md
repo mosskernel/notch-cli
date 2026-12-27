@@ -5,12 +5,24 @@
 The step from the current Version to the next one, at one of three levels:
 major, minor or patch. Each Conventional Commit since the Version tag asks for a
 level: a breaking change asks for major, `feat` for minor, and `fix` or `perf`
-for patch. The Bump is the highest level asked for. When no commit asks for
-one, there is nothing to release.
+for patch. A bundled Project with a new Version asks its bundler for a level too. The
+Bump is the highest level asked for. When nothing asks for one, there is nothing to
+release.
 
 - **Avoid:** increment, release type
 - **In code:** `Bump`, `bumpFor`, `nextVersion` in `src/notch/versioning.h`
-- **See also:** [Conventional Commit](#conventional-commit), [Version](#version)
+- **See also:** [Bundle](#bundle), [Conventional Commit](#conventional-commit), [Version](#version)
+
+## Bundle
+
+A relationship between two Projects: one, the bundler, ships the other's code as
+part of itself. A new Version of the bundled Project raises the bundler at least
+as much. The bundler's Project file records the Version it last shipped.
+
+- **Avoid:** hard dependency, include, embed
+- **In code:** the `[project.bundles]` table of `notch.toml`; `Relationship`, `Project::bundles` in
+  `src/notch/project.h`; `BundledVersion`, `bumpBetween` in `src/notch/versioning.h`
+- **See also:** [Bump](#bump), [Dependency](#dependency), [Use](#use)
 
 ## Changelog
 
@@ -38,7 +50,7 @@ A Target that must run before another Target. A Target lists its Dependencies in
 `depends_on`, by name, or by qualified name when they are in another Project of
 the Workspace.
 
-- **Avoid:** prerequisite, requirement
+- **Avoid:** prerequisite, requirement, a relationship between Projects (that is a [Bundle](#bundle) or a [Use](#use))
 - **In code:** `Dependency`, `Target::depends_on` in `src/notch/project.h`
 - **See also:** [Qualified name](#qualified-name), [Target](#target)
 
@@ -179,6 +191,17 @@ don't get them.
 - **Avoid:** extra args, passthrough, parameters
 - **In code:** `appendArguments` in `src/notch/target_arguments.h`
 - **See also:** [Step](#step), [Target](#target)
+
+## Use
+
+A relationship between two Projects: one works with the other while both run, for
+example by sending it requests, but doesn't ship its code. It names the major Version
+it works with. A new Version of the used Project never changes that of its user.
+
+- **Avoid:** soft dependency, external dependency, requires
+- **In code:** the `[project.uses]` table of `notch.toml`; `Relationship`, `Project::uses` in
+  `src/notch/project.h`; `majorVersion` in `src/notch/versioning.h`
+- **See also:** [Bundle](#bundle), [Dependency](#dependency), [Version](#version)
 
 ## Version
 

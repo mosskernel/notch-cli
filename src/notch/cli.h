@@ -27,9 +27,10 @@ constexpr int kExitUsage = 2;
 // repository with the same Tag pattern.
 constexpr int kExitProject = 3;
 
-// Exit code for `version` when no commit since the Version tag asks for a
-// Bump, with --all or names in any of the Projects, or when the Workspace has no
-// Projects. Nothing was written.
+// Exit code for `version` when no commit since the Version tag and no bundled
+// Project asks for a Bump, with --all or names in any of the Projects, or when the
+// Workspace has no Projects. Notices and warnings about bundled and used Projects
+// don't change it. Nothing was written.
 constexpr int kExitNothingToRelease = 4;
 
 // Exit code for `version` when git is missing, a Project is not in a
@@ -74,17 +75,29 @@ constexpr int kExitInterrupted = 130;
 // The workspace subcommand takes no arguments and prints the Workspace.
 //
 // The Workspace is read only for the workspace subcommand, --all, a qualified
-// name, version with Project names, or a run that reaches a Dependency in another
-// Project. Its file is searched from the current Project's root. A command that
-// uses no current Project (workspace, --all, only qualified names, or version with
-// Project names) doesn't load one, and searches from the folder of the file named
-// by --file, which need not exist, or else from std::filesystem::current_path(). A
-// current Project that is used with the Workspace must be one of its Members.
+// name, version with Project names, a run that reaches a Dependency in another
+// Project, or plain version when the current Project has an entry in
+// project.bundles or project.uses. Any other plain version never searches for it,
+// also when both tables are there but empty. Its file is searched from the current
+// Project's root. A command that uses no current Project (workspace, --all, only
+// qualified names, or version with Project names) doesn't load one, and searches
+// from the folder of the file named by --file, which need not exist, or else from
+// std::filesystem::current_path(). A current Project that is used with the
+// Workspace must be one of its Members.
+//
+// Plain version searches before it runs git. When it finds no Workspace file, it
+// prints "notch: warning: no notch-workspace.toml found in <root> or its parents;
+// not checking bundled and used projects" to err, with <root> the Project root, and
+// goes on with only the Project's own commits; the exit code doesn't change. An
+// invalid Workspace, or one that the Project is not a Member of, is kExitProject,
+// and nothing is written.
 //
 // The version subcommand works out the next Version of the current Project and
 // writes it with its Changelog section, and with --release also commits and tags
-// them. With --all, it does so for every Member of the Workspace, and with Project
-// names for those Members, in Member order, a name given twice counting once.
+// them. The Projects it bundles count too, and with a Workspace it prints notices
+// about bundled and used Projects. With --all, it does so for every Member of the
+// Workspace, and with Project names for those Members, in Member order, a name
+// given twice counting once.
 // --all, --dry-run and --release may each be given once. Options and names may come
 // in any order, but --all and names exclude each other. It returns
 // kExitNothingToRelease, kExitGit, kExitWrite or kExitReleaseRefused when it

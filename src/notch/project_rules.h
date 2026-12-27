@@ -18,6 +18,10 @@ bool isValidTargetName(std::string_view name);
 // Returns true when version is a SemVer 2.0.0 version, with no leading v.
 bool isValidVersion(std::string_view version);
 
+// Returns true when major is a major Version: digits without a leading zero, or
+// "0". It may have any length.
+bool isValidMajorVersion(std::string_view major);
+
 // Returns true when pattern is a valid Tag pattern: it holds {version} exactly
 // once, and everything else in it is ASCII letters, digits and . _ - / @ +. With
 // Version 1.2.0 filled in, it must also be a name git accepts for a tag, by the

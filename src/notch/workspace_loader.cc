@@ -11,6 +11,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -39,6 +40,11 @@ void throwIfAny(std::vector<Diagnostic> problems) {
 // The problem of dependency, an entry in project's file.
 Diagnostic atDependency(const Project &project, const Dependency &dependency, std::string message) {
     return Diagnostic{project.file, dependency.line, dependency.column, std::move(message)};
+}
+
+// The problem of relationship, an entry in project's file.
+Diagnostic atRelationship(const Project &project, const Relationship &relationship, std::string message) {
+    return Diagnostic{project.file, relationship.line, relationship.column, std::move(message)};
 }
 
 // Reads the [workspace] table. Returns the folder of every Member, relative to
@@ -147,8 +153,19 @@ void checkNames(const std::vector<Project> &projects) {
     throwIfAny(std::move(problems));
 }
 
-// Stage 4: checks that every Dependency in another Project exists.
-void checkDependencies(const std::vector<Project> &projects) {
+// Adds a problem for each entry of relationships, the table called table in
+// project's file, that no Project in projects has the name of.
+void addUnknownProjects(const std::vector<Project> &projects, const Project &project, std::string_view table, const std::vector<Relationship> &relationships, std::vector<Diagnostic> &problems) {
+    for (const Relationship &relationship : relationships) {
+        if (projectNamed(projects, relationship.project) != nullptr) continue;
+
+        problems.push_back(atRelationship(project, relationship, std::string(table) + " names unknown project '" + relationship.project + "'"));
+    }
+}
+
+// Stage 4: checks that every Dependency in another Project exists, and every
+// Project that another one bundles or uses.
+void checkReferences(const std::vector<Project> &projects) {
     std::vector<Diagnostic> problems;
     for (const Project &project : projects) {
         std::vector<Diagnostic> in_project;
@@ -164,6 +181,9 @@ void checkDependencies(const std::vector<Project> &projects) {
                 }
             }
         }
+        addUnknownProjects(projects, project, "bundles", project.bundles, in_project);
+        addUnknownProjects(projects, project, "uses", project.uses, in_project);
+
         sortByPosition(in_project);
         append(problems, std::move(in_project));
     }
@@ -176,10 +196,31 @@ std::string dependencyName(const Project &project, const Dependency &dependency)
     return formatQualifiedName({dependency.project.empty() ? project.name : dependency.project, dependency.target});
 }
 
-// Stage 5: checks that no Dependencies form a cycle. Every Dependency must
-// exist. The names are compared as text, because that decides which Target a
-// cycle starts with.
-void checkCycles(const std::vector<Project> &projects) {
+// The part of a cycle that its problem needs, besides the name it starts with.
+struct Cycle {
+    std::string second;  // the name that the first one leads to
+    std::string path;    // the whole cycle, as "a -> b -> a"
+};
+
+// The cycles of graph, by the name each starts with. findDependencyCycles gives
+// at most one per name.
+std::map<std::string, Cycle> cyclesByFirstName(const std::map<std::string, std::vector<std::string>> &graph) {
+    std::map<std::string, Cycle> cycles;
+    for (const std::vector<std::string> &cycle : findDependencyCycles(graph)) {
+        std::string path = cycle.front();
+        for (std::size_t i = 1; i < cycle.size(); ++i) {
+            path += " -> " + cycle[i];
+        }
+        cycles[cycle.front()] = Cycle{cycle[1], std::move(path)};
+    }
+
+    return cycles;
+}
+
+// The cycles of Dependencies, by the qualified name of their first Target. The
+// names are compared as text, because that decides which Target a cycle starts
+// with.
+std::map<std::string, Cycle> dependencyCycles(const std::vector<Project> &projects) {
     std::map<std::string, std::vector<std::string>> graph;
     for (const Project &project : projects) {
         for (const auto &[name, target] : project.targets) {
@@ -190,32 +231,62 @@ void checkCycles(const std::vector<Project> &projects) {
         }
     }
 
-    // The second name and the text of each cycle, by its first name. There is
-    // at most one cycle per first name.
-    std::map<std::string, std::pair<std::string, std::string>> cycles;
-    for (const std::vector<std::string> &cycle : findDependencyCycles(graph)) {
-        std::string path = cycle.front();
-        for (std::size_t i = 1; i < cycle.size(); ++i) {
-            path += " -> " + cycle[i];
+    return cyclesByFirstName(graph);
+}
+
+// The cycles of Projects that bundle each other, by the name of their first
+// Project.
+std::map<std::string, Cycle> bundleCycles(const std::vector<Project> &projects) {
+    std::map<std::string, std::vector<std::string>> graph;
+    for (const Project &project : projects) {
+        std::vector<std::string> &edges = graph[project.name];
+        for (const Relationship &bundled : project.bundles) {
+            edges.push_back(bundled.project);
         }
-        cycles[cycle.front()] = {cycle[1], std::move(path)};
     }
+
+    return cyclesByFirstName(graph);
+}
+
+// Adds a problem for each of cycles that starts with a Target of project.
+void addDependencyCycles(const Project &project, const std::map<std::string, Cycle> &cycles, std::vector<Diagnostic> &problems) {
+    for (const auto &[name, target] : project.targets) {
+        const auto cycle = cycles.find(formatQualifiedName({project.name, name}));
+        if (cycle == cycles.end()) continue;
+
+        for (const Dependency &dependency : target.depends_on) {
+            if (dependencyName(project, dependency) == cycle->second.second) {
+                problems.push_back(atDependency(project, dependency, "dependency cycle: " + cycle->second.path));
+                break;
+            }
+        }
+    }
+}
+
+// Adds a problem when one of cycles starts with project.
+void addBundleCycle(const Project &project, const std::map<std::string, Cycle> &cycles, std::vector<Diagnostic> &problems) {
+    const auto cycle = cycles.find(project.name);
+    if (cycle == cycles.end()) return;
+
+    for (const Relationship &bundled : project.bundles) {
+        if (bundled.project == cycle->second.second) {
+            problems.push_back(atRelationship(project, bundled, "bundle cycle: " + cycle->second.path));
+        }
+    }
+}
+
+// Stage 5: checks that no Dependencies form a cycle, and no Projects bundle each
+// other. Every Dependency and every bundled Project must exist.
+void checkCycles(const std::vector<Project> &projects) {
+    const std::map<std::string, Cycle> dependency_cycles = dependencyCycles(projects);
+    const std::map<std::string, Cycle> bundle_cycles = bundleCycles(projects);
 
     std::vector<Diagnostic> problems;
     for (const Project &project : projects) {
         std::vector<Diagnostic> in_project;
-        for (const auto &[name, target] : project.targets) {
-            const auto cycle = cycles.find(formatQualifiedName({project.name, name}));
-            if (cycle == cycles.end()) continue;
+        addDependencyCycles(project, dependency_cycles, in_project);
+        addBundleCycle(project, bundle_cycles, in_project);
 
-            const auto &[second, path] = cycle->second;
-            for (const Dependency &dependency : target.depends_on) {
-                if (dependencyName(project, dependency) == second) {
-                    in_project.push_back(atDependency(project, dependency, "dependency cycle: " + path));
-                    break;
-                }
-            }
-        }
         sortByPosition(in_project);
         append(problems, std::move(in_project));
     }
@@ -230,7 +301,7 @@ Workspace loadWorkspace(const std::filesystem::path &file) {
     workspace.projects = loadMembers(distinctFolders(workspace.root, folders));
 
     checkNames(workspace.projects);
-    checkDependencies(workspace.projects);
+    checkReferences(workspace.projects);
     checkCycles(workspace.projects);
 
     return workspace;

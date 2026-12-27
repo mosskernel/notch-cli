@@ -366,6 +366,51 @@ TEST(WorkspaceLoaderTest, AnUnknownDependencyHidesCycles) {
     EXPECT_EQ(problemsIn(temp), (Strings{"core/notch.toml:7:28: depends_on names unknown target 'app/nope'"}));
 }
 
+TEST(WorkspaceLoaderTest, UnknownBundledAndUsedProjectsAreReportedAtTheirKeys) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"types\", \"api\"]\n");
+    writeProject(temp, "web", "web", "[project.uses]\napi = \"1\"\n  auth = \"3\"\n");
+    writeProject(temp, "types", "types");
+    writeProject(temp, "api", "api", "[project.bundles]\ntypes = \"1.0.0\"\ntypo = \"1.0.0\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:7:3: uses names unknown project 'auth'",
+                                        "api/notch.toml:7:1: bundles names unknown project 'typo'",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, UnknownNamesOfEveryKindAreReportedTogetherByMemberThenPosition) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"app\"]\n");
+    writeProject(temp, "web", "web",
+                 "[project.uses]\n"
+                 "zeta = \"1\"\n"
+                 "beta = \"1\"\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"nope/build\"]\n"
+                 "[project.bundles]\n"
+                 "alpha = \"1.0.0\"\n");
+    writeProject(temp, "app", "app", "[project.bundles]\ngamma = \"1.0.0\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:6:1: uses names unknown project 'zeta'",
+                                        "web/notch.toml:7:1: uses names unknown project 'beta'",
+                                        "web/notch.toml:10:15: depends_on names unknown project 'nope'",
+                                        "web/notch.toml:12:1: bundles names unknown project 'alpha'",
+                                        "app/notch.toml:6:1: bundles names unknown project 'gamma'",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, ARelationshipNamesAProjectAndNotItsFolder) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"api\", \"folder\"]\n");
+    writeProject(temp, "api", "api", "[project.bundles]\ntypes = \"1.0.0\"\n[project.uses]\nfolder = \"1\"\n");
+    writeProject(temp, "folder", "types");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"api/notch.toml:8:1: uses names unknown project 'folder'"}));
+}
+
 // Stage 5: cycles across Projects
 
 TEST(WorkspaceLoaderTest, ACycleIsReportedOnceAtTheEntryThatLeadsToItsSecondTarget) {
@@ -436,6 +481,106 @@ TEST(WorkspaceLoaderTest, CyclesAreReportedInTheMemberOrderOfTheirFirstTargetThe
                                         "app/notch.toml:7:15: dependency cycle: app/test -> core/test -> app/test",
                                         "app/notch.toml:10:15: dependency cycle: app/build -> core/build -> app/build",
                                 }));
+}
+
+TEST(WorkspaceLoaderTest, TwoProjectsThatBundleEachOtherAreReportedOnceInTheFirstByName) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"types\", \"core\", \"api\"]\n");
+    writeProject(temp, "types", "types", "[project.bundles]\napi = \"1.0.0\"\n");
+    writeProject(temp, "core", "core");
+    writeProject(temp, "api", "api", "[project.bundles]\ncore = \"1.0.0\"\ntypes = \"1.0.0\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"api/notch.toml:7:1: bundle cycle: api -> types -> api"}));
+}
+
+TEST(WorkspaceLoaderTest, ABundleCycleOfThreeProjectsNamesThemInOrder) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"types\", \"sdk\", \"api\"]\n");
+    writeProject(temp, "types", "types", "[project.bundles]\nsdk = \"1.0.0\"\n");
+    writeProject(temp, "sdk", "sdk", "[project.bundles]\napi = \"1.0.0\"\n");
+    writeProject(temp, "api", "api", "[project.bundles]\ntypes = \"1.0.0\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"api/notch.toml:6:1: bundle cycle: api -> types -> sdk -> api"}));
+}
+
+TEST(WorkspaceLoaderTest, SeparateBundleCyclesAreReportedInTheMemberOrderOfTheirFirstProject) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"zulu\", \"net\", \"core\", \"app\"]\n");
+    writeProject(temp, "zulu", "zulu", "[project.bundles]\nnet = \"1.0.0\"\n");
+    writeProject(temp, "net", "net", "[project.bundles]\nzulu = \"1.0.0\"\n");
+    writeProject(temp, "core", "core", "[project.bundles]\napp = \"1.0.0\"\n");
+    writeProject(temp, "app", "app", "[project.bundles]\ncore = \"1.0.0\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "net/notch.toml:6:1: bundle cycle: net -> zulu -> net",
+                                        "app/notch.toml:6:1: bundle cycle: app -> core -> app",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, BundleCyclesAndDependencyCyclesOfAMemberAreReportedByPosition) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"core/build\"]\n"
+                 "[project.bundles]\n"
+                 "core = \"1.0.0\"\n"
+                 "[targets.test]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"core/test\"]\n");
+    writeProject(temp, "core", "core",
+                 "[project.bundles]\n"
+                 "app = \"1.0.0\"\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/build\"]\n"
+                 "[targets.test]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/test\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "app/notch.toml:7:15: dependency cycle: app/build -> core/build -> app/build",
+                                        "app/notch.toml:9:1: bundle cycle: app -> core -> app",
+                                        "app/notch.toml:12:15: dependency cycle: app/test -> core/test -> app/test",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, AChainOfBundlesIsNoCycle) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"api\", \"types\", \"sdk\"]\n");
+    writeProject(temp, "api", "api", "[project.bundles]\ntypes = \"1.0.0\"\n");
+    writeProject(temp, "types", "types");
+    writeProject(temp, "sdk", "sdk", "[project.bundles]\napi = \"1.0.0\"\ntypes = \"1.0.0\"\n");
+
+    EXPECT_EQ(memberNames(loadWorkspace(file)), (Strings{"api", "types", "sdk"}));
+}
+
+TEST(WorkspaceLoaderTest, ProjectsMayUseEachOther) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"api\"]\n");
+    writeProject(temp, "web", "web", "[project.uses]\napi = \"1\"\n");
+    writeProject(temp, "api", "api", "[project.uses]\nweb = \"1\"\n");
+
+    EXPECT_EQ(memberNames(loadWorkspace(file)), (Strings{"web", "api"}));
+}
+
+TEST(WorkspaceLoaderTest, AProjectMayBundleOneThatUsesIt) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"api\", \"types\"]\n");
+    writeProject(temp, "api", "api", "[project.bundles]\ntypes = \"1.0.0\"\n");
+    writeProject(temp, "types", "types", "[project.uses]\napi = \"1\"\n");
+
+    EXPECT_EQ(memberNames(loadWorkspace(file)), (Strings{"api", "types"}));
+}
+
+TEST(WorkspaceLoaderTest, AnUnknownBundledProjectHidesBundleCycles) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"api\", \"types\"]\n");
+    writeProject(temp, "api", "api", "[project.bundles]\ntypes = \"1.0.0\"\n");
+    writeProject(temp, "types", "types", "[project.bundles]\napi = \"1.0.0\"\nnope = \"1.0.0\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"types/notch.toml:7:1: bundles names unknown project 'nope'"}));
 }
 
 }  // namespace

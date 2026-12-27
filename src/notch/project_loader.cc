@@ -24,6 +24,86 @@
 namespace notch {
 namespace {
 
+// The two tables of relationships in [project].
+enum class RelationshipKind {
+    kBundles,
+    kUses,
+};
+
+std::string invalidProjectName(const std::string &name) {
+    return "invalid project name '" + name + "': use lowercase letters, digits, '-' and '_', starting with a letter or digit";
+}
+
+std::string invalidVersion(const std::string &version) {
+    return "invalid version '" + version + "': expected a SemVer version such as 1.2.0";
+}
+
+// Returns the first problem with name, the key of an entry of the given kind, or
+// std::nullopt when there is none. table is [project], and project_name is empty
+// when the file doesn't give a name.
+std::optional<std::string> relationshipNameProblem(const std::string &name, RelationshipKind kind, const toml::table &table, const std::string &project_name) {
+    if (!isValidProjectName(name)) return invalidProjectName(name);
+
+    // name is valid and so not empty: it never equals the name of a nameless Project.
+    const bool is_bundle = kind == RelationshipKind::kBundles;
+    if (name == project_name) return "project '" + name + "' cannot " + (is_bundle ? "bundle" : "use") + " itself";
+    if (is_bundle) return std::nullopt;
+
+    const toml::table *bundles = table["bundles"].as_table();
+    if (bundles != nullptr && bundles->contains(name)) return "project '" + name + "' is in both bundles and uses";
+
+    return std::nullopt;
+}
+
+// Returns the problem with version, the value of an entry of the given kind, or
+// std::nullopt when there is none.
+std::optional<std::string> relationshipVersionProblem(const std::string &version, RelationshipKind kind) {
+    if (kind == RelationshipKind::kBundles) {
+        if (isValidVersion(version)) return std::nullopt;
+
+        return invalidVersion(version);
+    }
+
+    if (isValidMajorVersion(version)) return std::nullopt;
+
+    return "invalid major version '" + version + "': expected a number such as 2";
+}
+
+// Reads the relationships of the given kind in table, which is [project], sorted
+// by name, since toml++ keeps a table sorted by key. Reports a wrong type, and
+// every problem with an entry's name or value, which are checked separately.
+// project_name is empty when the file doesn't give a name.
+std::vector<Relationship> readRelationships(const toml::table &table, RelationshipKind kind, const std::string &project_name, Problems &problems) {
+    const std::string key = kind == RelationshipKind::kBundles ? "bundles" : "uses";
+    const toml::node *node = table.get(key);
+    if (node == nullptr) return {};
+
+    const toml::table *entries = node->as_table();
+    if (entries == nullptr) {
+        problems.add(node->source().begin, key + " must be a table");
+        return {};
+    }
+
+    std::vector<Relationship> relationships;
+    for (const auto &[entry_key, value] : *entries) {
+        const std::string name(entry_key.str());
+        const toml::source_position &position = entry_key.source().begin;
+        if (std::optional<std::string> problem = relationshipNameProblem(name, kind, table, project_name)) {
+            problems.add(position, std::move(*problem));
+        }
+
+        const std::optional<std::string> version = readString(*entries, name, problems);
+        if (!version) continue;
+
+        if (std::optional<std::string> problem = relationshipVersionProblem(*version, kind)) {
+            problems.add(value.source().begin, std::move(*problem));
+        }
+        relationships.push_back(Relationship{name, *version, static_cast<int>(position.line), static_cast<int>(position.column)});
+    }
+
+    return relationships;
+}
+
 // Reads the [project] table into project.
 void readProjectTable(const toml::table &document, Project &project, Problems &problems) {
     const toml::node *node = document.get("project");
@@ -38,20 +118,20 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
         return;
     }
 
-    checkKnownKeys(*table, {"name", "version", "tag", "description"}, "[project]", problems);
+    checkKnownKeys(*table, {"name", "version", "tag", "description", "bundles", "uses"}, "[project]", problems);
     requireKey(*table, "name", "[project]", problems);
     requireKey(*table, "version", "[project]", problems);
 
     if (const std::optional<std::string> name = readString(*table, "name", problems)) {
         if (!isValidProjectName(*name)) {
-            problems.add(table->get("name")->source().begin, "invalid project name '" + *name + "': use lowercase letters, digits, '-' and '_', starting with a letter or digit");
+            problems.add(table->get("name")->source().begin, invalidProjectName(*name));
         }
         project.name = *name;
     }
 
     if (const std::optional<std::string> version = readString(*table, "version", problems)) {
         if (!isValidVersion(*version)) {
-            problems.add(table->get("version")->source().begin, "invalid version '" + *version + "': expected a SemVer version such as 1.2.0");
+            problems.add(table->get("version")->source().begin, invalidVersion(*version));
         }
         project.version = *version;
     }
@@ -65,6 +145,8 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
     }
 
     project.description = readString(*table, "description", problems).value_or("");
+    project.bundles = readRelationships(*table, RelationshipKind::kBundles, project.name, problems);
+    project.uses = readRelationships(*table, RelationshipKind::kUses, project.name, problems);
 }
 
 // Reads command into Steps. Reports a wrong type, an empty array and every

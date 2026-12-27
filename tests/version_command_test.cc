@@ -3,6 +3,7 @@
 
 #include "notch/version_command.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -10,6 +11,8 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -19,6 +22,8 @@
 #include "notch/git.h"
 #include "notch/project.h"
 #include "notch/version_steps.h"
+#include "notch/versioning.h"
+#include "notch/workspace.h"
 #include "test_support.h"
 
 namespace notch {
@@ -35,7 +40,7 @@ struct Result {
 Result runWith(const Project &project, const VersionOptions &options, const FileWriter &write_file) {
     std::ostringstream out;
     std::ostringstream err;
-    const int exit_code = runVersion(project, options, kDate, write_file, out, err);
+    const int exit_code = runVersion(project, nullptr, options, kDate, write_file, out, err);
 
     return {exit_code, out.str(), err.str()};
 }
@@ -460,7 +465,7 @@ TEST_F(VersionCommandTest, TheVersionLineIsPrintedBeforeTheFirstWrite) {
         }
     };
 
-    runVersion(loadProject(projectFile()), VersionOptions{}, kDate, write_file, output, output);
+    runVersion(loadProject(projectFile()), nullptr, VersionOptions{}, kDate, write_file, output, output);
 
     EXPECT_EQ(printed, "0.1.0 -> 0.2.0\n");
 }
@@ -470,7 +475,7 @@ TEST_F(VersionCommandTest, DryRunNamesSkippedCommitsBeforeTheVersionLine) {
     repository_.commit("feat: a");
     std::ostringstream output;
 
-    runVersion(loadProject(projectFile()), VersionOptions{.dry_run = true}, kDate, writeFileAtomically, output, output);
+    runVersion(loadProject(projectFile()), nullptr, VersionOptions{.dry_run = true}, kDate, writeFileAtomically, output, output);
 
     EXPECT_TRUE(output.str().starts_with("notch: skipping " + hash7(skipped) + ": not a Conventional Commit: wip\n0.1.0 -> 0.2.0\n")) << output.str();
 }
@@ -481,7 +486,7 @@ TEST_F(VersionCommandTest, ReleasePrintsTheVersionThenTheCommitThenTheTag) {
     prepareRelease();
     std::ostringstream output;
 
-    const int exit_code = runVersion(loadProject(projectFile()), VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
+    const int exit_code = runVersion(loadProject(projectFile()), nullptr, VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
 
     const std::string head = repository_.git({"rev-parse", "HEAD"});
     EXPECT_EQ(exit_code, kExitOk);
@@ -648,7 +653,7 @@ TEST_F(VersionCommandTest, AFailedCommitPrintsGitsOutputAfterTheVersionAndRestor
     const std::string before = repository_.state();
     std::ostringstream output;
 
-    const int exit_code = runVersion(loadProject(projectFile()), VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
+    const int exit_code = runVersion(loadProject(projectFile()), nullptr, VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
 
     EXPECT_EQ(exit_code, kExitGit);
     EXPECT_EQ(output.str(), "0.1.0 -> 0.2.0\none\ntwo\nnotch: git commit failed: exit code 1\n");
@@ -768,7 +773,7 @@ TEST_F(VersionCommandTest, AFailedTagKeepsTheCommitAndEndsWithTheCommandThatFini
     repository_.git({"config", "gpg.program", (repository_.dir().path() / "missing-gpg").string()});
     std::ostringstream output;
 
-    const int exit_code = runVersion(loadProject(projectFile()), VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
+    const int exit_code = runVersion(loadProject(projectFile()), nullptr, VersionOptions{.release = true}, kDate, writeFileAtomically, output, output);
 
     std::string head = repository_.git({"rev-parse", "HEAD"});
     head.pop_back();
@@ -1004,11 +1009,214 @@ TEST_F(VersionCommandTagPatternTest, BothLinesOfTheWarningStartWithThePrefix) {
     repository_.tag("v1.2.0");
     std::ostringstream err;
 
-    workOutVersion(findGit(), project(), kDate, false, "notch: core: ", err);
+    workOutVersion(findGit(), project(), {}, kDate, false, "notch: core: ", err);
 
     EXPECT_EQ(err.str(),
               "notch: core: warning: no tag core@1.2.0, but v1.2.0 exists; counting every commit\n"
               "notch: core: if v1.2.0 is this project's tag, create the missing one first: git tag core@1.2.0 \"v1.2.0^{commit}\"\n");
+}
+
+// Bundled Projects
+
+// Runs workOutVersion on the Project at Version 0.1.0.
+class VersionCommandBundledTest : public VersionCommandTest {
+protected:
+    struct WorkedOut {
+        std::optional<PendingVersion> pending;
+        std::string err;
+    };
+
+    WorkedOut workOut(const std::vector<BundledVersion> &bundled, bool report_skipped = false) const {
+        std::ostringstream err;
+        std::optional<PendingVersion> pending =
+                workOutVersion(findGit(), loadProject(projectFile()), bundled, kDate, report_skipped, "notch: demo: ", err);
+
+        return {std::move(pending), err.str()};
+    }
+
+    // The names of raised, in order.
+    static std::vector<std::string> names(const std::vector<BundledVersion> &raised) {
+        std::vector<std::string> names;
+        for (const BundledVersion &version : raised) {
+            names.push_back(version.name);
+        }
+
+        return names;
+    }
+};
+
+TEST_F(VersionCommandBundledTest, ARaisedBundledProjectAsksForItsLevelWithoutCommits) {
+    tagCurrentVersion();
+
+    const WorkedOut result = workOut({{"types", "1.2.0", "1.3.0"}});
+
+    ASSERT_TRUE(result.pending);
+    EXPECT_EQ(result.pending->version, "0.2.0");
+    EXPECT_EQ(result.pending->tag, "v0.2.0");
+    ASSERT_EQ(names(result.pending->raised), std::vector<std::string>{"types"});
+    EXPECT_EQ(result.pending->raised[0].recorded, "1.2.0");
+    EXPECT_EQ(result.pending->raised[0].current, "1.3.0");
+    EXPECT_EQ(result.err, "notch: demo: bundles types 1.2.0 -> 1.3.0\n");
+}
+
+TEST_F(VersionCommandBundledTest, TheHighestLevelOfCommitsAndBundledProjectsWins) {
+    tagCurrentVersion();
+    repository_.commit("fix: a");
+
+    EXPECT_EQ(workOut({{"a", "1.0.0", "1.0.1"}, {"b", "1.0.0", "1.1.0"}, {"c", "1.0.0", "1.0.1"}}).pending->version, "0.2.0");
+
+    repository_.commit("feat!: b");
+
+    EXPECT_EQ(workOut({{"a", "1.0.0", "1.0.1"}}).pending->version, "1.0.0");
+}
+
+TEST_F(VersionCommandBundledTest, OnlyRaisedOnesAreKeptNextToEqualAndAheadOnes) {
+    tagCurrentVersion();
+
+    const WorkedOut result = workOut({{"ahead", "2.0.0", "1.9.0"}, {"build", "1.0.0+a", "1.0.0+b"}, {"equal", "1.0.0", "1.0.0"}, {"raised", "1.0.0-rc.1", "1.0.0"}});
+
+    ASSERT_TRUE(result.pending);
+    EXPECT_EQ(result.pending->version, "0.1.1");
+    EXPECT_EQ(names(result.pending->raised), std::vector<std::string>{"raised"});
+    EXPECT_EQ(result.err,
+              "notch: demo: warning: records ahead 2.0.0, but ahead is at 1.9.0\n"
+              "notch: demo: bundles raised 1.0.0-rc.1 -> 1.0.0\n");
+}
+
+TEST_F(VersionCommandBundledTest, AnAheadOneAsksForNothing) {
+    tagCurrentVersion();
+
+    const WorkedOut result = workOut({{"types", "2.0.0", "1.9.0"}});
+
+    EXPECT_FALSE(result.pending);
+    EXPECT_EQ(result.err,
+              "notch: demo: warning: records types 2.0.0, but types is at 1.9.0\n"
+              "notch: demo: no releasable commits since v0.1.0\n");
+}
+
+TEST_F(VersionCommandBundledTest, SkippedCommitsAreNamedBeforeBundledProjects) {
+    tagCurrentVersion();
+    const std::string skipped = repository_.commit("wip");
+
+    const WorkedOut result = workOut({{"types", "1.2.0", "1.2.1"}}, true);
+
+    EXPECT_EQ(result.err, "notch: demo: skipping " + hash7(skipped) +
+                                  ": not a Conventional Commit: wip\n"
+                                  "notch: demo: bundles types 1.2.0 -> 1.2.1\n");
+}
+
+TEST_F(VersionCommandBundledTest, WorkingOutAVersionOutsideARepositoryThrows) {
+    const TempDir elsewhere;
+    const Project project = loadProject(elsewhere.write("notch.toml", projectFileText("0.1.0")));
+    std::ostringstream err;
+
+    EXPECT_THROW(workOutVersion(findGit(), project, {}, kDate, false, "notch: ", err), GitError);
+}
+
+TEST_F(VersionCommandBundledTest, WorkingOutAVersionWithoutCommitsThrowsAlsoWithRaisedOnes) {
+    EXPECT_THROW(workOut({}), GitError);
+    EXPECT_THROW(workOut({{"types", "1.2.0", "1.3.0"}}), GitError);
+}
+
+// With a Workspace
+
+// A repository with the Projects types at 1.2.0, api at 1.4.0, which bundles
+// types 1.2.0, and web at 2.0.0, which uses api 1. Each has its Version tag.
+class VersionCommandWorkspaceTest : public testing::Test {
+protected:
+    VersionCommandWorkspaceTest() {
+        repository_.commit("chore: start");
+        add("types", "1.2.0", "");
+        add("api", "1.4.0", "[project.bundles]\ntypes = \"1.2.0\"\n");
+        add("web", "2.0.0", "[project.uses]\napi = \"1\"\n");
+    }
+
+    void add(const std::string &name, const std::string &version, const std::string &relationships) {
+        const std::string text = "[project]\nname = \"" + name + "\"\nversion = \"" + version + "\"\ntag = \"" + name + "@{version}\"\n" + relationships;
+        workspace_.projects.push_back(loadProject(repository_.dir().write(name + "/notch.toml", text)));
+        repository_.tag(name + "@" + version);
+    }
+
+    Project &member(std::string_view name) { return *std::ranges::find(workspace_.projects, name, &Project::name); }
+
+    Result run(std::string_view name, const VersionOptions &options = {}) {
+        std::ostringstream out;
+        std::ostringstream err;
+        const int exit_code = runVersion(member(name), &workspace_, options, kDate, writeFileAtomically, out, err);
+
+        return {exit_code, out.str(), err.str()};
+    }
+
+    TestRepository repository_;
+    Workspace workspace_;
+};
+
+TEST_F(VersionCommandWorkspaceTest, ARaisedBundledProjectGivesTheBundlerAVersion) {
+    member("types").version = "1.3.0";
+    repository_.tag("types@1.3.0");
+
+    const Result result = run("api");
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.4.0 -> 1.5.0\n");
+    EXPECT_EQ(result.err, "notch: bundles types 1.2.0 -> 1.3.0\n");
+    EXPECT_EQ(loadProject(member("api").file).version, "1.5.0");
+    EXPECT_TRUE(std::filesystem::exists(member("api").root / "CHANGELOG.md"));
+    EXPECT_FALSE(std::filesystem::exists(member("types").root / "CHANGELOG.md"));
+}
+
+TEST_F(VersionCommandWorkspaceTest, AProjectFileThatLostARecordedVersionPrintsItsDiagnosticsAndWritesNothing) {
+    member("types").version = "1.3.0";
+    const std::string changed = "[project]\nname = \"api\"\nversion = \"1.4.0\"\ntag = \"api@{version}\"\n";
+    repository_.dir().write("api/notch.toml", changed);
+
+    const Result result = run("api");
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_EQ(result.out, "1.4.0 -> 1.5.0\n");
+    EXPECT_EQ(result.err,
+              "notch: bundles types 1.2.0 -> 1.3.0\n"
+              "notch: cannot set the version: the Project file has no project.bundles.types string\n");
+    EXPECT_EQ(readFile(member("api").file), changed);
+    EXPECT_FALSE(std::filesystem::exists(member("api").root / "CHANGELOG.md"));
+}
+
+TEST_F(VersionCommandWorkspaceTest, LinesAboutTheProjectLeaveItsNameOutAndNoticesFollow) {
+    repository_.commit("feat: a", "types/file.txt");
+    const std::string skipped = repository_.commit("wip", "api/file.txt");
+    const std::string before = readFile(member("api").file);
+
+    const Result result = run("api", {.dry_run = true});
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: skipping " + hash7(skipped) +
+                                  ": not a Conventional Commit: wip\n"
+                                  "notch: no releasable commits since api@1.4.0\n"
+                                  "notch: types is bundled by api and has something to release; run: notch version types\n");
+    EXPECT_EQ(readFile(member("api").file), before);
+}
+
+TEST_F(VersionCommandWorkspaceTest, AUsedProjectWithAnotherMajorVersionWarnsAndExitsWithNothingToRelease) {
+    member("api").version = "2.0.0";
+
+    const Result result = run("web");
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err,
+              "notch: no releasable commits since web@2.0.0\n"
+              "notch: warning: web uses api 1, but api is at 2.0.0; once web works with it, set api = \"2\" in its [project.uses]\n");
+}
+
+TEST_F(VersionCommandWorkspaceTest, ABundlerLeftBehindIsNamed) {
+    repository_.commit("feat: a", "types/file.txt");
+
+    const Result result = run("types");
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "1.2.0 -> 1.3.0\n");
+    EXPECT_EQ(result.err, "notch: api still bundles types 1.2.0; run: notch version api\n");
 }
 
 // Date

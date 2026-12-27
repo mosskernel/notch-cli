@@ -53,6 +53,11 @@ std::string entryFor(const ConventionalCommit &commit) {
     return entry;
 }
 
+// The Changelog line for one bundled Project.
+std::string entryFor(const BundledVersion &bundled) {
+    return "- " + bundled.name + " " + bundled.recorded + " -> " + bundled.current + "\n";
+}
+
 // A heading with its entries and the blank line that ends them, or nothing
 // when there are no entries.
 std::string groupOf(std::string_view heading, std::string_view entries) {
@@ -89,7 +94,8 @@ std::string_view missingNewlines(std::string_view text) {
 }  // namespace
 
 std::string changelogSection(std::string_view version, std::string_view date,
-                             std::span<const ConventionalCommit> commits) {
+                             std::span<const ConventionalCommit> commits,
+                             std::span<const BundledVersion> bundled) {
     std::string breaking;
     std::map<std::string, std::string, std::less<>> entries_by_type;
     for (const ConventionalCommit &commit : commits) {
@@ -116,6 +122,12 @@ std::string changelogSection(std::string_view version, std::string_view date,
     for (const auto &[type, entries] : entries_by_type) {
         section += groupOf(type, entries);
     }
+
+    std::string bundled_entries;
+    for (const BundledVersion &project : bundled) {
+        bundled_entries += entryFor(project);
+    }
+    section += groupOf("Bundled projects", bundled_entries);
 
     return section;
 }

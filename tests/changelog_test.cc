@@ -111,6 +111,32 @@ TEST(ChangelogSectionTest, TextIsNotEscapedForMarkdown) {
               "### Breaking changes\n\n- **a_b*:** keep `x` <y> [z] (abc1234)\n  *note* _here_\n\n");
 }
 
+TEST(ChangelogSectionTest, BundledProjectsComeAfterEveryOtherGroupInTheOrderGiven) {
+    const std::vector<ConventionalCommit> commits = {
+            commitOf("zeta", "s"),
+            commitOf("chore", "s"),
+            {kHash, "feat", "", "s", true, ""},
+    };
+    const std::vector<BundledVersion> bundled = {
+            {"auth", "1.0.0-rc.1", "1.0.0"},
+            {"types", "1.2.0", "1.3.0"},
+    };
+
+    EXPECT_EQ(changelogSection("0.2.0", "2026-12-24", commits, bundled),
+              "## 0.2.0 (2026-12-24)\n\n"
+              "### Breaking changes\n\n- s (abc1234)\n\n"
+              "### Chores\n\n- s (abc1234)\n\n"
+              "### zeta\n\n- s (abc1234)\n\n"
+              "### Bundled projects\n\n- auth 1.0.0-rc.1 -> 1.0.0\n- types 1.2.0 -> 1.3.0\n\n");
+}
+
+TEST(ChangelogSectionTest, BundledProjectsAreTheOnlyGroupWithoutCommits) {
+    const std::vector<BundledVersion> bundled = {{"types", "1.2.0", "1.3.0"}};
+
+    EXPECT_EQ(changelogSection("1.5.0", "2026-12-24", {}, bundled),
+              "## 1.5.0 (2026-12-24)\n\n### Bundled projects\n\n- types 1.2.0 -> 1.3.0\n\n");
+}
+
 TEST(ChangelogInsertTest, AMissingFileIsCreatedWithATitle) {
     EXPECT_EQ(insertChangelogSection(std::nullopt, kSection), std::string("# Changelog\n\n") + kSection);
 }

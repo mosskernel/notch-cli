@@ -12,6 +12,7 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(notch_tests
     changelog_test.cc
+    chosen_versions_test.cc
     cli_test.cc
     dependency_graph_test.cc
     discovery_test.cc
@@ -25,6 +26,7 @@ add_executable(notch_tests
     project_version_test.cc
     process_support_test.cc
     qualified_name_test.cc
+    relationships_end_to_end_test.cc
     release_end_to_end_test.cc
     run_command_test.cc
     run_end_to_end_test.cc

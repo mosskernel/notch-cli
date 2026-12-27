@@ -5,6 +5,7 @@
 // function here is pure: it reads no files, runs no programs and has no
 // clock.
 
+#include <compare>
 #include <optional>
 #include <span>
 #include <string>
@@ -67,6 +68,38 @@ Bump bumpFor(const ConventionalCommit &commit);
 // Throws std::invalid_argument when bump is kNone.
 std::string nextVersion(std::string_view version, Bump bump);
 
+// Compares two Versions by SemVer precedence: less when left comes before right.
+// Both must be valid SemVer strings without a leading "v". Numbers of any length
+// work.
+//
+// The major, minor and patch numbers are compared as numbers, in that order.
+// When they are equal, a Version with a prerelease comes before the one without.
+// Two prereleases are compared by their dot-separated identifiers, from left to
+// right: numeric ones as numbers, others by their ASCII characters, and a
+// numeric one comes before any other. When all are equal, the one with fewer
+// identifiers comes first. Build metadata doesn't count, so 1.0.0+a and 1.0.0+b
+// are equivalent.
+std::weak_ordering compareVersions(std::string_view left, std::string_view right);
+
+// The level that a bundled Project asks its bundler for, when from is its
+// recorded Version and to its current one. Both must be valid SemVer strings
+// without a leading "v". Numbers of any length work. The first of these that
+// applies:
+// - kNone when to isn't later than from by compareVersions, so also when only the
+//   build metadata differs;
+// - kMajor when to has a higher major number;
+// - kMinor when to has a higher minor number;
+// - kPatch otherwise: to has a higher patch number, or the same numbers and only
+//   a later prerelease, as in 1.0.0-rc.1 -> 1.0.0.
+// Prereleases don't change the level of a higher number: 1.4.0 -> 2.0.0-rc.1 is
+// kMajor.
+Bump bumpBetween(std::string_view from, std::string_view to);
+
+// The major number of version, as text: "2" for "2.0.0-rc.1". version must be a
+// valid SemVer string without a leading "v". The result has no leading zero, so
+// two major Versions are the same exactly when their texts are.
+std::string majorVersion(std::string_view version);
+
 // The name of the Version tag for version: tag_pattern with version in place of
 // {version}. tag_pattern must be a valid Tag pattern, as in Project::tag_pattern,
 // so it holds {version} exactly once. version is kept exactly as given.
@@ -81,24 +114,37 @@ std::string versionTag(std::string_view tag_pattern, std::string_view version);
 // std::invalid_argument when tags is empty.
 std::string releaseCommitMessage(std::span<const std::string> tags);
 
+// A Project that another one, its bundler, bundles. Both Versions are valid SemVer
+// strings without a leading "v".
+struct BundledVersion {
+    std::string name;      // the bundled Project's name
+    std::string recorded;  // its Version in the bundler's Project file: the one the bundler last shipped
+    std::string current;   // its Version in this run: its new one when the run gives it one, otherwise the one in its Project file
+};
+
 // The Changelog section for version, starting with
 // "## <version> (<date>)\n\n". date is written as given, as YYYY-MM-DD.
-// commits come newest first, and entries keep that order.
+// commits come newest first, and entries keep that order; there may be none.
+// bundled are the bundled Projects whose recorded Version changes, sorted by
+// name; there may be none. The caller leaves out every other bundled Project.
 //
 // Each group of entries is "### <heading>\n\n", one line per entry, and a
 // blank line. Groups without entries are left out. Their order is Breaking
 // changes, Features (feat), Bug fixes (fix), Performance (perf), Reverts
 // (revert), Refactoring (refactor), Documentation (docs), Tests (test), Build
 // (build), CI (ci), Styles (style), Chores (chore), then any other type
-// alphabetically with the type itself as heading. A breaking commit is listed
-// only under Breaking changes.
+// alphabetically with the type itself as heading, and last of all Bundled
+// projects. A breaking commit is listed only under Breaking changes.
 //
 // An entry is "- **<scope>:** <subject> (<first 7 characters of the hash>)",
 // or "- <subject> (<hash7>)" without a scope. A breaking note follows on the
-// next line, indented two spaces. Text is not escaped for Markdown. Lines end
+// next line, indented two spaces. An entry under Bundled projects is "- <name>
+// <recorded> -> <current>", such as "- types 1.2.0 -> 1.3.0", one for each of
+// bundled in the order given. Text is not escaped for Markdown. Lines end
 // in "\n", and the section ends with exactly one blank line.
 std::string changelogSection(std::string_view version, std::string_view date,
-                             std::span<const ConventionalCommit> commits);
+                             std::span<const ConventionalCommit> commits,
+                             std::span<const BundledVersion> bundled = {});
 
 // The Changelog's new content, with section, as changelogSection returns it,
 // added to existing, the file's whole content.

@@ -4,9 +4,13 @@
 #include "notch/project.h"
 // clang-format on
 
+#include <algorithm>
 #include <cstddef>
+#include <functional>
+#include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <toml++/toml.hpp>
 
@@ -17,6 +21,13 @@ namespace {
 ProjectError cannotSetVersion(const std::string &reason) {
     return ProjectError({Diagnostic{{}, 0, 0, "cannot set the version: " + reason}});
 }
+
+// A string token in the text and the Version that takes its place.
+struct Replacement {
+    std::size_t begin;  // byte offsets, end is one past the token
+    std::size_t end;
+    std::string_view version;
+};
 
 // Returns true when byte continues a UTF-8 sequence rather than starting one.
 bool isUtf8Continuation(char byte) {
@@ -53,21 +64,40 @@ toml::table parseText(std::string_view text) {
     }
 }
 
+// The Replacement of value, the string at key in text, by version. Throws
+// ProjectError when value is null: text has no string there.
+Replacement replacementFor(std::string_view text, const toml::value<std::string> *value, const std::string &key, std::string_view version) {
+    if (value == nullptr) throw cannotSetVersion("the Project file has no " + key + " string");
+
+    const toml::source_region &source = value->source();
+
+    return {byteOffset(text, source.begin), byteOffset(text, source.end), version};
+}
+
 }  // namespace
 
-std::string withVersion(std::string_view project_file_text, std::string_view new_version) {
+std::string withVersion(std::string_view project_file_text, std::string_view new_version,
+                        const std::map<std::string, std::string> &recorded_versions) {
     const toml::table document = parseText(project_file_text);
-    const auto *version = document["project"]["version"].as_string();
-    if (version == nullptr) throw cannotSetVersion("the Project file has no project.version string");
+    const auto project = document["project"];
 
-    const std::size_t begin = byteOffset(project_file_text, version->source().begin);
-    const std::size_t end = byteOffset(project_file_text, version->source().end);
+    std::vector<Replacement> replacements = {
+            replacementFor(project_file_text, project["version"].as_string(), "project.version", new_version),
+    };
+    for (const auto &[name, version] : recorded_versions) {
+        replacements.push_back(replacementFor(project_file_text, project["bundles"][name].as_string(), "project.bundles." + name, version));
+    }
 
-    std::string result(project_file_text.substr(0, begin));
-    result += '"';
-    result += new_version;
-    result += '"';
-    result += project_file_text.substr(end);
+    // From the last one to the first, so the offsets of those left stay right.
+    std::ranges::sort(replacements, std::ranges::greater{}, &Replacement::begin);
+
+    std::string result(project_file_text);
+    for (const Replacement &replacement : replacements) {
+        std::string token = "\"";
+        token += replacement.version;
+        token += '"';
+        result.replace(replacement.begin, replacement.end - replacement.begin, token);
+    }
 
     return result;
 }

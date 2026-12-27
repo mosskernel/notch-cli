@@ -10,13 +10,16 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "notch/chosen_versions.h"
 #include "notch/cli.h"
 #include "notch/git.h"
 #include "notch/project.h"
 #include "notch/version_steps.h"
 #include "notch/versioning.h"
+#include "notch/workspace.h"
 
 namespace notch {
 namespace {
@@ -30,10 +33,35 @@ int refuseRelease(std::string_view reason, std::ostream &err) {
     return kExitReleaseRefused;
 }
 
+// What workOutNextVersion found. pending is set exactly when exit_code is kExitOk.
+struct WorkedOutVersion {
+    int exit_code;
+    std::optional<PendingVersion> pending;
+};
+
+// Works out project's next Version: as step 4 of a Workspace run that chooses only
+// project, or, when workspace is nullptr, from its commits alone. Only the latter
+// throws GitError; the former prints it.
+WorkedOutVersion workOutNextVersion(const std::filesystem::path &git, const Project &project, const Workspace *workspace,
+                                    std::string_view date, bool report_skipped, std::ostream &err) {
+    if (workspace == nullptr) {
+        std::optional<PendingVersion> pending = workOutVersion(git, project, {}, date, report_skipped, kPrefix, err);
+        const int exit_code = pending ? kExitOk : kExitNothingToRelease;
+
+        return {exit_code, std::move(pending)};
+    }
+
+    const Project *const chosen = &project;
+    ChosenVersions result = workOutChosenVersions(git, *workspace, std::span(&chosen, 1), date, report_skipped, MessageStyle::kPlain, err);
+    if (result.exit_code != kExitOk) return {result.exit_code, std::nullopt};
+
+    return {kExitOk, std::move(result.versions.front().pending)};
+}
+
 // runVersion, but throws GitError when a git command fails before the first
 // write.
-int runVersionSteps(const Project &project, const VersionOptions &options, std::string_view date,
-                    const FileWriter &write_file, std::ostream &out, std::ostream &err) {
+int runVersionSteps(const Project &project, const Workspace *workspace, const VersionOptions &options,
+                    std::string_view date, const FileWriter &write_file, std::ostream &out, std::ostream &err) {
     const std::filesystem::path git = findGit();
     requireWorkTree(git, project.root);
     requireCommits(git, project.root);
@@ -43,8 +71,8 @@ int runVersionSteps(const Project &project, const VersionOptions &options, std::
         if (refusal) return refuseRelease(*refusal, err);
     }
 
-    const std::optional<PendingVersion> pending = workOutVersion(git, project, date, options.dry_run, kPrefix, err);
-    if (!pending) return kExitNothingToRelease;
+    const auto [step_exit_code, pending] = workOutNextVersion(git, project, workspace, date, options.dry_run, err);
+    if (step_exit_code != kExitOk) return step_exit_code;
     if (options.release && tagExists(git, project.root, pending->tag)) return refuseRelease("tag " + pending->tag + " already exists", err);
 
     const std::span<const std::string> tags(&pending->tag, 1);
@@ -105,10 +133,10 @@ std::string localDate() {
     return std::string(date.data(), length);
 }
 
-int runVersion(const Project &project, const VersionOptions &options, std::string_view date,
-               const FileWriter &write_file, std::ostream &out, std::ostream &err) {
+int runVersion(const Project &project, const Workspace *workspace, const VersionOptions &options,
+               std::string_view date, const FileWriter &write_file, std::ostream &out, std::ostream &err) {
     try {
-        return runVersionSteps(project, options, date, write_file, out, err);
+        return runVersionSteps(project, workspace, options, date, write_file, out, err);
     } catch (const GitError &error) {
         err << kPrefix << error.what() << '\n';
         return kExitGit;

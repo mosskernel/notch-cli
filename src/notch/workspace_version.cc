@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -16,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "notch/chosen_versions.h"
 #include "notch/cli.h"
 #include "notch/git.h"
 #include "notch/project.h"
@@ -175,27 +177,6 @@ int checkReleasable(const std::filesystem::path &git, std::span<const std::files
     return problems.exitCode();
 }
 
-// Step 4: adds each chosen Project that has something to release to pending.
-int workOutVersions(const std::filesystem::path &git, std::span<const Project *const> chosen, std::string_view date,
-                    bool report_skipped, std::vector<PendingProject> &pending, std::ostream &err) {
-    ProblemReport problems(err);
-    for (const Project *project : chosen) {
-        try {
-            std::optional<PendingVersion> version = workOutVersion(git, *project, date, report_skipped,
-                                                                   "notch: " + project->name + ": ", err);
-            if (version) {
-                pending.push_back({project, *std::move(version), {}});
-            }
-        } catch (const GitError &error) {
-            problems.add(kExitGit, project->name + ": " + error.what());
-        }
-    }
-
-    if (problems.exitCode() != kExitOk) return problems.exitCode();
-
-    return pending.empty() ? kExitNothingToRelease : kExitOk;
-}
-
 // Step 5: none of the new tags exists.
 int checkNewTags(const std::filesystem::path &git, std::span<const PendingProject> pending, std::ostream &err) {
     ProblemReport problems(err);
@@ -232,6 +213,67 @@ std::vector<PendingRepository> groupByRepository(std::span<const PendingProject>
     }
 
     return groups;
+}
+
+// Whether a Project in from bundles one in to. Both hold only Projects that get a
+// new Version.
+bool bundlesFrom(const PendingRepository &from, const PendingRepository &to) {
+    return std::ranges::any_of(from.projects, [&to](const PendingProject *bundler) {
+        return std::ranges::any_of(bundler->project->bundles, [&to](const Relationship &bundled) {
+            return std::ranges::any_of(to.projects, [&bundled](const PendingProject *item) {
+                return item->project->name == bundled.project;
+            });
+        });
+    });
+}
+
+// For each two of repositories, by index, whether the first leads to the second:
+// directly, by bundling from it, or through others.
+std::vector<std::vector<bool>> findLeads(std::span<const PendingRepository> repositories) {
+    const std::size_t count = repositories.size();
+    std::vector<std::vector<bool>> leads(count, std::vector<bool>(count, false));
+    for (std::size_t from = 0; from < count; ++from) {
+        for (std::size_t to = 0; to < count; ++to) {
+            leads[from][to] = bundlesFrom(repositories[from], repositories[to]);
+        }
+    }
+
+    // Floyd-Warshall: after each round, paths may also go through that repository.
+    for (std::size_t through = 0; through < count; ++through) {
+        for (std::size_t from = 0; from < count; ++from) {
+            for (std::size_t to = 0; to < count; ++to) {
+                if (leads[from][through] && leads[through][to]) {
+                    leads[from][to] = true;
+                }
+            }
+        }
+    }
+
+    return leads;
+}
+
+// Puts repositories in the order of step 8, given in the order of their first
+// chosen Member: each time the first that waits for none of those left.
+std::vector<PendingRepository> bundledFirst(std::vector<PendingRepository> repositories) {
+    const std::vector<std::vector<bool>> leads = findLeads(repositories);
+    std::vector<std::size_t> left(repositories.size());
+    std::iota(left.begin(), left.end(), std::size_t{0});
+
+    std::vector<PendingRepository> ordered;
+    while (!left.empty()) {
+        // There always is one: waiting never goes round in a loop, since
+        // repositories that lead to each other don't wait for each other.
+        const auto next = std::ranges::find_if(left, [&leads, &left](std::size_t candidate) {
+            return std::ranges::none_of(left, [&leads, candidate](std::size_t other) {
+                return leads[candidate][other] && !leads[other][candidate];
+            });
+        });
+
+        ordered.push_back(std::move(repositories[*next]));
+        left.erase(next);
+    }
+
+    return ordered;
 }
 
 // The new Version tags of repository's Projects.
@@ -398,16 +440,20 @@ int runWorkspaceVersion(const Workspace &workspace, std::span<const Project *con
         if (exit_code != kExitOk) return exit_code;
     }
 
+    ChosenVersions chosen_versions = workOutChosenVersions(git, workspace, chosen, date, options.dry_run, MessageStyle::kNamed, err);
+    if (chosen_versions.exit_code != kExitOk) return chosen_versions.exit_code;
+
     std::vector<PendingProject> pending;
-    exit_code = workOutVersions(git, chosen, date, options.dry_run, pending, err);
-    if (exit_code != kExitOk) return exit_code;
+    for (ChosenVersion &version : chosen_versions.versions) {
+        pending.push_back({version.project, std::move(version.pending), {}});
+    }
 
     if (options.release) {
         exit_code = checkNewTags(git, pending, err);
         if (exit_code != kExitOk) return exit_code;
     }
 
-    const std::vector<PendingRepository> to_release = groupByRepository(pending, trees.tops, repositories);
+    const std::vector<PendingRepository> to_release = bundledFirst(groupByRepository(pending, trees.tops, repositories));
 
     printVersions(pending, options.dry_run, out);
     if (options.dry_run) {

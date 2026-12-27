@@ -39,6 +39,15 @@ Project member(const std::string &name, const std::string &version, const std::s
     return result;
 }
 
+// A Member without Targets, in the folder with its own name.
+Project relatedMember(const std::string &name, const std::string &version, const std::vector<Relationship> &bundles, const std::vector<Relationship> &uses) {
+    Project result = member(name, version, name, {});
+    result.bundles = bundles;
+    result.uses = uses;
+
+    return result;
+}
+
 // The root and file are printed as spelled here, so they read the same on every platform.
 Workspace workspace(std::vector<Project> projects) {
     Workspace result;
@@ -158,6 +167,44 @@ TEST(WorkspacePrinterTest, TargetNamesArePaddedPerProject) {
               "    lint:format\n"
               "  core  1.0.0  core\n"
               "    b  Second\n");
+}
+
+TEST(WorkspacePrinterTest, RelationshipsFollowTheFolder) {
+    const Workspace related = workspace({
+            relatedMember("types", "1.2.0", {}, {}),
+            relatedMember("api", "1.4.0", {{"types", "1.2.0"}}, {}),
+            relatedMember("web", "2.0.0", {}, {{"api", "1"}}),
+            relatedMember("admin", "0.3.0", {{"types", "1.2.0"}}, {{"api", "1"}, {"auth", "3"}}),
+            relatedMember("auth", "3.1.0", {}, {}),
+    });
+
+    const std::string output = print(related);
+
+    EXPECT_EQ(output,
+              "root: /home/me/work\n"
+              "file: /home/me/work/notch-workspace.toml\n"
+              "\n"
+              "projects:\n"
+              "  types  1.2.0  types\n"
+              "  api    1.4.0  api  (bundles types 1.2.0)\n"
+              "  web    2.0.0  web  (uses api 1)\n"
+              "  admin  0.3.0  admin  (bundles types 1.2.0; uses api 1, auth 3)\n"
+              "  auth   3.1.0  auth\n");
+}
+
+TEST(WorkspacePrinterTest, TargetsFollowTheLineWithTheRelationships) {
+    Project api = member("api", "1.4.0", "services/api", {target("build", "Build the server")});
+    api.bundles = {{"auth", "3.0.0-rc.1"}, {"types", "1.2.0"}};
+
+    const std::string output = print(workspace({api}));
+
+    EXPECT_EQ(output,
+              "root: /home/me/work\n"
+              "file: /home/me/work/notch-workspace.toml\n"
+              "\n"
+              "projects:\n"
+              "  api  1.4.0  services/api  (bundles auth 3.0.0-rc.1, types 1.2.0)\n"
+              "    build  Build the server\n");
 }
 
 }  // namespace

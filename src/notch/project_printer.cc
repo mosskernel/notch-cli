@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -41,6 +42,12 @@ void printProject(const Project &project, std::ostream &out) {
     if (!project.description.empty()) {
         out << "description: " << project.description << '\n';
     }
+    if (!project.bundles.empty()) {
+        out << "bundles: " << relationshipList(project.bundles) << '\n';
+    }
+    if (!project.uses.empty()) {
+        out << "uses: " << relationshipList(project.uses) << '\n';
+    }
     out << "root: " << project.root.string() << '\n';
     out << "file: " << project.file.string() << '\n';
 
@@ -58,6 +65,18 @@ void printTargetLines(const Project &project, std::string_view indent, std::ostr
         }
         out << '\n';
     }
+}
+
+std::string relationshipList(std::span<const Relationship> relationships) {
+    std::string list;
+    for (const Relationship &relationship : relationships) {
+        if (!list.empty()) {
+            list += ", ";
+        }
+        list += relationship.project + ' ' + relationship.version;
+    }
+
+    return list;
 }
 
 }  // namespace notch
