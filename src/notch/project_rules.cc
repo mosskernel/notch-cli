@@ -7,6 +7,8 @@
 #include <string>
 #include <string_view>
 
+#include "notch/versioning.h"
+
 namespace notch {
 namespace {
 
@@ -52,33 +54,52 @@ bool isIdentifier(std::string_view text) {
     });
 }
 
-// Calls accept on each dot-separated part of text, and returns true when
+// Calls accept on each part of text between separators, and returns true when
 // every call does.
 template <typename Accept>
-bool allDotSeparated(std::string_view text, Accept accept) {
+bool allSeparated(std::string_view text, char separator, Accept accept) {
     while (true) {
-        const std::size_t dot = text.find('.');
-        if (!accept(text.substr(0, dot))) return false;
-        if (dot == std::string_view::npos) return true;
+        const std::size_t end = text.find(separator);
+        if (!accept(text.substr(0, end))) return false;
+        if (end == std::string_view::npos) return true;
 
-        text.remove_prefix(dot + 1);
+        text.remove_prefix(end + 1);
     }
 }
 
 bool isVersionCore(std::string_view core) {
     if (std::count(core.begin(), core.end(), '.') != 2) return false;
 
-    return allDotSeparated(core, isNumericIdentifier);
+    return allSeparated(core, '.', isNumericIdentifier);
 }
 
 bool isPreRelease(std::string_view pre_release) {
-    return allDotSeparated(pre_release, [](std::string_view identifier) {
+    return allSeparated(pre_release, '.', [](std::string_view identifier) {
         return isIdentifier(identifier) && (!isAllDigits(identifier) || isNumericIdentifier(identifier));
     });
 }
 
 bool isBuild(std::string_view build) {
-    return allDotSeparated(build, isIdentifier);
+    return allSeparated(build, '.', isIdentifier);
+}
+
+bool isTagCharacter(char c) {
+    constexpr std::string_view kPunctuation = "._-/@+";
+
+    return isLetter(c) || isDigit(c) || kPunctuation.find(c) != std::string_view::npos;
+}
+
+// Returns true when git accepts tag as a tag name and it doesn't start with '-'.
+// Every character of tag must be a tag character: git's rules about others
+// aren't checked.
+bool isTagName(std::string_view tag) {
+    if (tag.starts_with('-') || tag.ends_with('.')) return false;
+    if (tag.find("..") != std::string_view::npos) return false;
+
+    // An empty part is a leading, trailing or double slash.
+    return allSeparated(tag, '/', [](std::string_view part) {
+        return !part.empty() && !part.starts_with('.') && !part.ends_with(".lock");
+    });
 }
 
 }  // namespace
@@ -109,8 +130,14 @@ bool isValidVersion(std::string_view version) {
     return isVersionCore(version);
 }
 
-bool isValidTagPattern(std::string_view /*pattern*/) {
-    return true;
+bool isValidTagPattern(std::string_view pattern) {
+    constexpr std::string_view kPlaceholder = "{version}";
+    if (pattern.find(kPlaceholder) == std::string_view::npos) return false;
+
+    // A second placeholder stays in the tag, and its braces aren't tag characters.
+    const std::string tag = versionTag(pattern, "1.2.0");
+
+    return std::all_of(tag.begin(), tag.end(), isTagCharacter) && isTagName(tag);
 }
 
 bool isValidEnvName(std::string_view name) {

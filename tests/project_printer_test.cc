@@ -79,6 +79,29 @@ TEST(ProjectPrinterTest, WithoutADescriptionLeavesOutTheDescriptionLine) {
               "  build  Build it\n");
 }
 
+TEST(ProjectPrinterTest, PrintsATagPatternThatIsSetAfterTheVersion) {
+    for (const std::string pattern : {"core@{version}", "v{version}"}) {
+        SCOPED_TRACE(pattern);
+        Project tagged = project("Core library");
+        tagged.tag_pattern = pattern;
+        tagged.sets_tag_pattern = true;
+
+        const std::string output = print(tagged);
+
+        EXPECT_EQ(output,
+                  "name: notch\n"
+                  "version: 0.1.0\n"
+                  "tag: " +
+                          pattern +
+                          "\n"
+                          "description: Core library\n"
+                          "root: /home/dev/notch\n"
+                          "file: /home/dev/notch/notch.toml\n"
+                          "\n"
+                          "targets: none\n");
+    }
+}
+
 TEST(ProjectPrinterTest, WithoutTargetsPrintsTargetsNone) {
     const Project bare = project("");
 

@@ -315,6 +315,19 @@ TEST(ProjectCommandTest, SemVerVersionsAreAccepted) {
     }
 }
 
+TEST(ProjectCommandTest, ATagPatternIsPrintedAfterTheVersion) {
+    for (const std::string_view pattern : {"core@{version}", "v{version}"}) {
+        const TempDir dir;
+        dir.write("notch.toml", std::string(kMinimalFile) + "tag = \"" + std::string(pattern) + "\"\n");
+
+        const Result result = runProjectIn(dir.path());
+
+        EXPECT_EQ(result.exit_code, kExitOk) << pattern;
+        EXPECT_TRUE(result.out.starts_with("name: demo\nversion: 1.0.0\ntag: " + std::string(pattern) + "\nroot: ")) << result.out;
+        EXPECT_EQ(result.err, "") << pattern;
+    }
+}
+
 TEST(ProjectCommandTest, ValidTargetNamesAreAccepted) {
     const TempDir dir;
     dir.write("notch.toml", std::string(kMinimalFile) +
@@ -386,6 +399,18 @@ TEST(ProjectCommandTest, AnInvalidVersionIsRejected) {
     const std::string err = projectErrorFor("[project]\nname = \"demo\"\nversion = \"v1.0.0\"\n");
 
     EXPECT_TRUE(err.ends_with(":3:11: invalid version 'v1.0.0': expected a SemVer version such as 1.2.0\n")) << err;
+}
+
+TEST(ProjectCommandTest, AnInvalidTagPatternIsRejected) {
+    const std::string err = projectErrorFor(std::string(kMinimalFile) + "tag = \"core\"\n");
+
+    EXPECT_TRUE(err.ends_with(":4:7: invalid tag 'core': expected a git tag name with {version} in it, such as core@{version}\n")) << err;
+}
+
+TEST(ProjectCommandTest, ATagPatternThatIsNotAStringIsRejected) {
+    const std::string err = projectErrorFor(std::string(kMinimalFile) + "tag = 1\n");
+
+    EXPECT_TRUE(err.ends_with(":4:7: tag must be a string\n")) << err;
 }
 
 TEST(ProjectCommandTest, ADependencyCycleIsReportedOnceAtTheFirstTarget) {

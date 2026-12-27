@@ -209,6 +209,27 @@ TEST(ProjectLoaderTest, AcceptsSemVerVersions) {
     }
 }
 
+TEST(ProjectLoaderTest, WithoutATagTheTagPatternIsTheDefault) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, kProjectTable);
+
+    EXPECT_EQ(project.tag_pattern, "v{version}");
+    EXPECT_FALSE(project.sets_tag_pattern);
+}
+
+TEST(ProjectLoaderTest, LoadsTheTagPatternAsWritten) {
+    for (const std::string pattern : {"core@{version}", "core/v{version}", "{version}", "v{version}"}) {
+        SCOPED_TRACE(pattern);
+        const TempDir temp;
+
+        const Project project = loadContent(temp, std::string(kProjectTable) + "tag = \"" + pattern + "\"\n");
+
+        EXPECT_EQ(project.tag_pattern, pattern);
+        EXPECT_TRUE(project.sets_tag_pattern);
+    }
+}
+
 TEST(ProjectLoaderTest, AcceptsValidTargetNames) {
     const TempDir temp;
 
@@ -412,12 +433,14 @@ TEST(ProjectLoaderTest, ReportsAWrongTypeForEachProjectKey) {
                                      "[project]\n"
                                      "name = 1\n"
                                      "version = 1\n"
-                                     "description = [\"a\"]\n");
+                                     "description = [\"a\"]\n"
+                                     "tag = 1\n");
 
     EXPECT_EQ(problems, (std::vector<std::string>{
                                 "2:8: name must be a string",
                                 "3:11: version must be a string",
                                 "4:15: description must be a string",
+                                "5:7: tag must be a string",
                         }));
 }
 
@@ -454,6 +477,17 @@ TEST(ProjectLoaderTest, RejectsInvalidVersionsAtTheValue) {
         const auto problems = problemsIn(temp, "[project]\nname = \"notch\"\nversion = \"" + version + "\"\n");
 
         EXPECT_EQ(problems, std::vector<std::string>{"3:11: invalid version '" + version + "': expected a SemVer version such as 1.2.0"});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsInvalidTagPatternsAtTheValue) {
+    for (const std::string pattern : {"", "core", "{version}{version}", "a b{version}", "-{version}", "/{version}", "a..{version}", "{version}/", "{version}.lock"}) {
+        SCOPED_TRACE(pattern);
+        const TempDir temp;
+
+        const auto problems = problemsIn(temp, std::string(kProjectTable) + "tag = \"" + pattern + "\"\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"4:7: invalid tag '" + pattern + "': expected a git tag name with {version} in it, such as core@{version}"});
     }
 }
 

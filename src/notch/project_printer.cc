@@ -35,6 +35,9 @@ void printTargets(const Project &project, std::ostream &out) {
 void printProject(const Project &project, std::ostream &out) {
     out << "name: " << project.name << '\n';
     out << "version: " << project.version << '\n';
+    if (project.sets_tag_pattern) {
+        out << "tag: " << project.tag_pattern << '\n';
+    }
     if (!project.description.empty()) {
         out << "description: " << project.description << '\n';
     }
