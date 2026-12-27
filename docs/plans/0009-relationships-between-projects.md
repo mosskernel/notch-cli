@@ -294,7 +294,7 @@ and report it.
     `types`, `api` and `web` of the spec's example, compared with the output there
 
   Windows and macOS are proven only by CI, once the branch is pushed.
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
