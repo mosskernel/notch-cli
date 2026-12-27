@@ -519,6 +519,32 @@ TEST(WorkspaceCommandTest, PlainVersionWithRelationshipsNeedsAValidWorkspaceAndW
     }
 }
 
+// Only a Workspace run that names Projects checks for a shared Tag pattern.
+TEST(WorkspaceCommandTest, PlainVersionWithRelationshipsAllowsATagPatternSharedWithAnotherMember) {
+    const TestRepository repository;
+    repository.dir().write("notch-workspace.toml", "[workspace]\nmembers = [\"x\", \"y\"]\n");
+    repository.dir().write("x/notch.toml", "[project]\nname = \"x\"\nversion = \"1.2.0\"\n");
+    repository.dir().write("y/notch.toml", "[project]\nname = \"y\"\nversion = \"1.4.0\"\n[project.bundles]\nx = \"1.1.0\"\n");
+    repository.git({"add", "."});
+    repository.commit("chore: start", "y/file.txt");
+    const std::string before = repository.state();
+    const ScopedCurrentPath current(repository.dir().path() / "y");
+
+    const Result named = runNotch({"version", "y"});
+
+    EXPECT_EQ(named.exit_code, kExitProject);
+    EXPECT_EQ(named.out, "");
+    EXPECT_EQ(named.err, "notch: projects 'x' and 'y' share the tag pattern 'v{version}' in one repository; set tag in notch.toml\n");
+    EXPECT_EQ(repository.git({"status", "--porcelain"}), "");
+    EXPECT_EQ(repository.state(), before);
+
+    const Result plain = runNotch({"version"});
+
+    EXPECT_EQ(plain.exit_code, kExitOk) << plain.err;
+    EXPECT_EQ(plain.out, "1.4.0 -> 1.5.0\n");
+    EXPECT_EQ(plain.err, "notch: bundles x 1.1.0 -> 1.2.0\n");
+}
+
 // The Workspace has a Member with the same name, so only the file tells them apart.
 TEST(WorkspaceCommandTest, PlainVersionWithRelationshipsMustBeInAMemberAndWritesNothing) {
     const TestRepository repository;
