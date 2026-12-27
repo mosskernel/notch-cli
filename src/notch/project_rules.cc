@@ -130,6 +130,10 @@ bool isValidVersion(std::string_view version) {
     return isVersionCore(version);
 }
 
+bool isValidMajorVersion(std::string_view major) {
+    return isNumericIdentifier(major);
+}
+
 bool isValidTagPattern(std::string_view pattern) {
     constexpr std::string_view kPlaceholder = "{version}";
     if (pattern.find(kPlaceholder) == std::string_view::npos) return false;

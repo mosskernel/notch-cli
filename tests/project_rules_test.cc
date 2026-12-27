@@ -127,6 +127,23 @@ TEST(ProjectRulesTest, VersionRejectsTheEmptyString) {
     EXPECT_FALSE(isValidVersion(""));
 }
 
+TEST(ProjectRulesTest, MajorVersionAcceptsDigitsWithoutALeadingZero) {
+    for (const std::string_view major : {"0", "2", "12", "123456789012345678901234567890"}) {
+        EXPECT_TRUE(isValidMajorVersion(major)) << major;
+    }
+}
+
+TEST(ProjectRulesTest, MajorVersionRejectsALeadingZero) {
+    EXPECT_FALSE(isValidMajorVersion("01"));
+    EXPECT_FALSE(isValidMajorVersion("00"));
+}
+
+TEST(ProjectRulesTest, MajorVersionRejectsAnythingButDigits) {
+    for (const std::string_view major : {"", "1.2", "1.2.0", "^1", "-1", "+1", "v1", " 1", "1 ", "x"}) {
+        EXPECT_FALSE(isValidMajorVersion(major)) << major;
+    }
+}
+
 TEST(ProjectRulesTest, TagPatternAcceptsAVersionPlaceholderInAGitTagName) {
     for (const std::string_view pattern : {"v{version}", "{version}", "core@{version}", "core/v{version}", "@{version}", "Core_1.x+y-{version}-z", "{version}.locked", "a.lock-{version}"}) {
         EXPECT_TRUE(isValidTagPattern(pattern)) << pattern;
