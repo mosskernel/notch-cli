@@ -99,14 +99,17 @@ protected:
 
     // Runs every Target that was added, and returns the exit code.
     int runAll(std::chrono::milliseconds grace_period = kLongGrace) {
-        std::vector<ListedTarget> listed;
+        ParallelStage stage;
         std::size_t width = 0;
         for (const Target &target : targets_) {
-            listed.push_back({target.name, &target, root_.path()});
+            stage.targets.push_back({target.name, &target, root_.path()});
             width = std::max(width, target.name.size());
         }
 
-        return runParallel(listed, width, findShell(), out_, log_, grace_period);
+        ParallelOptions options;
+        options.grace_period = grace_period;
+
+        return runParallel({&stage, 1}, width, options, findShell(), out_, log_).exit_code;
     }
 
     // The content of file in the folder, or empty when it can't be read.

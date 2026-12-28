@@ -68,7 +68,7 @@ protected:
             named.push_back(QualifiedName{project_.name, target});
         }
 
-        return runTargets({&project_, 1}, named, args, NameStyle::kPlain, findShell(), out_, log_);
+        return runTargets({&project_, 1}, named, args, RunOptions{}, NameStyle::kPlain, findShell(), out_, log_);
     }
 
     // The content of file inside the Project root.
@@ -361,7 +361,7 @@ protected:
     // Runs targets with the Target arguments args, keeping the log in log_.
     // Returns the exit code.
     int runNamed(const std::vector<QualifiedName> &targets, const Names &args = {}) {
-        return runTargets(projects_, targets, args, NameStyle::kQualified, findShell(), out_, log_);
+        return runTargets(projects_, targets, args, RunOptions{}, NameStyle::kQualified, findShell(), out_, log_);
     }
 
     TempDir app_root_;

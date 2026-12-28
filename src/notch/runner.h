@@ -1,6 +1,7 @@
 #ifndef NOTCH_RUNNER_H_
 #define NOTCH_RUNNER_H_
 
+#include <cstddef>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -75,7 +76,9 @@ struct RunStage {
     std::vector<QualifiedName> waits_for;
 };
 
-// The Run order for running targets, as stages to run one after another. Each
+// The Run order for running targets, as stages. A run without Jobs runs them one
+// after another; with Jobs, stages whose waits_for have succeeded can run at the same
+// time, and the order decides which of them goes first. Each
 // Target's Dependencies come before the Target itself, depth-first in
 // depends_on order, and the named Targets come in the order given.
 //
@@ -91,33 +94,79 @@ struct RunStage {
 // must exist in projects (see findOutsideDependency).
 std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<const QualifiedName> targets);
 
-// Runs every stage of runOrder(projects, targets), which has the same
-// conditions, stopping at the first failure. Runs each of a Target's Steps in
-// order through shell, in root / cwd of the Target's own Project, with the
-// Target's env merged into notch's environment. The Targets that a Parallel
-// Target lists run at the same time, as runParallel in parallel_run.h describes.
+// How runTargets runs, as the options of `notch run` ask.
+struct RunOptions {
+    // How many stages may run at the same time, at least 1; empty for a run without
+    // -j. Whether it is there, and not the number, decides how the run looks: 1 is
+    // not the same as empty.
+    std::optional<std::size_t> jobs;
+
+    // Whether to go on after a failure with every stage that doesn't depend on the
+    // failed Target.
+    bool keep_going = false;
+};
+
+// Runs the stages of runOrder(projects, targets), which has the same conditions.
+// Runs each of a Target's Steps in order through shell, in root / cwd of the
+// Target's own Project, with the Target's env merged into notch's environment. A
+// Target fails when one of its Steps does or can't be started, and its later Steps
+// then don't run. The echo and failure lines of spec 0002 and the lines of specs 0011
+// and 0012 go to log. All of them name every Target in style.
 //
-// The Steps of a Target that isn't run from a list inherit notch's own stdin,
-// stdout and stderr, so their output goes to neither stream. Of a listed
-// Target, each line of stdout goes to out and each line of stderr to log, with
-// the Target's name in front, padded to the longest name in the whole parallel
-// list, also when that one already ran. The echo and failure lines of spec 0002
-// and the lines of spec 0011 go to log. All of them name every Target in style.
+// Without options.jobs, the stages run one after another. The Steps of a Target that
+// isn't run from a list inherit notch's own stdin, stdout and stderr, so their output
+// goes to neither stream. The Targets that a Parallel Target lists run at the same
+// time, as runParallel in parallel_run.h describes: each line of their stdout goes to
+// out and each line of their stderr to log, with the Target's name in front, padded to
+// the longest name in the whole parallel list, also when that one already ran. What
+// they leave in the background is stopped before the next stage starts.
+//
+// With options.jobs, one call of runParallel runs all stages, at most that many at
+// the same time, each once everything in its waits_for has succeeded. Every Target
+// then has its output prefixed, padded to the longest name of all Targets with Steps
+// in the Run order, and a stdin without input, also when jobs is 1. What a Step leaves
+// in the background is stopped when the run ends. A Parallel Target with nothing left
+// to run takes no Job.
+//
+// Without options.keep_going, the first failure ends the run: nothing starts after it,
+// and what still runs is stopped.
+//
+// With options.keep_going, a failure stops nothing, also not in a parallel list. A
+// stage is skipped when something in its waits_for hasn't succeeded, because it failed
+// or was skipped itself; this holds for a Parallel Target with nothing left to run too.
+// When a Target failed, the run ends with writeSummary of step_report.h, both lists in
+// Run order. The failed Targets are named themselves, also when a Parallel Target
+// listed them. A skipped stage is named by its target alone. A Parallel Target that
+// isn't skipped is in neither list. These end the run at once, without a summary,
+// also when a Target had failed:
+// - Whatever ends runParallel other than a failed Target: a Ctrl-C, a Step ended by an
+//   interrupt, output that can't be written, or no process group to run Steps in. The
+//   result is that of runParallel.
+// - A Ctrl-C while runParallel stops what ended Targets left behind. When a later stage
+//   would still run, or no Target failed in the whole run, writes "notch: interrupted"
+//   and returns kExitInterrupted. Otherwise returns kExitTargetFailed.
+// - Without jobs, a Ctrl-C that notch gets while a Step runs, however that Step ends,
+//   also with exit code 0, or a Step that an interrupt ended. Writes "notch:
+//   interrupted" and returns kExitInterrupted. Without keep_going, only how the Step
+//   ends counts, as spec 0002 says.
+// - Without jobs, out or log in an error state, which is looked at before each stage and
+//   before the summary. Returns kExitTargetFailed. What Steps write directly to notch's
+//   own stdout and stderr doesn't count.
 //
 // args are the Target arguments. When args isn't empty, targets must hold
 // exactly one name, not of a Parallel Target, and that Target's last Step runs
 // with them. Its Dependencies and earlier Steps never get them, nor does a
 // Target with the same name in another Project.
 //
-// Returns kExitOk, kExitTargetFailed or kExitInterrupted. A Step that can't be
-// run is logged and returned as kExitTargetFailed, and so is, without a line,
-// output of a Parallel Target that can't be written. Nothing escapes but
-// std::bad_alloc. On Unix it doesn't return when notch gets SIGTERM, SIGHUP or
-// SIGQUIT while a Parallel Target runs: it stops everything, and then notch ends
-// by that signal.
+// Returns kExitOk when every Target succeeded or there was nothing to run,
+// kExitTargetFailed or kExitInterrupted. A Step that can't be run is logged and counts
+// as a failed Target. Output of runParallel that can't be written gives
+// kExitTargetFailed without a line. Nothing escapes but std::bad_alloc. On Unix it
+// doesn't return when notch gets SIGTERM, SIGHUP or SIGQUIT while runParallel runs: it
+// stops everything, and then notch ends by that signal.
 int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
-               std::span<const std::string> args, NameStyle style, const Shell &shell,
-               std::ostream &out, std::ostream &log);
+               std::span<const std::string> args, const RunOptions &options, NameStyle style,
+               const Shell &shell, std::ostream &out, std::ostream &log);
 
 }  // namespace notch
 

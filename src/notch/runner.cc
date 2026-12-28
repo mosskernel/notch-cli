@@ -58,7 +58,7 @@ std::string shownName(const QualifiedName &name, NameStyle style) {
 }
 
 // Runs the Targets listed in stage, the stage of a Parallel Target, at the same
-// time. Returns as runParallel does.
+// time. Returns the exit code of runParallel.
 int runListed(std::span<const Project> projects, const RunStage &stage, NameStyle style, const Shell &shell,
               std::ostream &out, std::ostream &log) {
     const Target &parallel_target = projectNamed(projects, stage.target.project)->targets.at(stage.target.target);
@@ -69,20 +69,21 @@ int runListed(std::span<const Project> projects, const RunStage &stage, NameStyl
         name_width = std::max(name_width, shownName({project, entry.target}, style).size());
     }
 
-    std::vector<ListedTarget> targets;
+    ParallelStage parallel_stage;
     for (const QualifiedName &name : stage.listed) {
         const Project &project = *projectNamed(projects, name.project);
-        targets.push_back({shownName(name, style), &project.targets.at(name.target), project.root});
+        parallel_stage.targets.push_back({shownName(name, style), &project.targets.at(name.target), project.root});
     }
 
-    return runParallel(targets, name_width, shell, out, log);
+    return runParallel({&parallel_stage, 1}, name_width, ParallelOptions{}, shell, out, log).exit_code;
 }
 
 }  // namespace
 
+// Stub: ignores the options.
 int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
-               std::span<const std::string> args, NameStyle style, const Shell &shell,
-               std::ostream &out, std::ostream &log) {
+               std::span<const std::string> args, const RunOptions & /*options*/, NameStyle style,
+               const Shell &shell, std::ostream &out, std::ostream &log) {
     for (const RunStage &stage : runOrder(projects, targets)) {
         const QualifiedName &name = stage.target;
         const Project &project = *projectNamed(projects, name.project);

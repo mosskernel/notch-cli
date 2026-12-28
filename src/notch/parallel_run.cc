@@ -54,7 +54,7 @@ struct StartedStep {
 class ParallelRun {
 public:
     // Everything passed must outlive this object.
-    ParallelRun(std::span<const ListedTarget> targets, std::size_t name_width, const Shell &shell,
+    ParallelRun(std::span<const StageTarget> targets, std::size_t name_width, const Shell &shell,
                 std::ostream &out, std::ostream &log, std::chrono::milliseconds grace_period, ProcessGroup &group)
         : targets_(targets), name_width_(name_width), shell_(shell), out_(out), log_(log), grace_period_(grace_period), group_(group), progress_(targets.size()) {}
 
@@ -148,7 +148,7 @@ private:
     // Starts the next Step of a Target, which must have one. Stops the run when that
     // fails, or when the echo can't be written.
     void startNextStep(std::size_t target) {
-        const ListedTarget &listed = targets_[target];
+        const StageTarget &listed = targets_[target];
         const std::string &step = listed.target->steps[progress_[target].steps_started++];
 
         writeEcho(log_, listed.shown_name, step);
@@ -216,7 +216,7 @@ private:
         return kExitTargetFailed;
     }
 
-    std::span<const ListedTarget> targets_;
+    std::span<const StageTarget> targets_;
     std::size_t name_width_;
     const Shell &shell_;
     std::ostream &out_;
@@ -233,13 +233,13 @@ private:
 
 // Writes the lines for a group that can't be set up, as if the first Step of the
 // first Target couldn't start.
-void writeSetUpFailure(std::span<const ListedTarget> targets, std::ostream &log, const StepStartError &error) {
-    const ListedTarget &first = targets.front();
+void writeSetUpFailure(std::span<const StageTarget> targets, std::ostream &log, const StepStartError &error) {
+    const StageTarget &first = targets.front();
     writeEcho(log, first.shown_name, first.target->steps.front());
     writeStartFailure(log, first.shown_name, 1, error);
 
     std::vector<std::string> others;
-    for (const ListedTarget &target : targets.subspan(1)) {
+    for (const StageTarget &target : targets.subspan(1)) {
         others.push_back(target.shown_name);
     }
     writeStopping(log, others);
@@ -247,21 +247,25 @@ void writeSetUpFailure(std::span<const ListedTarget> targets, std::ostream &log,
 
 }  // namespace
 
-int runParallel(std::span<const ListedTarget> targets, std::size_t name_width, const Shell &shell,
-                std::ostream &out, std::ostream &log, std::chrono::milliseconds grace_period) {
+// Stub: runs only the first stage, and of options uses only the grace period.
+ParallelResult runParallel(std::span<const ParallelStage> stages, std::size_t name_width,
+                           const ParallelOptions &options, const Shell &shell,
+                           std::ostream &out, std::ostream &log) {
+    const std::span<const StageTarget> targets = stages.front().targets;
+
     // The group changes how both streams are written while it lives.
     out.flush();
     log.flush();
 
     std::optional<ProcessGroup> group;
     try {
-        group.emplace(grace_period);
+        group.emplace(options.grace_period);
     } catch (const StepStartError &error) {
         writeSetUpFailure(targets, log, error);
-        return kExitTargetFailed;
+        return {kExitTargetFailed, {}};
     }
 
-    return ParallelRun(targets, name_width, shell, out, log, grace_period, *group).run();
+    return {ParallelRun(targets, name_width, shell, out, log, options.grace_period, *group).run(), {}};
 }
 
 }  // namespace notch

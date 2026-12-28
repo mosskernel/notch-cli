@@ -41,6 +41,12 @@ struct StepResult {
     };
     End end;
     int code;  // exit code for kExited, signal number for kSignaled; 0 for kInterrupted
+
+    // Whether notch itself got a Ctrl-C, or a Ctrl-Break on Windows, while the Step
+    // ran. Set by runStep only, and separate from end: a Step that catches the
+    // Ctrl-C can end in any way, and one can end by an interrupt that notch didn't
+    // get. ProcessGroup leaves it false, since it gives Interrupted events.
+    bool notch_interrupted = false;
 };
 
 // Thrown by runStep and runCaptured when the process can't be started or
@@ -53,10 +59,18 @@ public:
 };
 
 // Runs step through shell in cwd, with env merged over notch's own
-// environment, stdio inherited, and waits for it. While it waits, notch
-// ignores SIGINT and SIGQUIT (Unix) or Ctrl-C (Windows), and the Step
-// receives them. Throws StepStartError when the process can't be started,
-// waited for or its exit code read.
+// environment, stdio inherited, and waits for it. While it waits, SIGINT and
+// SIGQUIT (Unix) or Ctrl-C and Ctrl-Break (Windows) don't end notch, and the
+// Step receives them with their default action. notch's own handling of them is
+// as before once it returns or throws.
+//
+// The result's notch_interrupted tells whether notch got a SIGINT (Unix) or a
+// Ctrl-C or Ctrl-Break (Windows) during this call. It says nothing about an earlier
+// Step. SIGQUIT doesn't count. On Windows, one that comes just as the Step ends can
+// be missed.
+//
+// Throws StepStartError when the process can't be started, waited for or its
+// exit code read.
 StepResult runStep(const Shell &shell, std::string_view step,
                    const std::filesystem::path &cwd,
                    const std::map<std::string, std::string> &env);
@@ -141,8 +155,9 @@ public:
         std::string bytes;
     };
 
-    // A Step's Shell ended, with result as runStep would give it. What it started
-    // may still run, until the group is stopped.
+    // A Step's Shell ended, with result as runStep would give it, except that
+    // notch_interrupted is always false. What it started may still run, until the
+    // group is stopped.
     struct Ended {
         StepId id;
         StepResult result;
