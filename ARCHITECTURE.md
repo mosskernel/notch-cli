@@ -6,8 +6,8 @@ notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, one by one or at the same time, or works out the next
 Version from git history. A `notch-workspace.toml` groups Projects, so that a run or
 a Release can span them. Everything lives in one static library, `notch_core`;
-[`src/main.cc`](src/main.cc) only calls `notch::run()`, so tests can drive the whole
-CLI in-process. The two outside worlds, processes and git, each sit behind one
+[`src/main.cc`](src/main.cc) only calls `notch::run()` and exits with its result, also when
+output can't be written, so tests can drive the whole CLI in-process. The two outside worlds, processes and git, each sit behind one
 header. Terms are defined in [`GLOSSARY.md`](GLOSSARY.md).
 
 ## Commands
@@ -232,7 +232,8 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
   sends itself a signal gets it as an event.
 - **SIGPIPE is ignored while a `ProcessGroup` lives**, so writing to a closed pipe sets the stream's error
   state instead of ending notch. Check the stream after a flush, as `parallel_run.cc` does; the Steps get
-  the old handling back.
+  the old handling back. Unwritten bytes can stay in the stdio buffer (macOS), so `main.cc` doesn't let
+  the exit write them again once SIGPIPE is back.
 - **Ended Shells stay unreaped until the stop** on Unix, because their process id is also the id of the
   process group, which must not be reused and then signalled. So they show up as zombies, and nothing in
   notch may call `waitpid(-1)`.
