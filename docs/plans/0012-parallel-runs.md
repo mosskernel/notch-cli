@@ -147,7 +147,7 @@ the stopping line names the others of that stage. It ends the run with an empty 
 
 - **Verify:** `notch run build`; `notch run test -- -j 8`; `notch run lint`. The existing tests change
   only for the new names and signatures. Compare every symbol with the spec's Contract.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
