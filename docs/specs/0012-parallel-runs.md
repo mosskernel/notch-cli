@@ -179,7 +179,8 @@ exit code stays 1.
   a run without `-j` is the case of one stage. With `--keep-going` it reports which Targets
   failed, so that `runTargets` can skip what depends on them.
 - **`step_report.h`**: gets the two lines of the summary.
-- **`process.h`** doesn't change. One `ProcessGroup` serves a whole run with `-j`.
+- **`process.h`**: `StepResult` also says whether notch got a Ctrl-C while `runStep` waited for
+  the Step. `ProcessGroup` doesn't change. One serves a whole run with `-j`.
 
 ## Decisions
 
@@ -209,6 +210,30 @@ exit code stays 1.
 - **Known limitation:** two Targets that write the same files, and don't depend on each other,
   can now get in each other's way. notch can't see that.
 - The known limitations of spec 0011 about stopping and output hold for every run with `-j`.
+- **Without `-j`, `--keep-going` ends at a Ctrl-C however the Step ends**, also when the Step
+  catches it and exits with a code of its own, even 0. Ctrl-C goes to the Step then, and spec 0002
+  calls such an end a success or an ordinary failure, after which `--keep-going` would start the
+  next Target. So `runStep` reports the Ctrl-C. Runs without `--keep-going` keep spec 0002's rule.
+
+Readings made while planning, where the text above leaves room:
+
+- **What a place waits for** is given as Targets with Steps only. A Dependency on a Parallel
+  Target stands for that one's own Dependencies and all Targets it lists.
+- **A Parallel Target is skipped** exactly when something its place waits for hasn't succeeded. That
+  holds even if it has nothing left to start, or a Target it lists failed in an earlier place. In
+  every other case it is in neither line of the summary, even if a listed Target with an earlier
+  place was skipped.
+- **The Targets of one `parallel` list count as started together.** When one of them can't start,
+  the stopping line also names those after it in the list, as in spec 0011.
+- **Ctrl-C while notch stops what was left behind**, after all Targets ended: the exit code is 1
+  when a Target had failed, and otherwise 130, as in spec 0011. There is no summary. Without `-j`
+  this can also happen after a `parallel` list while other Targets still have to run. The run then
+  isn't over, so it ends with 130.
+- **Output that can't be written** ends a run with `--keep-going` and without `-j` too, before the
+  next Target starts. Only what notch itself writes counts, since Steps write directly.
+- **`auto` counts logical processors**, and only those that notch may run on, on Linux and Windows.
+  On macOS, which has no such limit, it counts all.
+- **`<n>` may have leading zeros**: `-j 04` is `-j 4`.
 
 ## Acceptance criteria
 
@@ -278,6 +303,8 @@ Failure without `--keep-going`:
 Without `-j`, `--keep-going` also:
 
 - [ ] Runs one Target at a time, without prefixes and with notch's own stdin.
+- [ ] Ends at a Ctrl-C with `notch: interrupted` and exit code 130, also when the Step catches it
+      and exits with 0 or 1.
 
 Stopping with `-j`:
 
