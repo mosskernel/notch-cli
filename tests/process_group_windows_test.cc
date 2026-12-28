@@ -1,2 +1,838 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+// After windows.h, which it needs.
+#include <fcntl.h>
+#include <io.h>
+#include <shellapi.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "notch/process.h"
+#include "test_support.h"
+
 namespace notch {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+using std::chrono::milliseconds;
+using std::chrono::seconds;
+
+// The Steps in these tests run this test executable itself. With kChildVariable
+// set it acts as the named program and exits before GoogleTest starts. Its last
+// argument, which is the whole Step when it stands in for the Shell, is what the
+// program works with.
+constexpr const char *kChildVariable = "NOTCH_TEST_GROUP_CHILD";
+
+// The program that a "leave" or "hold" child starts.
+constexpr const char *kGrandchildVariable = "NOTCH_TEST_GROUP_GRANDCHILD";
+
+// More than any pipe holds.
+constexpr std::size_t kFloodSize = 2 * 1024 * 1024;
+
+// A grace period, or a time to wait, that passes only when something is broken.
+constexpr seconds kLong(60);
+
+// A grace period that is meant to pass.
+constexpr milliseconds kShort(300);
+
+// How long a child that waits to be stopped lives at most, so that a failing test
+// leaves nothing behind for long.
+constexpr DWORD kChildLife = 90 * 1000;
+
+// The exit code of a console process ended by Ctrl-C or Ctrl-Break.
+constexpr DWORD kControlCExit = 0xC000013A;
+
+void writeAll(DWORD stream, std::string_view text) {
+    const HANDLE handle = GetStdHandle(stream);
+    while (!text.empty()) {
+        DWORD written = 0;
+        if (WriteFile(handle, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) == FALSE) {
+            ExitProcess(90);
+        }
+
+        text.remove_prefix(written);
+    }
+}
+
+std::string toUtf8(const std::wstring &text) {
+    const std::u8string utf8 = std::filesystem::path(text).u8string();
+    return std::string(utf8.begin(), utf8.end());
+}
+
+std::wstring toWide(const std::string &ascii) {
+    return std::wstring(ascii.begin(), ascii.end());
+}
+
+std::string variable(const char *name) {
+    char value[256] = {};
+    const DWORD length = GetEnvironmentVariableA(name, value, static_cast<DWORD>(sizeof(value)));
+    return std::string(value, length < sizeof(value) ? length : 0);
+}
+
+std::filesystem::path testExecutable() {
+    std::wstring file(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, file.data(), static_cast<DWORD>(file.size()));
+    file.resize(length);
+
+    return std::filesystem::path(file);
+}
+
+// Waits until condition holds, for at most kLong. Returns whether it does.
+bool waitFor(const std::function<bool()> &condition) {
+    const Clock::time_point give_up = Clock::now() + kLong;
+    while (!condition()) {
+        if (Clock::now() > give_up) return false;
+
+        Sleep(5);
+    }
+
+    return true;
+}
+
+bool fileExists(const std::filesystem::path &file) {
+    return GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// A Shell that is this executable: the Step is the argument of the child program.
+Shell childShell() {
+    return Shell{ShellKind::kSh, testExecutable()};
+}
+
+// The env that makes a Step act as program, and what that starts as grandchild.
+std::map<std::string, std::string> as(const std::string &program, const std::string &grandchild = "none") {
+    return {{kChildVariable, program}, {kGrandchildVariable, grandchild}};
+}
+
+// Everything that next gave.
+struct Seen {
+    std::map<ProcessGroup::StepId, std::string> out;
+    std::map<ProcessGroup::StepId, std::string> err;
+    std::map<ProcessGroup::StepId, StepResult> ended;
+    std::map<ProcessGroup::StepId, std::string> out_at_end;  // out when Ended came
+    std::vector<ProcessGroup::StepId> killed;
+    std::size_t end_count = 0;
+    int interrupts = 0;
+    bool finished = false;  // next returned std::nullopt
+};
+
+// Handles one event.
+void see(ProcessGroup &group, Seen &seen) {
+    const std::optional<ProcessGroup::Event> event = group.next();
+    if (!event) {
+        seen.finished = true;
+    } else if (const auto *output = std::get_if<ProcessGroup::Output>(&*event)) {
+        std::string &text = output->stream == OutputStream::kOut ? seen.out[output->id] : seen.err[output->id];
+        text += output->bytes;
+    } else if (const auto *ended = std::get_if<ProcessGroup::Ended>(&*event)) {
+        ++seen.end_count;
+        seen.ended.insert_or_assign(ended->id, ended->result);
+        seen.out_at_end[ended->id] = seen.out[ended->id];
+    } else if (const auto *killed = std::get_if<ProcessGroup::Killed>(&*event)) {
+        seen.killed.push_back(killed->id);
+    } else if (std::holds_alternative<ProcessGroup::Interrupted>(*event)) {
+        ++seen.interrupts;
+    }
+}
+
+void seeUntilEnded(ProcessGroup &group, Seen &seen, std::size_t count) {
+    while (seen.end_count < count && !seen.finished) {
+        see(group, seen);
+    }
+}
+
+// Until Step id wrote text to stdout.
+void seeUntilOutput(ProcessGroup &group, Seen &seen, ProcessGroup::StepId id, std::string_view text) {
+    while (seen.out[id].find(text) == std::string::npos && !seen.finished) {
+        see(group, seen);
+    }
+}
+
+void seeAll(ProcessGroup &group, Seen &seen) {
+    while (!seen.finished) {
+        see(group, seen);
+    }
+}
+
+// Starts this executable as program, with flags for CreateProcessW, and the current
+// folder and environment of this process. Returns its process handle, or nullptr.
+HANDLE startSelf(const std::string &program, const std::string &argument, DWORD flags, bool inherit) {
+    const ScopedEnvironmentVariable child(kChildVariable, program);
+    std::wstring command_line = L"\"" + testExecutable().native() + L"\" \"" + toWide(argument) + L"\"";
+
+    STARTUPINFOW startup{};
+    startup.cb = static_cast<DWORD>(sizeof(startup));
+    PROCESS_INFORMATION process{};
+    if (CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, inherit ? TRUE : FALSE, flags, nullptr, nullptr, &startup, &process) == FALSE) {
+        return nullptr;
+    }
+
+    CloseHandle(process.hThread);
+    return process.hProcess;
+}
+
+// Child programs.
+
+BOOL WINAPI ignoreBreak(DWORD type) {
+    return type == CTRL_BREAK_EVENT ? TRUE : FALSE;
+}
+
+BOOL WINAPI endPolitely(DWORD type) {
+    if (type != CTRL_BREAK_EVENT) return FALSE;
+
+    writeAll(STD_OUTPUT_HANDLE, "bye");
+    ExitProcess(0);
+}
+
+// Holds the file argument as long as this process lives, so that a test can see when
+// it is gone, then writes "ready" and waits to be stopped.
+void stay(const std::string &argument) {
+    const HANDLE file = CreateFileW(toWide(argument).c_str(), GENERIC_WRITE, FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
+                                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        ExitProcess(91);
+    }
+
+    writeAll(STD_OUTPUT_HANDLE, "ready");
+    Sleep(kChildLife);
+}
+
+// Creates <argument>.txt and waits for the file of the other of "a" and "b".
+void meet(const std::string &argument) {
+    std::ofstream(argument + ".txt").close();
+    const std::filesystem::path other = argument == "a" ? "b.txt" : "a.txt";
+    if (!waitFor([&] { return fileExists(other); })) {
+        ExitProcess(92);
+    }
+}
+
+DWORD WINAPI readInput(void * /*context*/) {
+    char byte = 0;
+    DWORD count = 0;
+    ReadFile(GetStdHandle(STD_INPUT_HANDLE), &byte, 1, &count, nullptr);
+    return 0;
+}
+
+// Writes whether reading stdin gives anything, its end included, within a second.
+void tryInput() {
+    const HANDLE thread = CreateThread(nullptr, 0, readInput, nullptr, 0, nullptr);
+    writeAll(STD_OUTPUT_HANDLE, WaitForSingleObject(thread, 1000) == WAIT_TIMEOUT ? "silent" : "input");
+}
+
+// Starts the grandchild and waits until it is there.
+HANDLE startGrandchild(const std::string &argument) {
+    const HANDLE process = startSelf(variable(kGrandchildVariable), argument, 0, true);
+    if (process == nullptr || !waitFor([&] { return fileExists(toWide(argument)); })) {
+        ExitProcess(94);
+    }
+
+    return process;
+}
+
+// The drivers use a ProcessGroup of their own, in a process that a test can send a
+// Ctrl-C, or end. They return the exit code: 0 when all is well.
+
+void pressCtrlC() {
+    GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
+}
+
+// Gets two Ctrl-C and a Ctrl-Break while a Step runs that would end by Ctrl-C.
+UINT driveInterrupts() {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", {}, as("stubborn"));
+    seeUntilOutput(group, seen, 0, "ready");
+
+    for (int count = 1; count <= 2; ++count) {
+        pressCtrlC();
+        while (seen.interrupts < count && seen.end_count == 0) {
+            see(group, seen);
+        }
+    }
+    if (seen.end_count > 0) return 1;
+
+    GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
+    while (seen.interrupts < 3 && seen.end_count == 0) {
+        see(group, seen);
+    }
+    if (seen.end_count > 0) return 2;
+
+    group.killAll();
+    seeAll(group, seen);
+    return seen.interrupts == 3 && seen.killed.empty() ? 0 : 3;
+}
+
+// Gets a Ctrl-C while the group is stopping, and kills on it.
+UINT driveInterruptWhileStopping() {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", {}, as("stubborn"));
+    seeUntilOutput(group, seen, 0, "ready");
+    group.askToStop(StopRequest::kInterrupt);
+    pressCtrlC();
+    while (seen.interrupts == 0 && !seen.finished) {
+        see(group, seen);
+    }
+    if (seen.end_count > 0) return 1;
+
+    group.killAll();
+    seeAll(group, seen);
+    return seen.interrupts == 1 && seen.end_count == 1 && seen.killed.empty() ? 0 : 2;
+}
+
+// Destroys a group that got a Ctrl-C which next never gave.
+UINT driveMissedInterrupt() {
+    {
+        const ProcessGroup group(kLong);
+        pressCtrlC();
+        Sleep(500);
+    }
+
+    // Reached only for a moment, if the Ctrl-C comes this late.
+    Sleep(10000);
+    return 1;
+}
+
+// Gets a Ctrl-C after the group is gone.
+UINT driveInterruptAfterwards() {
+    {
+        const ProcessGroup group(kLong);
+    }
+
+    pressCtrlC();
+    Sleep(10000);
+    return 1;
+}
+
+// Starts a Step and ends without stopping it.
+UINT driveSuddenEnd(bool with_end_notch) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", {}, as("stubborn"));
+    seeUntilOutput(group, seen, 0, "ready");
+
+    if (with_end_notch) {
+        group.endNotch();
+    }
+
+    TerminateProcess(GetCurrentProcess(), 7);
+    return 8;
+}
+
+// Stops a Step without a console to send Ctrl-Break on.
+UINT driveWithoutConsole() {
+    ProcessGroup group(kShort);
+    Seen seen;
+    group.start(childShell(), "alive", {}, as("stubborn"));
+    seeUntilOutput(group, seen, 0, "ready");
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, seen);
+    return seen.end_count == 1 && seen.killed.size() == 1 ? 0 : 1;
+}
+
+UINT drive(const std::string &driver) {
+    // A process group of its own, as some test runners use, starts without Ctrl-C.
+    SetConsoleCtrlHandler(nullptr, FALSE);
+
+    if (driver == "interrupts") return driveInterrupts();
+    if (driver == "interrupt-while-stopping") return driveInterruptWhileStopping();
+    if (driver == "missed-interrupt") return driveMissedInterrupt();
+    if (driver == "interrupt-afterwards") return driveInterruptAfterwards();
+    if (driver == "end-notch") return driveSuddenEnd(true);
+    if (driver == "killed") return driveSuddenEnd(false);
+    if (driver == "without-console") return driveWithoutConsole();
+
+    return 95;
+}
+
+std::string lastArgument() {
+    int count = 0;
+    wchar_t **arguments = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (arguments == nullptr || count == 0) return {};
+
+    const std::string last = toUtf8(arguments[count - 1]);
+    LocalFree(arguments);
+    return last;
+}
+
+// Acts as the program named by kChildVariable and exits, or returns false when it
+// isn't set.
+bool runAsChild() {
+    const std::string program = variable(kChildVariable);
+    if (program.empty()) return false;
+
+    const std::string argument = lastArgument();
+    if (program == "streams") {
+        writeAll(STD_OUTPUT_HANDLE, "out " + argument);
+        writeAll(STD_ERROR_HANDLE, "err " + argument);
+        ExitProcess(3);
+    } else if (program == "bytes") {
+        writeAll(STD_OUTPUT_HANDLE, std::string_view("a\0b\r\n\n", 6));
+    } else if (program == "flood") {
+        writeAll(STD_ERROR_HANDLE, std::string(kFloodSize, 'e'));
+        writeAll(STD_OUTPUT_HANDLE, std::string(kFloodSize, 'o'));
+    } else if (program == "where") {
+        writeAll(STD_OUTPUT_HANDLE, toUtf8(std::filesystem::current_path().native()));
+        writeAll(STD_ERROR_HANDLE, variable("NOTCH_TEST_VALUE") + variable("NOTCH_TEST_INHERITED"));
+    } else if (program == "meet") {
+        meet(argument);
+    } else if (program == "input") {
+        tryInput();
+    } else if (program == "sleep") {
+        stay(argument);
+    } else if (program == "stubborn") {
+        SetConsoleCtrlHandler(ignoreBreak, TRUE);
+        stay(argument);
+    } else if (program == "polite") {
+        SetConsoleCtrlHandler(endPolitely, TRUE);
+        stay(argument);
+    } else if (program == "leave") {
+        // The grandchild keeps both pipes open.
+        startGrandchild(argument);
+        writeAll(STD_OUTPUT_HANDLE, std::string(kFloodSize, 'o') + "last");
+    } else if (program == "hold") {
+        WaitForSingleObject(startGrandchild(argument), kChildLife);
+    } else if (program == "drive") {
+        ExitProcess(drive(argument));
+    } else {
+        ExitProcess(93);
+    }
+
+    ExitProcess(0);
+}
+
+// Initialized before main, so a child never reaches GoogleTest.
+[[maybe_unused]] const bool kIsChild = runAsChild();
+
+// Runs a driver in a console of its own, or without one, in cwd. Returns its exit code.
+DWORD runDriver(const std::string &driver, const std::filesystem::path &cwd, DWORD flags = CREATE_NO_WINDOW) {
+    const ScopedCurrentPath current(cwd);
+    const HANDLE process = startSelf("drive", driver, flags, false);
+    if (process == nullptr) return 96;
+
+    DWORD exit_code = 97;
+    if (WaitForSingleObject(process, static_cast<DWORD>(milliseconds(kLong).count())) == WAIT_OBJECT_0) {
+        GetExitCodeProcess(process, &exit_code);
+    } else {
+        TerminateProcess(process, 97);
+    }
+    CloseHandle(process);
+    return exit_code;
+}
+
+void CALLBACK giveUp(void * /*context*/, BOOLEAN /*timed_out*/) {
+    writeAll(STD_ERROR_HANDLE, "the test hangs\n");
+    TerminateProcess(GetCurrentProcess(), 99);
+}
+
+class ProcessGroupWindowsTest : public testing::Test {
+protected:
+    ProcessGroupWindowsTest() {
+        // Ctrl-Break needs a console, which a test runner may not have.
+        if (GetConsoleCP() == 0) {
+            AllocConsole();
+        }
+
+        CreateTimerQueueTimer(&timer_, nullptr, giveUp, nullptr, 180 * 1000, 0, WT_EXECUTEONLYONCE);
+    }
+
+    ~ProcessGroupWindowsTest() override {
+        DeleteTimerQueueTimer(nullptr, timer_, INVALID_HANDLE_VALUE);
+    }
+
+    bool isGone(const std::string &name) const {
+        return waitFor([&] { return !fileExists(dir_.path() / name); });
+    }
+
+    const TempDir dir_;
+
+private:
+    HANDLE timer_ = nullptr;
+};
+
+TEST_F(ProcessGroupWindowsTest, StepGivesItsStreamsApartAndThenItsEnd) {
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    const ProcessGroup::StepId id = group.start(childShell(), "two words", dir_.path(), as("streams"));
+    seeUntilEnded(group, seen, 1);
+
+    EXPECT_EQ(id, 0U);
+    EXPECT_EQ(seen.out[id], "out two words");
+    EXPECT_EQ(seen.err[id], "err two words");
+    EXPECT_EQ(seen.ended.at(id).end, StepResult::End::kExited);
+    EXPECT_EQ(seen.ended.at(id).code, 3);
+}
+
+TEST_F(ProcessGroupWindowsTest, OutputIsGivenByteForByte) {
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    group.start(childShell(), "x", dir_.path(), as("bytes"));
+    seeUntilEnded(group, seen, 1);
+
+    EXPECT_EQ(seen.out[0], std::string("a\0b\r\n\n", 6));
+}
+
+TEST_F(ProcessGroupWindowsTest, StepsRunAtTheSameTime) {
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    group.start(childShell(), "a", dir_.path(), as("meet"));
+    group.start(childShell(), "b", dir_.path(), as("meet"));
+    seeUntilEnded(group, seen, 2);
+
+    EXPECT_EQ(seen.ended.at(0).code, 0);
+    EXPECT_EQ(seen.ended.at(1).code, 0);
+}
+
+TEST_F(ProcessGroupWindowsTest, MoreStepsRunThanWindowsCanWaitForAtOnce) {
+    constexpr std::size_t kSteps = 70;
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    for (std::size_t index = 0; index < kSteps; ++index) {
+        ASSERT_EQ(group.start(childShell(), std::to_string(index), dir_.path(), as("streams")), index);
+    }
+    seeUntilEnded(group, seen, kSteps);
+
+    for (std::size_t index = 0; index < kSteps; ++index) {
+        EXPECT_EQ(seen.out[index], "out " + std::to_string(index));
+        EXPECT_EQ(seen.err[index], "err " + std::to_string(index));
+    }
+}
+
+TEST_F(ProcessGroupWindowsTest, StepsCanFillBothStreams) {
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    group.start(childShell(), "x", dir_.path(), as("flood"));
+    group.start(childShell(), "x", dir_.path(), as("flood"));
+    seeUntilEnded(group, seen, 2);
+
+    // Not EXPECT_EQ, which would print megabytes on failure.
+    for (const ProcessGroup::StepId id : {0U, 1U}) {
+        EXPECT_TRUE(seen.out[id] == std::string(kFloodSize, 'o')) << seen.out[id].size() << " bytes";
+        EXPECT_TRUE(seen.err[id] == std::string(kFloodSize, 'e')) << seen.err[id].size() << " bytes";
+    }
+}
+
+TEST_F(ProcessGroupWindowsTest, StepRunsInCwdWithEnvOverTheInheritedOne) {
+    const ScopedEnvironmentVariable inherited("NOTCH_TEST_INHERITED", "old");
+    const std::filesystem::path sub = dir_.mkdir("sub folder");
+    std::map<std::string, std::string> env = as("where");
+    env["NOTCH_TEST_VALUE"] = "new ";
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    group.start(childShell(), "x", sub, env);
+    seeUntilEnded(group, seen, 1);
+
+    EXPECT_EQ(seen.out[0], toUtf8(sub.native()));
+    EXPECT_EQ(seen.err[0], "new old");
+}
+
+TEST_F(ProcessGroupWindowsTest, MissingCwdThrowsNamingTheFolderAndLeavesTheOthersAlone) {
+    const std::filesystem::path missing = dir_.path() / "missing";
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    try {
+        group.start(childShell(), "x", missing, as("streams"));
+        ADD_FAILURE() << "expected StepStartError";
+    } catch (const StepStartError &error) {
+        EXPECT_NE(std::string(error.what()).find(toUtf8(missing.native())), std::string::npos) << error.what();
+    }
+    const ProcessGroup::StepId id = group.start(childShell(), "x", dir_.path(), as("streams"));
+    seeUntilEnded(group, seen, 1);
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, seen);
+
+    EXPECT_EQ(id, 0U);
+    EXPECT_EQ(seen.out[id], "out x");
+    EXPECT_EQ(seen.end_count, 1U);
+}
+
+TEST_F(ProcessGroupWindowsTest, MissingShellThrows) {
+    ProcessGroup group(kLong);
+
+    EXPECT_THROW(group.start(Shell{ShellKind::kSh, dir_.path() / "missing.exe"}, "x", dir_.path(), {}), StepStartError);
+}
+
+TEST_F(ProcessGroupWindowsTest, StdinNeitherGivesInputNorEnds) {
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    group.start(childShell(), "x", dir_.path(), as("input"));
+    seeUntilEnded(group, seen, 1);
+
+    EXPECT_EQ(seen.out[0], "silent");
+}
+
+TEST_F(ProcessGroupWindowsTest, EndComesAfterTheShellsOutputWhileAChildHoldsThePipes) {
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    group.start(childShell(), "alive", dir_.path(), as("leave", "sleep"));
+    seeUntilEnded(group, seen, 1);
+
+    EXPECT_TRUE(fileExists(dir_.path() / "alive"));
+    EXPECT_EQ(seen.ended.at(0).code, 0);
+    EXPECT_EQ(std::count(seen.out_at_end[0].begin(), seen.out_at_end[0].end(), 'o'), static_cast<std::ptrdiff_t>(kFloodSize));
+    EXPECT_NE(seen.out_at_end[0].find("last"), std::string::npos);
+}
+
+TEST_F(ProcessGroupWindowsTest, StopReachesAChildOfAnEndedShell) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("leave", "polite"));
+    seeUntilOutput(group, seen, 0, "ready");
+    seeUntilEnded(group, seen, 1);
+
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, seen);
+
+    EXPECT_TRUE(seen.out[0].ends_with("bye"));
+    EXPECT_EQ(seen.end_count, 1U);
+    EXPECT_TRUE(seen.killed.empty());
+    EXPECT_TRUE(isGone("alive"));
+}
+
+TEST_F(ProcessGroupWindowsTest, StopReachesAChildOfARunningShell) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("hold", "polite"));
+    seeUntilOutput(group, seen, 0, "ready");
+
+    group.askToStop(StopRequest::kInterrupt);
+    seeAll(group, seen);
+
+    EXPECT_EQ(seen.out[0], "readybye");
+    EXPECT_EQ(seen.ended.at(0).end, StepResult::End::kInterrupted);
+    EXPECT_TRUE(seen.killed.empty());
+    EXPECT_TRUE(isGone("alive"));
+}
+
+TEST_F(ProcessGroupWindowsTest, WhatIgnoresTheRequestIsKilledAfterTheGracePeriodInStartOrder) {
+    ProcessGroup group(kShort);
+    Seen seen;
+    group.start(childShell(), "one", dir_.path(), as("stubborn"));
+    group.start(childShell(), "two", dir_.path(), as("leave", "stubborn"));
+    group.start(childShell(), "x", dir_.path(), as("streams"));
+    seeUntilOutput(group, seen, 0, "ready");
+    seeUntilEnded(group, seen, 2);
+
+    const Clock::time_point asked = Clock::now();
+    group.askToStop(StopRequest::kEnd);
+    group.askToStop(StopRequest::kInterrupt);
+    seeAll(group, seen);
+
+    EXPECT_GE(Clock::now() - asked, kShort);
+    EXPECT_EQ(seen.killed, (std::vector<ProcessGroup::StepId>{0, 1}));
+    EXPECT_EQ(seen.end_count, 3U);
+    EXPECT_TRUE(isGone("one"));
+    EXPECT_TRUE(isGone("two"));
+}
+
+TEST_F(ProcessGroupWindowsTest, KillAllDuringTheGracePeriodKillsAtOnce) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "one", dir_.path(), as("stubborn"));
+    group.start(childShell(), "two", dir_.path(), as("hold", "stubborn"));
+    seeUntilOutput(group, seen, 0, "ready");
+    seeUntilOutput(group, seen, 1, "ready");
+
+    const Clock::time_point asked = Clock::now();
+    group.askToStop(StopRequest::kEnd);
+    group.killAll();
+    group.killAll();
+    seeAll(group, seen);
+
+    EXPECT_LT(Clock::now() - asked, kLong);
+    EXPECT_EQ(seen.end_count, 2U);
+    EXPECT_TRUE(seen.killed.empty());
+    EXPECT_TRUE(isGone("one"));
+    EXPECT_TRUE(isGone("two"));
+}
+
+TEST_F(ProcessGroupWindowsTest, StopWithNothingRunningFinishesAtOnceAndStaysFinished) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "x", dir_.path(), as("streams"));
+    seeUntilEnded(group, seen, 1);
+
+    const Clock::time_point asked = Clock::now();
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, seen);
+
+    EXPECT_LT(Clock::now() - asked, kLong);
+    EXPECT_FALSE(group.next().has_value());
+    EXPECT_EQ(seen.end_count, 1U);
+}
+
+TEST_F(ProcessGroupWindowsTest, GroupWithoutStepsFinishesOnceItIsStopped) {
+    ProcessGroup group(kLong);
+
+    group.askToStop(StopRequest::kEnd);
+
+    EXPECT_FALSE(group.next().has_value());
+}
+
+TEST_F(ProcessGroupWindowsTest, DestructorKillsWhatRuns) {
+    {
+        ProcessGroup group(kLong);
+        Seen seen;
+        group.start(childShell(), "one", dir_.path(), as("stubborn"));
+        group.start(childShell(), "two", dir_.path(), as("leave", "stubborn"));
+        group.start(childShell(), "x", dir_.path(), as("flood"));
+        seeUntilOutput(group, seen, 0, "ready");
+        seeUntilOutput(group, seen, 1, "ready");
+    }
+
+    EXPECT_TRUE(isGone("one"));
+    EXPECT_TRUE(isGone("two"));
+}
+
+TEST_F(ProcessGroupWindowsTest, GroupsLeaveNoHandlesBehind) {
+    const auto run = [&] {
+        ProcessGroup group(kLong);
+        Seen seen;
+        group.start(childShell(), "x", dir_.path(), as("streams"));
+        EXPECT_THROW(group.start(childShell(), "x", dir_.path() / "missing", {}), StepStartError);
+        seeUntilEnded(group, seen, 1);
+        group.askToStop(StopRequest::kEnd);
+        seeAll(group, seen);
+    };
+    const auto handleCount = [] {
+        DWORD count = 0;
+        GetProcessHandleCount(GetCurrentProcess(), &count);
+        return count;
+    };
+
+    // The first ones also start the threads that Windows waits with.
+    run();
+    run();
+    const DWORD before = handleCount();
+    for (int round = 0; round < 20; ++round) {
+        run();
+    }
+
+    // One left behind each round would give 20.
+    EXPECT_LT(handleCount(), before + 15);
+}
+
+TEST_F(ProcessGroupWindowsTest, OwnStreamsAreBinaryWhileTheGroupLives) {
+    std::fflush(stdout);
+    std::fflush(stderr);
+    const int old_out = _setmode(_fileno(stdout), _O_TEXT);
+    const int old_err = _setmode(_fileno(stderr), _O_TEXT);
+    int out = 0;
+    int err = 0;
+
+    {
+        const ProcessGroup group(kLong);
+        out = _setmode(_fileno(stdout), _O_BINARY);
+        err = _setmode(_fileno(stderr), _O_BINARY);
+    }
+
+    EXPECT_EQ(out, _O_BINARY);
+    EXPECT_EQ(err, _O_BINARY);
+    EXPECT_EQ(_setmode(_fileno(stdout), old_out), _O_TEXT);
+    EXPECT_EQ(_setmode(_fileno(stderr), old_err), _O_TEXT);
+}
+
+TEST_F(ProcessGroupWindowsTest, EveryCtrlCIsAnEventAndDoesNotReachTheSteps) {
+    EXPECT_EQ(runDriver("interrupts", dir_.path()), 0U);
+}
+
+TEST_F(ProcessGroupWindowsTest, CtrlCWhileStoppingIsAnEvent) {
+    EXPECT_EQ(runDriver("interrupt-while-stopping", dir_.path()), 0U);
+}
+
+TEST_F(ProcessGroupWindowsTest, CtrlCThatWasNotReportedEndsNotch) {
+    EXPECT_EQ(runDriver("missed-interrupt", dir_.path()), kControlCExit);
+}
+
+TEST_F(ProcessGroupWindowsTest, CtrlCAfterTheGroupEndsNotchAgain) {
+    EXPECT_EQ(runDriver("interrupt-afterwards", dir_.path()), kControlCExit);
+}
+
+TEST_F(ProcessGroupWindowsTest, EndNotchExitsWith1AndLeavesNothing) {
+    EXPECT_EQ(runDriver("end-notch", dir_.path()), 1U);
+    EXPECT_TRUE(isGone("alive"));
+}
+
+TEST_F(ProcessGroupWindowsTest, NothingOutlivesANotchThatIsKilled) {
+    EXPECT_EQ(runDriver("killed", dir_.path()), 7U);
+    EXPECT_TRUE(isGone("alive"));
+}
+
+TEST_F(ProcessGroupWindowsTest, WithoutAConsoleTheGracePeriodDecides) {
+    EXPECT_EQ(runDriver("without-console", dir_.path(), DETACHED_PROCESS), 0U);
+}
+
+// The Shells that notch really uses.
+
+TEST_F(ProcessGroupWindowsTest, CmdStepIsStoppedWithTheProgramItRuns) {
+    wchar_t folder[MAX_PATH + 1] = {};
+    GetSystemDirectoryW(folder, MAX_PATH + 1);
+    const Shell cmd{ShellKind::kCmd, std::filesystem::path(folder) / L"cmd.exe"};
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(cmd, "\"" + toUtf8(testExecutable().native()) + "\" alive", dir_.path(), as("polite"));
+    group.start(cmd, "echo hello& exit /b 3", dir_.path(), {});
+    seeUntilOutput(group, seen, 0, "ready");
+    seeUntilEnded(group, seen, 1);
+
+    group.askToStop(StopRequest::kInterrupt);
+    seeAll(group, seen);
+
+    EXPECT_EQ(seen.out[1], "hello\r\n");
+    EXPECT_EQ(seen.ended.at(1).code, 3);
+    EXPECT_TRUE(seen.out[0].starts_with("readybye")) << seen.out[0];
+    EXPECT_TRUE(seen.killed.empty());
+    EXPECT_TRUE(isGone("alive"));
+}
+
+TEST_F(ProcessGroupWindowsTest, ShStepIsStoppedWithTheProgramItRuns) {
+    const Shell sh = findShell();
+    if (sh.kind != ShellKind::kSh) GTEST_SKIP() << "no sh.exe on PATH";
+
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(sh, "'" + toUtf8(testExecutable().generic_wstring()) + "' alive; exit 5", dir_.path(), as("polite"));
+    group.start(sh, "echo hello; echo problem >&2; exit 3", dir_.path(), {});
+    seeUntilOutput(group, seen, 0, "ready");
+    seeUntilEnded(group, seen, 1);
+
+    group.askToStop(StopRequest::kInterrupt);
+    seeAll(group, seen);
+
+    EXPECT_EQ(seen.out[1], "hello\n");
+    EXPECT_EQ(seen.err[1], "problem\n");
+    EXPECT_EQ(seen.ended.at(1).code, 3);
+    EXPECT_EQ(seen.out[0], "readybye");
+    EXPECT_TRUE(seen.killed.empty());
+    EXPECT_TRUE(isGone("alive"));
+}
+
+}  // namespace
 }  // namespace notch
