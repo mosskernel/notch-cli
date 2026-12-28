@@ -2,7 +2,7 @@
 
 - **Spec:** [0011](../specs/0011-parallel-targets.md)
 - **Branch:** `feat/parallel-targets`
-- **Status:** Draft
+- **Status:** Approved
 
 ## Tree
 
@@ -113,6 +113,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   - `askToStop` reaches every process of every Step, also of ended ones. A second call does
     nothing. When the grace period is over, whatever still runs is killed, with one `Killed` per
     Step concerned, in start order. `killAll` kills at once and gives no `Killed`.
+  - A SIGHUP that was ignored when the group was constructed stays ignored, also in the Steps.
   - Every Ctrl-C gives one `Interrupted`. `endNotch` ends notch by the signal behind the last
     `EndRequested`; call it only after one, once `next` returned `std::nullopt`.
   - While it lives, writing to a closed pipe is an error for notch instead of its end, and on
@@ -235,6 +236,7 @@ Header comments are full contracts here, so write them in full: later tasks code
     one Ctrl-C counts twice. The Step starts with default SIGINT and SIGQUIT, and with the SIGPIPE and signal
     mask that notch had. Only async-signal-safe calls after `fork`.
   - Handlers for SIGINT, SIGTERM, SIGHUP, SIGQUIT and SIGCHLD write to a non-blocking self-pipe. Ignore SIGPIPE.
+    Leave SIGHUP alone when it is already ignored; the Steps then inherit that.
     SIGCHLD coalesces, so check every child. Never `waitpid(-1)`: the process may have other children.
   - stdin is the read end of a pipe whose write end only notch holds and never writes to.
   - Leave an ended Shell unreaped (`waitid` with `WNOWAIT`) until the stop, so its group id can't be reused and
@@ -248,7 +250,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   Test with short grace periods: two Steps at once; 2 MiB on both streams; `cwd` and `env`; a missing `cwd`;
   stdin that neither gives nor ends; a child of a running and of an ended Shell; one that ignores SIGTERM; one that
   ends in time with last output; `killAll` during the grace period; SIGINT and SIGTERM to the test process as
-  events; the destructor; restored handlers; and no leaked descriptors.
+  events; an ignored SIGHUP that gives none; the destructor; restored handlers; and no leaked descriptors.
 - **Verify:** `notch run test -- -R Process`, and `ctest --test-dir build/debug -R ProcessGroup --repeat until-fail:50 -j 8`
 - [ ] Done
 
@@ -349,6 +351,7 @@ Header comments are full contracts here, so write them in full: later tasks code
     `notch run dev | head -n 1` leaves no process; `notch run backend` has no prefixes and reads notch's stdin.
   - Failure and stopping, end to end on Unix, with signals to the binary: Ctrl-C with processes that exit 0; a second
     Ctrl-C; Ctrl-C after a failure; SIGTERM, checking that notch itself ended by it. Each checks that no process is left.
+    Also SIGHUP to `nohup notch run dev`, after which everything still runs.
   - Workspaces, end to end: `["api/dev", "web/dev"]` in their own folders with qualified names.
   - By hand, in a terminal: the spec's example, with a real Ctrl-C.
   - Existing behaviour: `notch run lint && notch run test -- -j 8`, and CI green on Linux, macOS and Windows.

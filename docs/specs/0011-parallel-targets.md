@@ -176,7 +176,8 @@ are checked, with exit 2: `notch: arguments after '--' cannot be used with paral
 - A Step ends when its Shell does. What it leaves in the background is stopped when the
   Parallel Target ends, whether that succeeds or not.
 - On Unix, SIGTERM, SIGHUP or SIGQUIT sent to notch stops everything too, after which
-  notch ends by that signal. On Windows, closing the console kills everything.
+  notch ends by that signal. A SIGHUP that was already ignored when notch started, as under
+  `nohup`, stays ignored. On Windows, closing the console kills everything.
 
 ### C++ interface
 
@@ -248,6 +249,8 @@ Readings made while planning, where the text above leaves room:
 - **Output that can't be written** is noticed at the next write, to stdout or stderr. notch
   then stops everything without a line of its own.
 - **Ctrl-Break** on Windows does the same as Ctrl-C.
+- **An ignored SIGHUP stays ignored**, so that `nohup notch run dev` outlives its terminal, as
+  it does for a Target with Steps.
 
 ## Acceptance criteria
 
@@ -310,6 +313,7 @@ Failure and stopping:
 - [ ] A second Ctrl-C kills at once. After a failure, a Ctrl-C kills at once and notch
       exits 1.
 - [ ] On Unix, SIGTERM to notch stops everything, and notch ends by SIGTERM.
+- [ ] Under `nohup`, SIGHUP to notch stops nothing.
 
 Workspaces:
 
