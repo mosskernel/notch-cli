@@ -9,6 +9,7 @@
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/qualified_name.h"
+#include "notch/step_report.h"
 #include "notch/target_arguments.h"
 
 namespace notch {
@@ -20,40 +21,28 @@ namespace {
 // kExitInterrupted.
 int runTarget(const Project &project, const Target &target, const std::string &shown_name,
               std::span<const std::string> args, const Shell &shell, std::ostream &log) {
-    const std::string failed = "notch: target '" + shown_name + "' failed: ";
-
     for (std::size_t index = 0; index < target.steps.size(); ++index) {
         const std::size_t number = index + 1;
         const bool is_last = number == target.steps.size();
         const std::string step = is_last ? appendArguments(shell.kind, target.steps[index], args) : target.steps[index];
 
-        log << "> " << shown_name << ": " << step << '\n'
-            << std::flush;
+        writeEcho(log, shown_name, step);
 
         StepResult result{StepResult::End::kExited, 0};
         try {
             result = runStep(shell, step, project.root / target.cwd, target.env);
         } catch (const StepStartError &error) {
-            log << failed << "cannot run step " << number << ": " << error.what() << '\n'
-                << std::flush;
+            writeStartFailure(log, shown_name, number, error);
             return kExitTargetFailed;
         }
 
-        switch (result.end) {
-            case StepResult::End::kExited:
-                if (result.code == 0) break;
-
-                log << failed << "step " << number << " exited with " << result.code << '\n'
-                    << std::flush;
-                return kExitTargetFailed;
-            case StepResult::End::kSignaled:
-                log << failed << "step " << number << " was killed by signal " << result.code << '\n'
-                    << std::flush;
-                return kExitTargetFailed;
-            case StepResult::End::kInterrupted:
-                log << "notch: interrupted\n"
-                    << std::flush;
-                return kExitInterrupted;
+        if (result.end == StepResult::End::kInterrupted) {
+            writeInterrupted(log);
+            return kExitInterrupted;
+        }
+        if (result.end != StepResult::End::kExited || result.code != 0) {
+            writeFailure(log, shown_name, number, result);
+            return kExitTargetFailed;
         }
     }
 
