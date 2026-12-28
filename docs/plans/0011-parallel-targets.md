@@ -208,7 +208,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   Member order, then by position. Problems within one Project already ended the load in stage 2, so nothing
   is reported twice. Also test an entry in the Project itself that is blocked only by way of another Project.
 - **Verify:** `notch run test -- -R WorkspaceLoader`
-- [ ] Done
+- [x] Done
 
 ### B. The Run order has stages
 
@@ -315,7 +315,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   Running, Output, Input and Failure that need no signal to notch itself; integration does the rest.
 - **Verify:** `notch run test -- -R 'Runner|ParallelRun'`, and the same tests with
   `ctest --test-dir build/debug -R ParallelRun --repeat until-fail:30 -j 8`
-- [ ] Done
+- [x] Done
 
 ### G. The command line refuses what can't run
 
@@ -326,7 +326,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   line. Without a Workspace file, an entry of kind `kParallel` gives the spec's "runs ... in parallel" message
   and exit 3, while other Targets of the Project still run. These tests start no Parallel Target, so they don't need F.
 - **Verify:** `notch run test -- -R 'RunCommand|WorkspaceCommand'`
-- [ ] Done
+- [x] Done
 
 ### H. The docs explain Parallel Targets
 
