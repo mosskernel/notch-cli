@@ -1,3 +1,9 @@
+// notch/runner.h is this file's own header. clang-format would move it
+// into the project group, since its name differs from this file's.
+// clang-format off
+#include "notch/runner.h"
+// clang-format on
+
 #include <cassert>
 #include <optional>
 #include <set>
@@ -7,7 +13,6 @@
 
 #include "notch/project.h"
 #include "notch/qualified_name.h"
-#include "notch/runner.h"
 
 namespace notch {
 namespace {
@@ -42,7 +47,9 @@ public:
         RunStage stage{name, {}};
         for (const TargetReference &entry : parallel) {
             const QualifiedName listed = resolve(entry, name);
-            if (visited_.insert(listed).second) stage.listed.push_back(listed);
+            if (visited_.insert(listed).second) {
+                stage.listed.push_back(listed);
+            }
         }
 
         order_.push_back(std::move(stage));

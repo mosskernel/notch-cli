@@ -13,7 +13,9 @@ int main(int argc, char **argv) {
     // ordinary exit would write it again, and on a closed pipe SIGPIPE would then
     // end notch instead of exit_code.
     std::cout.flush();
-    if (!std::cout || !std::cerr) std::_Exit(exit_code);
+    if (!std::cout || !std::cerr) {
+        std::_Exit(exit_code);
+    }
 
     return exit_code;
 }

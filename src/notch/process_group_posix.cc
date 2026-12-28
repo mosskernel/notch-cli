@@ -1,3 +1,9 @@
+// notch/process.h is this file's own header. clang-format would move it
+// into the project group, since its name differs from this file's.
+// clang-format off
+#include "notch/process.h"
+// clang-format on
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -26,7 +32,6 @@
 #include <utility>
 #include <vector>
 
-#include "notch/process.h"
 #include "notch/process_posix_support.h"
 #include "notch/process_support.h"
 

@@ -28,6 +28,7 @@ constexpr DWORD kControlCExit = 0xC000013A;
 // Owns a kernel handle, and closes it when it goes out of scope.
 class Handle {
 public:
+    // Takes ownership of handle. nullptr and INVALID_HANDLE_VALUE stand for none.
     explicit Handle(HANDLE handle)
         : handle_(handle) {}
 
@@ -41,8 +42,10 @@ public:
 
     ~Handle() { close(); }
 
+    // The handle, or nullptr once it is closed or moved from.
     HANDLE get() const { return handle_; }
 
+    // Closes the handle. Does nothing when there is none.
     void close() {
         if (handle_ != nullptr && handle_ != INVALID_HANDLE_VALUE) {
             CloseHandle(handle_);

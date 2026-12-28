@@ -39,6 +39,7 @@ private:
     int fd_;
 };
 
+// Both ends of a pipe.
 struct Pipe {
     FileDescriptor read_end;
     FileDescriptor write_end;

@@ -1,5 +1,9 @@
-#include "notch/process_windows_support.h"
-// After windows.h, which it needs.
+// notch/process.h is this file's own header. clang-format would move it
+// into the project group, since its name differs from this file's.
+// clang-format off
+#include "notch/process.h"
+// clang-format on
+
 #include <fcntl.h>
 #include <io.h>
 
@@ -21,8 +25,8 @@
 #include <variant>
 #include <vector>
 
-#include "notch/process.h"
 #include "notch/process_support.h"
+#include "notch/process_windows_support.h"
 
 // Everything a group waits for arrives as a packet on one completion port: reads
 // from the Steps' pipes, Shells that ended, and Ctrl-C. next takes one packet at a
