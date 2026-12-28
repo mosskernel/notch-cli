@@ -25,6 +25,21 @@ constexpr std::string_view kBuildFile =
         "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n"
         "[targets.build]\ncommand = \"echo ran > marker.txt\"\n";
 
+// A Project whose Parallel Target, dev, has a Dependency and lists a Target of its
+// own and one of the Project web. e2e depends on dev. The Targets with Steps each
+// leave their own marker file.
+constexpr std::string_view kParallelFile =
+        "[project]\nname = \"app\"\nversion = \"1.0.0\"\n"
+        "[targets.build]\ncommand = \"echo ran > build.txt\"\n"
+        "[targets.server]\ncommand = \"echo ran > server.txt\"\n"
+        "[targets.dev]\ndepends_on = [\"build\"]\nparallel = [\"server\", \"web/dev\"]\n"
+        "[targets.e2e]\ncommand = \"echo ran > e2e.txt\"\ndepends_on = [\"dev\"]\n";
+
+// The Project web that kParallelFile needs.
+constexpr std::string_view kWebFile =
+        "[project]\nname = \"web\"\nversion = \"1.0.0\"\n"
+        "[targets.dev]\ncommand = \"echo ran > dev.txt\"\n";
+
 constexpr std::string_view kInvalidFile = "[project\nname = 1\n";
 
 constexpr std::string_view kInvalidWorkspaceFile = "[workspace\nmembers = 1\n";
@@ -57,6 +72,20 @@ Result runNotch(const std::vector<std::string_view> &args) {
 // The error for a missing Workspace file, searched from start.
 std::string notFoundFrom(const std::filesystem::path &start) {
     return "notch: no notch-workspace.toml found in " + start.string() + " or its parents\n";
+}
+
+// The error of a run in root that reaches the parallel list of kParallelFile
+// without a Workspace file.
+std::string parallelNeedsWorkspace(const std::filesystem::path &root) {
+    return "notch: target 'dev' runs 'web/dev' in parallel, but no notch-workspace.toml was found in " + root.string() +
+           " or its parents\n";
+}
+
+// Expects that no Target of kParallelFile, in root, has run.
+void expectNothingRan(const std::filesystem::path &root) {
+    for (const std::string_view marker : {"build.txt", "server.txt", "e2e.txt"}) {
+        EXPECT_FALSE(std::filesystem::exists(root / marker)) << marker;
+    }
 }
 
 // The warning of plain `notch version` when no Workspace file is found from root.
@@ -246,6 +275,88 @@ TEST(WorkspaceCommandTest, PlainAndQualifiedNamesNeedAProjectFileFirst) {
 
     EXPECT_EQ(result.exit_code, kExitProject);
     EXPECT_EQ(result.err, "notch: no notch.toml found in " + dir.path().string() + " or its parents\n");
+}
+
+// Parallel Targets
+
+TEST(WorkspaceCommandTest, AParallelEntryInAnotherProjectNeedsAWorkspaceFileAndRunsNothing) {
+    const TempDir dir;
+    dir.write("app/notch.toml", kParallelFile);
+    const ScopedCurrentPath current(dir.mkdir("app/src"));
+    // Without an argument after it, `--` changes nothing. The arguments for e2e
+    // aren't for the Parallel Target it depends on.
+    const std::vector<std::vector<std::string_view>> command_lines = {
+            {"run", "dev"},
+            {"run", "dev", "--"},
+            {"run", "server", "dev"},
+            {"run", "e2e"},
+            {"run", "e2e", "--", "x"},
+    };
+
+    for (const std::vector<std::string_view> &command_line : command_lines) {
+        const Result result = runNotch(command_line);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err, parallelNeedsWorkspace(dir.path() / "app"));
+        expectNothingRan(dir.path() / "app");
+    }
+}
+
+TEST(WorkspaceCommandTest, OtherTargetsRunWithoutTheWorkspaceFileThatAParallelTargetNeeds) {
+    const TempDir dir;
+    dir.write("notch.toml", kParallelFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "server"});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.err, "> server: echo ran > server.txt\n");
+    EXPECT_TRUE(std::filesystem::exists(dir.path() / "server.txt"));
+}
+
+TEST(WorkspaceCommandTest, AParallelEntryInAnotherProjectLoadsTheWorkspace) {
+    const TempDir dir;
+    const std::filesystem::path file = dir.write("notch-workspace.toml", kInvalidWorkspaceFile);
+    dir.write("app/notch.toml", kParallelFile);
+    const ScopedCurrentPath current(dir.path() / "app");
+
+    const Result result = runNotch({"run", "dev"});
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_TRUE(result.err.starts_with(file.string() + ":")) << result.err;
+    expectNothingRan(dir.path() / "app");
+}
+
+TEST(WorkspaceCommandTest, ArgumentsForAParallelTargetAreRefusedBeforeTheMissingWorkspaceFile) {
+    const TempDir dir;
+    dir.write("notch.toml", kParallelFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "dev", "--", "x"});
+
+    EXPECT_EQ(result.exit_code, kExitUsage);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: arguments after '--' cannot be used with parallel target 'dev'\n");
+    expectNothingRan(dir.path());
+}
+
+TEST(WorkspaceCommandTest, ArgumentsForAQualifiedParallelTargetAreRefusedWithTheNameAsGiven) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\", \"web\"]\n");
+    dir.write("app/notch.toml", kParallelFile);
+    dir.write("web/notch.toml", kWebFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result parallel = runNotch({"run", "app/dev", "--", "x"});
+    const Result listed = runNotch({"run", "web/dev", "--", "x"});
+
+    EXPECT_EQ(parallel.exit_code, kExitUsage);
+    EXPECT_EQ(parallel.out, "");
+    EXPECT_EQ(parallel.err, "notch: arguments after '--' cannot be used with parallel target 'app/dev'\n");
+    expectNothingRan(dir.path() / "app");
+    EXPECT_EQ(listed.exit_code, kExitOk);
+    EXPECT_EQ(listed.err, "> web/dev: echo ran > dev.txt x\n");
 }
 
 // Commands that need no Workspace

@@ -12,3 +12,4 @@
 | [0008 Version several Projects](0008-version-several-projects.md) | Implemented | Lets a developer give each Project its own Version tags, and version or release every changed Project of a Workspace with `notch version --all`. |
 | [0009 Relationships between Projects](0009-relationships-between-projects.md) | Implemented | Lets a developer declare which Projects a Project bundles or uses, so that a bundled Project's new Version raises its bundler and a used Project's new major Version gives a warning. |
 | [0010 Version output as JSON](0010-version-output-as-json.md) | Implemented | Lets CI read what `notch version` did, or would do, from one JSON document with `notch version --json`. |
+| [0011 Parallel Targets](0011-parallel-targets.md) | Implemented | Lets a developer start several Targets at the same time, such as a backend and a frontend, with one `notch run`. |

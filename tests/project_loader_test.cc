@@ -57,9 +57,9 @@ Project loadTarget(const TempDir &temp, std::string_view target) {
 }
 
 // The names in depends_on, in order. Every entry must be in the same Project.
-std::vector<std::string> targetNames(const std::vector<Dependency> &depends_on) {
+std::vector<std::string> targetNames(const std::vector<TargetReference> &depends_on) {
     std::vector<std::string> names;
-    for (const Dependency &dependency : depends_on) {
+    for (const TargetReference &dependency : depends_on) {
         EXPECT_EQ(dependency.project, "");
         names.push_back(dependency.target);
     }
@@ -72,6 +72,16 @@ std::vector<std::string> relationshipLines(const std::vector<Relationship> &rela
     std::vector<std::string> lines;
     for (const Relationship &relationship : relationships) {
         lines.push_back(std::to_string(relationship.line) + ":" + std::to_string(relationship.column) + ": " + relationship.project + " " + relationship.version);
+    }
+
+    return lines;
+}
+
+// The entries of depends_on or parallel as "<line>:<column>: <project>|<target>", in order.
+std::vector<std::string> referenceLines(const std::vector<TargetReference> &references) {
+    std::vector<std::string> lines;
+    for (const TargetReference &reference : references) {
+        lines.push_back(std::to_string(reference.line) + ":" + std::to_string(reference.column) + ": " + reference.project + "|" + reference.target);
     }
 
     return lines;
@@ -280,7 +290,7 @@ TEST(ProjectLoaderTest, LoadsAQualifiedDependencyWithoutCheckingThatItExists) {
 
     const Project project = loadTarget(temp, "[targets.build]\ncommand = \"x\"\ndepends_on = [\"core/test:unit\"]\n");
 
-    const std::vector<Dependency> &depends_on = project.targets.at("build").depends_on;
+    const std::vector<TargetReference> &depends_on = project.targets.at("build").depends_on;
     ASSERT_EQ(depends_on.size(), 1u);
     EXPECT_EQ(depends_on[0].project, "core");
     EXPECT_EQ(depends_on[0].target, "test:unit");
@@ -299,7 +309,7 @@ TEST(ProjectLoaderTest, EveryDependencyCarriesThePositionOfItsEntry) {
                                        "[targets.lint]\ncommand = \"x\"\n");
 
     std::vector<std::string> entries;
-    for (const Dependency &dependency : project.targets.at("build").depends_on) {
+    for (const TargetReference &dependency : project.targets.at("build").depends_on) {
         entries.push_back(std::to_string(dependency.line) + ":" + std::to_string(dependency.column) + ": " + dependency.project + "|" + dependency.target);
     }
     EXPECT_EQ(entries, (std::vector<std::string>{"7:15: |generate", "7:27: core|build", "8:5: net|build", "9:3: |lint"}));
@@ -323,6 +333,59 @@ TEST(ProjectLoaderTest, AQualifiedDependencyIsNoPartOfACycleInItsOwnProject) {
                                        "[targets.b]\ncommand = \"x\"\ndepends_on = [\"a\"]\n");
 
     EXPECT_EQ(project.targets.size(), 2u);
+}
+
+TEST(ProjectLoaderTest, LoadsAParallelTarget) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.dev]\n"
+                                       "description = \"Run both\"\n"
+                                       "depends_on = [\"build\"]\n"
+                                       "parallel = [\"frontend\", \"backend\"]\n"
+                                       "[targets.build]\ncommand = \"x\"\n"
+                                       "[targets.backend]\ncommand = \"x\"\ndepends_on = [\"build\"]\n"
+                                       "[targets.frontend]\ncommand = \"x\"\n");
+
+    const Target &dev = project.targets.at("dev");
+    EXPECT_EQ(dev.name, "dev");
+    EXPECT_EQ(dev.description, "Run both");
+    EXPECT_TRUE(dev.steps.empty());
+    EXPECT_TRUE(dev.cwd.empty());
+    EXPECT_TRUE(dev.env.empty());
+    EXPECT_EQ(targetNames(dev.depends_on), std::vector<std::string>{"build"});
+    EXPECT_EQ(referenceLines(dev.parallel), (std::vector<std::string>{"8:13: |frontend", "8:25: |backend"}));
+    EXPECT_TRUE(project.targets.at("backend").parallel.empty());
+}
+
+TEST(ProjectLoaderTest, AcceptsAParallelTargetWithOneEntryAndNothingElse) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp, "[targets.dev]\nparallel = [\"a\"]\n[targets.a]\ncommand = \"x\"\n");
+
+    EXPECT_EQ(targetNames(project.targets.at("dev").parallel), std::vector<std::string>{"a"});
+}
+
+TEST(ProjectLoaderTest, LoadsQualifiedParallelEntriesWithoutCheckingThatTheyExist) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.dev]\nparallel = [\"api/dev\", \"dev:web\", \"web/dev\"]\n"
+                                       "[targets.\"dev:web\"]\ncommand = \"x\"\n");
+
+    EXPECT_EQ(referenceLines(project.targets.at("dev").parallel), (std::vector<std::string>{"6:13: api|dev", "6:24: |dev:web", "6:35: web|dev"}));
+}
+
+TEST(ProjectLoaderTest, ADependencyMayBeAParallelTarget) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.deploy]\ncommand = \"x\"\ndepends_on = [\"checks\"]\n"
+                                       "[targets.checks]\nparallel = [\"lint\", \"test\"]\n"
+                                       "[targets.lint]\ncommand = \"x\"\n"
+                                       "[targets.test]\ncommand = \"x\"\n");
+
+    EXPECT_EQ(targetNames(project.targets.at("deploy").depends_on), std::vector<std::string>{"checks"});
 }
 
 TEST(ProjectLoaderTest, LoadsRelationshipsFromRegularTablesSortedByName) {
@@ -954,6 +1017,203 @@ TEST(ProjectLoaderTest, ReportsOverlappingCyclesEachAtItsFirstTargetsDependsOn) 
                                          "[targets.c]\ncommand = \"x\"\ndepends_on = [\"b\"]\n");
 
     EXPECT_EQ(problems, (std::vector<std::string>{"7:14: dependency cycle: a -> b -> a", "10:14: dependency cycle: b -> c -> b"}));
+}
+
+// Parallel Targets
+
+// Two valid Targets with Steps to list, a and b, in four lines.
+constexpr std::string_view kListedTargets =
+        "[targets.a]\ncommand = \"x\"\n"
+        "[targets.b]\ncommand = \"x\"\n";
+
+// The problems of a file with dev on line 5, whose keys are on line 6 and on, and
+// then the Targets in kListedTargets.
+std::vector<std::string> devProblems(const TempDir &temp, std::string_view keys) {
+    return targetProblems(temp, "[targets.dev]\n" + std::string(keys) + std::string(kListedTargets));
+}
+
+TEST(ProjectLoaderTest, RejectsCommandWithParallelAtTheParallelKey) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "command = \"x\"\n  parallel = [\"a\"]\n"),
+              std::vector<std::string>{"7:3: [targets.dev] has both 'command' and 'parallel': use one of them"});
+}
+
+TEST(ProjectLoaderTest, ChecksTheEntriesOfParallelAlsoWithACommand) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\", \"nope\"]\ncommand = \"x\"\n"),
+              (std::vector<std::string>{
+                      "6:1: [targets.dev] has both 'command' and 'parallel': use one of them",
+                      "6:18: parallel names unknown target 'nope'",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsCwdAndEnvWithParallelAtTheirKeys) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\n cwd = \"web\"\nenv = { A = \"1\" }\n"),
+              (std::vector<std::string>{
+                      "7:2: 'cwd' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "8:1: 'env' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsAnEnvTableWithParallelAtItsKey) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\n[targets.dev.env]\nA = \"1\"\n"),
+              std::vector<std::string>{"7:14: 'env' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists"});
+}
+
+TEST(ProjectLoaderTest, ParallelThatIsNotAnArrayOfStringsIsAWrongType) {
+    const TempDir temp;
+
+    for (const std::string value : {"\"a\"", "1", "[1]", "[\"a\", 2]", "{ a = \"b\" }"}) {
+        EXPECT_EQ(devProblems(temp, "parallel = " + value + "\n"), std::vector<std::string>{"6:12: parallel must be an array of strings"}) << value;
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsAnEmptyParallelList) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = []\n"), std::vector<std::string>{"6:12: parallel must not be empty"});
+}
+
+TEST(ProjectLoaderTest, RejectsEveryBadParallelEntryAtTheEntry) {
+    const TempDir temp;
+
+    const auto problems = devProblems(temp,
+                                      "parallel = [\n"
+                                      "\"dev\",\n"
+                                      "\"a\",\n"
+                                      "\"a\",\n"
+                                      "\"core/\",\n"
+                                      "\"a/b/c\",\n"
+                                      "\"notch/b\",\n"
+                                      "\"nope\",\n"
+                                      "\"\",\n"
+                                      "]\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "7:1: target 'dev' cannot run itself in parallel",
+                                "9:1: parallel lists 'a' more than once",
+                                "10:1: invalid parallel target 'core/': expected <target> or <project>/<target>",
+                                "11:1: invalid parallel target 'a/b/c': expected <target> or <project>/<target>",
+                                "12:1: parallel names this project's own target 'notch/b': write 'b'",
+                                "13:1: parallel names unknown target 'nope'",
+                                "14:1: parallel names unknown target ''",
+                        }));
+}
+
+TEST(ProjectLoaderTest, AParallelEntryOnlyGetsTheFirstProblemThatApplies) {
+    const TempDir temp;
+
+    // Repeated entries that are also the Target itself, malformed, qualified with
+    // this Project, unknown, a Parallel Target, or blocked.
+    const auto problems = targetProblems(temp,
+                                         "[targets.dev]\n"
+                                         "depends_on = [\"a\", \"nested\"]\n"
+                                         "parallel = [\n"
+                                         "\"dev\",\n\"dev\",\n"
+                                         "\"core/\",\n\"core/\",\n"
+                                         "\"notch/a\",\n\"notch/a\",\n"
+                                         "\"nope\",\n\"nope\",\n"
+                                         "\"nested\",\n\"nested\",\n"
+                                         "\"a\",\n\"a\",\n"
+                                         "]\n"
+                                         "[targets.nested]\nparallel = [\"b\"]\n" +
+                                                 std::string(kListedTargets));
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "8:1: target 'dev' cannot run itself in parallel",
+                                "9:1: target 'dev' cannot run itself in parallel",
+                                "10:1: invalid parallel target 'core/': expected <target> or <project>/<target>",
+                                "11:1: parallel lists 'core/' more than once",
+                                "12:1: parallel names this project's own target 'notch/a': write 'a'",
+                                "13:1: parallel lists 'notch/a' more than once",
+                                "14:1: parallel names unknown target 'nope'",
+                                "15:1: parallel lists 'nope' more than once",
+                                "16:1: parallel lists 'nested', which has a 'parallel' list itself",
+                                "17:1: parallel lists 'nested' more than once",
+                                "18:1: parallel lists 'a', but 'dev' depends on it",
+                                "19:1: parallel lists 'a' more than once",
+                        }));
+}
+
+TEST(ProjectLoaderTest, ATargetWithAWrongParallelValueCountsAsAParallelTarget) {
+    const TempDir temp;
+
+    const auto problems = devProblems(temp,
+                                      "parallel = [\"a\", \"nested\"]\n"
+                                      "[targets.nested]\nparallel = 1\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "6:18: parallel lists 'nested', which has a 'parallel' list itself",
+                                "8:12: parallel must be an array of strings",
+                        }));
+}
+
+TEST(ProjectLoaderTest, RejectsAnEntryThatTheParallelTargetDependsOn) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "depends_on = [\"b\"]\nparallel = [\"a\", \"b\"]\n"),
+              std::vector<std::string>{"7:18: parallel lists 'b', but 'dev' depends on it"});
+}
+
+TEST(ProjectLoaderTest, RejectsAnEntryThatIsDependedOnThroughAThirdTarget) {
+    const TempDir temp;
+
+    const auto by_dev = devProblems(temp,
+                                    "depends_on = [\"setup\"]\nparallel = [\"a\", \"b\"]\n"
+                                    "[targets.setup]\ncommand = \"x\"\ndepends_on = [\"b\"]\n");
+    const auto by_entry = devProblems(temp,
+                                      "parallel = [\"b\", \"core/x\", \"c\"]\n"
+                                      "[targets.c]\ncommand = \"x\"\ndepends_on = [\"setup\"]\n"
+                                      "[targets.setup]\nparallel = [\"b\"]\n");
+
+    EXPECT_EQ(by_dev, std::vector<std::string>{"7:18: parallel lists 'b', but 'dev' depends on it"});
+    EXPECT_EQ(by_entry, std::vector<std::string>{"6:13: parallel lists 'b', but 'c' depends on it"});
+}
+
+TEST(ProjectLoaderTest, ReportsACycleThroughAParallelEntryAtTheListThatLeadsOn) {
+    const TempDir temp;
+
+    // dev lists server, which depends on dev again.
+    const auto from_parallel = targetProblems(temp,
+                                              "[targets.dev]\nparallel = [\"server\"]\n"
+                                              "[targets.server]\ncommand = \"x\"\ndepends_on = [\"dev\"]\n");
+    const auto from_depends_on = targetProblems(temp,
+                                                "[targets.dev]\nparallel = [\"api\"]\n"
+                                                "[targets.api]\ncommand = \"x\"\ndepends_on = [\"dev\"]\n");
+
+    EXPECT_EQ(from_parallel, std::vector<std::string>{"6:12: dependency cycle: dev -> server -> dev"});
+    EXPECT_EQ(from_depends_on, std::vector<std::string>{"9:14: dependency cycle: api -> dev -> api"});
+}
+
+TEST(ProjectLoaderTest, ACycleThatBothListsLeadToIsReportedAtDependsOn) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp,
+                                         "[targets.dev]\nparallel = [\"server\"]\ndepends_on = [\"server\"]\n"
+                                         "[targets.server]\ncommand = \"x\"\ndepends_on = [\"dev\"]\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "6:13: parallel lists 'server', but 'dev' depends on it",
+                                "7:14: dependency cycle: dev -> server -> dev",
+                        }));
+}
+
+TEST(ProjectLoaderTest, ACycleOfParallelTargetsIsReportedNextToTheirNesting) {
+    const TempDir temp;
+
+    const auto problems = targetProblems(temp, "[targets.x]\nparallel = [\"y\"]\n[targets.y]\nparallel = [\"x\"]\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "6:12: dependency cycle: x -> y -> x",
+                                "6:13: parallel lists 'y', which has a 'parallel' list itself",
+                                "8:13: parallel lists 'x', which has a 'parallel' list itself",
+                        }));
 }
 
 // Collecting every problem

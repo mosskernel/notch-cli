@@ -18,6 +18,9 @@ add_executable(notch_tests
     discovery_test.cc
     files_test.cc
     git_test.cc
+    parallel_end_to_end_test.cc
+    parallel_run_test.cc
+    prefixed_output_test.cc
     project_command_test.cc
     project_loader_test.cc
     project_printer_test.cc
@@ -50,9 +53,9 @@ add_executable(notch_tests
     workspace_version_test.cc
 )
 if(WIN32)
-    target_sources(notch_tests PRIVATE process_windows_test.cc)
+    target_sources(notch_tests PRIVATE process_group_windows_test.cc process_windows_test.cc)
 else()
-    target_sources(notch_tests PRIVATE process_test.cc)
+    target_sources(notch_tests PRIVATE process_group_test.cc process_test.cc)
 endif()
 target_link_libraries(notch_tests PRIVATE notch_core notch_warnings GTest::gtest_main)
 # The end-to-end tests run the notch binary itself.

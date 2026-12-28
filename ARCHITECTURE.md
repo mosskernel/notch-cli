@@ -1,13 +1,13 @@
 # Architecture
 
-Verified against 2a6df08 on 2026-12-27.
+Verified against d6d784f on 2026-12-28.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
-prints the Project, runs its Targets through the Shell, or works out the next
+prints the Project, runs its Targets through the Shell, one by one or at the same time, or works out the next
 Version from git history. A `notch-workspace.toml` groups Projects, so that a run or
 a Release can span them. Everything lives in one static library, `notch_core`;
-[`src/main.cc`](src/main.cc) only calls `notch::run()`, so tests can drive the whole
-CLI in-process. The two outside worlds, processes and git, each sit behind one
+[`src/main.cc`](src/main.cc) only calls `notch::run()` and exits with its result, also when
+output can't be written, so tests can drive the whole CLI in-process. The two outside worlds, processes and git, each sit behind one
 header. Terms are defined in [`GLOSSARY.md`](GLOSSARY.md).
 
 ## Commands
@@ -35,14 +35,14 @@ in several `.cc` files.
 
 - [`cli.h`](src/notch/cli.h) / `cli.cc`: parses the command line, dispatches the
   Subcommands and defines every exit code. Depends on all the modules below.
-- [`project.h`](src/notch/project.h): the `Project`, `Target`, `Dependency`,
-  `Relationship` and `Diagnostic` types and `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
+- [`project.h`](src/notch/project.h): the `Project`, `Target`, `TargetReference`
+  (an entry of `depends_on` or `parallel`), `Relationship` and `Diagnostic` types and `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
   (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate) and
   `project_version.cc` (`withVersion`: replaces only the bytes of the Version and of recorded Versions).
 - [`workspace.h`](src/notch/workspace.h): the `Workspace` type and `WorkspaceError`.
   Implemented by `workspace.cc` (errors), `discovery.cc` (`findWorkspaceFile`) and
   `workspace_loader.cc` (`loadWorkspace`: loads every Member with `loadProject`, then
-  checks names, Dependencies, relationships and cycles across them).
+  checks names, Dependencies, Parallel Targets, relationships and cycles across them).
 - [`workspace_members.h`](src/notch/workspace_members.h): the folders that one entry of
   `members`, a path or a pattern, stands for. Used by the Workspace loader.
 - [`toml_reader.h`](src/notch/toml_reader.h): parses a TOML file and checks keys and types, for
@@ -50,16 +50,24 @@ in several `.cc` files.
 - [`qualified_name.h`](src/notch/qualified_name.h): `QualifiedName`, the identity of a Target
   in every run, with or without a Workspace.
 - [`project_rules.h`](src/notch/project_rules.h), [`dependency_graph.h`](src/notch/dependency_graph.h):
-  value rules (names, SemVer, Tag patterns, `cwd`) and cycle detection, for Dependencies and
-  bundles, used by both loaders.
+  value rules (names, SemVer, Tag patterns, `cwd`), and what can be wrong between Targets: cycles, also
+  among bundles, and entries of a `parallel` list that would have to finish first
+  (`findBlockedEntries`). Used by both loaders.
 - [`project_printer.h`](src/notch/project_printer.h): the `notch project` report.
   [`workspace_printer.h`](src/notch/workspace_printer.h) is the `notch workspace` one.
 - [`target_selection.h`](src/notch/target_selection.h): turns the names on the command line,
   plain, qualified or with `--all`, into Targets, and Project names into Projects, or into
   problems to print.
-- [`runner.h`](src/notch/runner.h): `runOrder` and `findOutsideDependency` (`run_order.cc`), and
-  `runTargets` (`runner.cc`), over a set of Projects; without a Workspace that is just the
-  current one. Depends on `project`, `qualified_name`, `process` and `target_arguments`.
+- [`runner.h`](src/notch/runner.h): `runOrder`, which gives stages, and `findOutsideDependency`
+  (`run_order.cc`), and `runTargets` (`runner.cc`), over a set of Projects; without a Workspace that
+  is just the current one. Depends on `project`, `qualified_name`, `process`, `target_arguments`,
+  `parallel_run` and `step_report`.
+- [`parallel_run.h`](src/notch/parallel_run.h): `runParallel` runs the Targets that a Parallel Target
+  lists: one loop over the events of a `ProcessGroup`, which decides what starts, why the run stops
+  and the exit code. Depends on `process`, `prefixed_output` and `step_report`.
+- [`prefixed_output.h`](src/notch/prefixed_output.h): turns the bytes of one stream of a Step into
+  whole lines with the Target's name in front. No processes, so it is tested on its own.
+- [`step_report.h`](src/notch/step_report.h): the echo and failure lines, for both ways to run.
 - [`target_arguments.h`](src/notch/target_arguments.h): quotes Target arguments for `sh`
   or `cmd.exe` and appends them to a Step.
 - [`version_command.h`](src/notch/version_command.h): the two entries of `notch version`.
@@ -84,9 +92,13 @@ in several `.cc` files.
 - [`git.h`](src/notch/git.h): every git call, made by running the `git` program (ADR 0003). It also
   finds nested Projects, from the `notch.toml` files git tracks.
 - [`process.h`](src/notch/process.h): starts processes (ADR 0002). `runStep` goes through the
-  Shell with inherited stdio; `runCaptured` runs a program directly and captures its output.
-  CMake picks `process_posix.cc` or `process_windows.cc`; `process_support.cc` holds the
-  platform-neutral parts, so they are tested everywhere.
+  Shell with inherited stdio; `runCaptured` runs a program directly and captures its output;
+  `ProcessGroup` runs several Steps at once and stops them with everything they started.
+  CMake picks the platform's files: `process_posix.cc` or `process_windows.cc` for the two
+  functions, `process_group_posix.cc` (process groups, `poll`) or `process_group_windows.cc` (job
+  objects, an I/O completion port) for the class, and `process_posix_support.cc` or
+  `process_windows_support.cc` for what both need. `process_support.cc` holds the platform-neutral
+  parts, so they are tested everywhere.
 - [`files.h`](src/notch/files.h): whole-file reads and atomic, symlink-following writes.
 - `version.h.in`: becomes `build/<dir>/generated/notch/version.h`.
 
@@ -115,19 +127,37 @@ Elsewhere:
    `files`, `project_rules` and `dependency_graph`. It collects every problem before throwing.
 5. [`src/notch/target_selection.cc`](src/notch/target_selection.cc): checks the Target names. Then
    `cli.cc` finds the Shell and checks that it can pass the arguments.
-6. [`src/notch/run_order.cc`](src/notch/run_order.cc): puts Dependencies first (`build`, `test`).
+6. [`src/notch/run_order.cc`](src/notch/run_order.cc): puts Dependencies first (`build`, `test`). Each
+   Target is a stage; the Targets of a Parallel Target share its stage.
 7. [`src/notch/runner.cc`](src/notch/runner.cc): echoes each Step to stderr and runs it, stopping at
    the first failure. [`target_arguments.cc`](src/notch/target_arguments.cc) adds the arguments to
    the named Target's last Step only.
 8. [`src/notch/process_posix.cc`](src/notch/process_posix.cc) or `process_windows.cc`: starts the
    Shell in the Target's `cwd` with its `env`, and waits.
 
+A stage with listed Targets, as for `notch run dev` with `parallel = ["backend", "frontend"]`, takes
+another way from step 7:
+
+1. [`src/notch/runner.cc`](src/notch/runner.cc): `runListed` looks up the Targets still to run and the
+   width of the longest name in the whole list, and calls `runParallel`.
+2. [`src/notch/parallel_run.cc`](src/notch/parallel_run.cc): makes the `ProcessGroup`, starts each
+   Target's first Step, and then handles one event at a time: output goes through `PrefixedOutput`, an
+   ended Step starts the next one of its Target.
+3. The first cause to stop (all succeeded, a failure, output that can't be written, Ctrl-C or a signal
+   to end) decides the exit code. It then calls `askToStop`, also after success, for what the Steps left
+   behind, and goes on handling events until `next` returns nothing.
+4. [`src/notch/process_group_posix.cc`](src/notch/process_group_posix.cc) or `process_group_windows.cc`:
+   asks every process to stop, and kills what still runs when the grace period is over. After SIGTERM,
+   SIGHUP or SIGQUIT, `endNotch` ends notch by that same signal.
+
+[Spec 0011](docs/specs/0011-parallel-targets.md) has the exact lines and exit codes.
+
 A run that needs the Workspace differs in `runRun` in `cli.cc`:
 
 - With `--all` or a qualified name, it loads the Workspace before step 5. With `--all`, or only
   qualified names, it skips steps 3 and 4, so there is no current Project.
-- With only plain names, `findOutsideDependency` looks after step 5 for a Dependency in another
-  Project, and only then is the Workspace loaded.
+- With only plain names, `findOutsideDependency` looks after step 5 for an entry of `depends_on`
+  or `parallel` in another Project, and only then is the Workspace loaded.
 - The current Project must be a Member. The Workspace's copy of it replaces the one from step 4,
   and echo and failure lines get qualified names.
 
@@ -153,13 +183,14 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
 ## Conventions
 
 - Results go to `out`, diagnostics and Step echoes to `err`, as streams passed in. Nothing in
-  the library uses `std::cout`.
+  the library uses `std::cout`. A Step inherits notch's real stdio instead, except under a Parallel
+  Target, whose output does go through the streams.
 - Modules throw typed errors (`ProjectError`, `WorkspaceError`, `GitError`, `StepStartError`); the
-  command layer (`cli.cc`, `runner.cc`, `version_command.cc`, `version_steps.cc`,
+  command layer (`cli.cc`, `runner.cc`, `parallel_run.cc`, `version_command.cc`, `version_steps.cc`,
   `chosen_versions.cc`, `workspace_version.cc`) turns them into messages and exit codes.
 - Header comments are full contracts: messages, order of checks, what is thrown. Change
   them with the code. Headers marked "Internal to notch_core" are helpers.
-- User text and commands are UTF-8 internally; `process_windows.cc` converts at the boundary.
+- User text and commands are UTF-8 internally; the Windows process files convert at the boundary.
 - Tests use real files, processes and git repositories. The one injected fake is `FileWriter`,
   to make writes fail.
 
@@ -173,7 +204,7 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
 - **The Workspace is read only when a command needs it.** `project`, a run within one
   Project, and plain `version` in a Project without `bundles` or `uses` must work below a broken
   Workspace file, so never search for one earlier.
-- **`loadProject` doesn't check Dependencies in other Projects**; only `loadWorkspace` does.
+- **`loadProject` doesn't check entries of `depends_on` and `parallel` in other Projects**; only `loadWorkspace` does.
   `runOrder` needs every Project it reaches, so call `findOutsideDependency` first when there is
   no Workspace.
 - **The two searches differ.** Discovery stops at a git repository's root; the search for the
@@ -196,12 +227,26 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
   [`tests/CMakeLists.txt`](tests/CMakeLists.txt); an unlisted test file is silently not built.
 - **Two process implementations.** A change to `process.h` needs both, and each platform
   compiles only its own, so only CI checks the other.
-- **After `fork()`** in `process_posix.cc`, the child may make only async-signal-safe calls;
+- **One `ProcessGroup` at a time, used from one thread.** It takes over signal handling for the whole
+  process and restores it when it is destroyed. A test that runs a Parallel Target in process and then
+  sends itself a signal gets it as an event.
+- **SIGPIPE is ignored while a `ProcessGroup` lives**, so writing to a closed pipe sets the stream's error
+  state instead of ending notch. Check the stream after a flush, as `parallel_run.cc` does; the Steps get
+  the old handling back. Unwritten bytes can stay in the stdio buffer (macOS), so `main.cc` doesn't let
+  the exit write them again once SIGPIPE is back.
+- **Ended Shells stay unreaped until the stop** on Unix, because their process id is also the id of the
+  process group, which must not be reused and then signalled. So they show up as zombies, and nothing in
+  notch may call `waitpid(-1)`.
+- **Killed children aren't waited for.** A process of a Step can be there for a moment after `runParallel`
+  returned, so a test that checks that nothing is left has to poll.
+- **`/bin/sh` differs**: dash on Ubuntu, bash on Arch and macOS. dash has no `set -m` without a terminal and may
+  write "Terminated" to stderr. Tests may not depend on either.
+- **After `fork()`** in `process_posix.cc` and `process_group_posix.cc`, the child may make only async-signal-safe calls;
   build everything it needs before.
-- **Exit codes live in `cli.h`**, so `runner.cc`, `version_command.cc`, `version_steps.cc`,
+- **Exit codes live in `cli.h`**, so `runner.cc`, `parallel_run.cc`, `version_command.cc`, `version_steps.cc`,
   `chosen_versions.cc` and `workspace_version.cc` include the layer above them.
 - **`clang-format off` around the first include** in `discovery.cc`, `project_loader.cc`,
-  `project_version.cc`, `workspace_loader.cc` and `changelog.cc` is deliberate: their own header
+  `project_version.cc`, `workspace_loader.cc`, `workspace_version.cc` and `changelog.cc` is deliberate: their own header
   has another name (such as `project.h`), so the formatter would move it.
 - **The formatter version matters**: lint expects the one in `.clang-format-version`. The
   pre-commit hook checks the files on disk, not the staged content.

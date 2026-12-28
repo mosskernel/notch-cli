@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <limits>
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -222,6 +224,34 @@ private:
     std::vector<std::size_t> reaches_start_;
 };
 
+// Returns the name of every Target in graph that name depends on, directly or
+// through other Targets. Never goes through parallel_target, nor returns it.
+std::set<std::string> dependenciesOf(const std::string &name, const std::map<std::string, TargetEdges> &graph, const std::string &parallel_target) {
+    std::set<std::string> reached;
+    std::vector<const TargetEdges *> to_follow;
+
+    const auto reach = [&](const std::vector<std::string> &names) {
+        for (const std::string &next : names) {
+            if (next == parallel_target) continue;
+
+            const auto found = graph.find(next);
+            if (found != graph.end() && reached.insert(next).second) {
+                to_follow.push_back(&found->second);
+            }
+        }
+    };
+
+    reach(graph.at(name).depends_on);
+    while (!to_follow.empty()) {
+        const TargetEdges *edges = to_follow.back();
+        to_follow.pop_back();
+        reach(edges->depends_on);
+        reach(edges->parallel);
+    }
+
+    return reached;
+}
+
 }  // namespace
 
 std::vector<std::vector<std::string>> findDependencyCycles(
@@ -240,6 +270,39 @@ std::vector<std::vector<std::string>> findDependencyCycles(
     }
 
     return cycles;
+}
+
+std::vector<BlockedEntry> findBlockedEntries(const std::map<std::string, TargetEdges> &graph,
+                                             const std::string &parallel_target) {
+    const std::vector<std::string> &list = graph.at(parallel_target).parallel;
+    std::vector<std::optional<BlockedEntry>> blocked_by_entry(list.size());
+
+    // Dependents come in order of precedence, so the first one found stays.
+    const auto block = [&](const std::string &name, std::optional<std::size_t> dependent) {
+        const std::set<std::string> dependencies = dependenciesOf(name, graph, parallel_target);
+        for (std::size_t entry = 0; entry < list.size(); ++entry) {
+            if (!blocked_by_entry[entry] && list[entry] != name && dependencies.contains(list[entry])) {
+                blocked_by_entry[entry] = BlockedEntry{entry, dependent};
+            }
+        }
+    };
+
+    block(parallel_target, std::nullopt);
+    for (std::size_t dependent = 0; dependent < list.size(); ++dependent) {
+        const std::string &name = list[dependent];
+        if (name != parallel_target && graph.contains(name)) {
+            block(name, dependent);
+        }
+    }
+
+    std::vector<BlockedEntry> blocked;
+    for (const std::optional<BlockedEntry> &found : blocked_by_entry) {
+        if (found) {
+            blocked.push_back(*found);
+        }
+    }
+
+    return blocked;
 }
 
 }  // namespace notch

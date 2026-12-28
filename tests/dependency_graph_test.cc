@@ -1,6 +1,8 @@
 #include "notch/dependency_graph.h"
 
+#include <cstddef>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -153,6 +155,120 @@ TEST(DependencyGraphTest, LongCycleAgainstAlphabeticalOrderIsReportedWhole) {
     EXPECT_EQ(cycles[0].front(), targetName(0));
     EXPECT_EQ(cycles[0][1], targetName(kLength - 1));
     EXPECT_EQ(cycles[0].back(), targetName(0));
+}
+
+// Blocked entries
+
+using TargetGraph = std::map<std::string, TargetEdges>;
+
+// The blocked entries of dev as "<entry> by <dependent>", in the order given. The
+// indexes are written as the names they stand for, and the Parallel Target as "dev".
+std::vector<std::string> blockedInDev(const TargetGraph &graph) {
+    const std::vector<std::string> &list = graph.at("dev").parallel;
+
+    std::vector<std::string> blocked;
+    for (const BlockedEntry &found : findBlockedEntries(graph, "dev")) {
+        blocked.push_back(list.at(found.entry) + " by " + (found.dependent ? list.at(*found.dependent) : "dev"));
+    }
+
+    return blocked;
+}
+
+using Blocked = std::vector<std::string>;
+
+TEST(DependencyGraphTest, IndependentEntriesAreNotBlocked) {
+    const TargetGraph graph = {{"dev", {{"build"}, {"a", "b"}}}, {"a", {{"build"}, {}}}, {"b", {{"build"}, {}}}, {"build", {}}};
+
+    EXPECT_EQ(blockedInDev(graph), Blocked{});
+}
+
+TEST(DependencyGraphTest, AnEmptyListHasNoBlockedEntries) {
+    EXPECT_EQ(blockedInDev({{"dev", {{"a"}, {}}}, {"a", {}}}), Blocked{});
+}
+
+TEST(DependencyGraphTest, AnEntryTheParallelTargetDependsOnIsBlockedByIt) {
+    EXPECT_EQ(blockedInDev({{"dev", {{"a"}, {"a"}}}, {"a", {}}}), Blocked{"a by dev"});
+}
+
+TEST(DependencyGraphTest, AnEntryAnotherEntryDependsOnIsBlockedByThatEntry) {
+    const TargetGraph graph = {{"dev", {{}, {"a", "b"}}}, {"a", {}}, {"b", {{"a"}, {}}}};
+
+    const std::vector<BlockedEntry> blocked = findBlockedEntries(graph, "dev");
+
+    ASSERT_EQ(blocked.size(), 1u);
+    EXPECT_EQ(blocked[0].entry, 0u);
+    EXPECT_EQ(blocked[0].dependent, std::optional<std::size_t>(1));
+}
+
+TEST(DependencyGraphTest, AnEntryIsBlockedThroughOtherTargets) {
+    const TargetGraph through_dev = {{"dev", {{"x"}, {"a"}}}, {"x", {{"y"}, {}}}, {"y", {{"a"}, {}}}, {"a", {}}};
+    const TargetGraph through_entry = {{"dev", {{}, {"a", "b"}}}, {"b", {{"x"}, {}}}, {"x", {{"a"}, {}}}, {"a", {}}};
+
+    EXPECT_EQ(blockedInDev(through_dev), Blocked{"a by dev"});
+    EXPECT_EQ(blockedInDev(through_entry), Blocked{"a by b"});
+}
+
+TEST(DependencyGraphTest, AnEntryIsBlockedThroughTheListOfAParallelTargetInBetween) {
+    const TargetGraph through_dev = {{"dev", {{"checks"}, {"a"}}}, {"checks", {{}, {"a"}}}, {"a", {}}};
+    const TargetGraph through_entry = {{"dev", {{}, {"a", "b"}}}, {"b", {{"checks"}, {}}}, {"checks", {{}, {"a"}}}, {"a", {}}};
+
+    EXPECT_EQ(blockedInDev(through_dev), Blocked{"a by dev"});
+    EXPECT_EQ(blockedInDev(through_entry), Blocked{"a by b"});
+}
+
+TEST(DependencyGraphTest, TheListOfAnEntryItselfBlocksNothing) {
+    const TargetGraph graph = {{"dev", {{}, {"a", "nested"}}}, {"nested", {{}, {"a"}}}, {"a", {}}};
+
+    EXPECT_EQ(blockedInDev(graph), Blocked{});
+}
+
+TEST(DependencyGraphTest, TheParallelTargetGoesBeforeAnotherEntryAndEntriesGoInListOrder) {
+    const TargetGraph both = {{"dev", {{"a"}, {"b", "a"}}}, {"b", {{"a"}, {}}}, {"a", {}}};
+    const TargetGraph several = {{"dev", {{}, {"a", "c", "b"}}}, {"b", {{"a"}, {}}}, {"c", {{"a"}, {}}}, {"a", {}}};
+
+    EXPECT_EQ(blockedInDev(both), Blocked{"a by dev"});
+    EXPECT_EQ(blockedInDev(several), Blocked{"a by c"});
+}
+
+TEST(DependencyGraphTest, EveryBlockedEntryIsGivenOnceInListOrder) {
+    const TargetGraph graph = {{"dev", {{"c"}, {"c", "b", "a"}}}, {"a", {{"b"}, {}}}, {"b", {{"c"}, {}}}, {"c", {}}};
+
+    EXPECT_EQ(blockedInDev(graph), (Blocked{"c by dev", "b by a"}));
+}
+
+TEST(DependencyGraphTest, AWayBackThroughTheParallelTargetBlocksNothing) {
+    const TargetGraph graph = {{"dev", {{"x"}, {"a", "b"}}}, {"x", {{"dev"}, {}}}, {"a", {{"dev"}, {}}}, {"b", {}}};
+
+    EXPECT_EQ(blockedInDev(graph), Blocked{});
+}
+
+TEST(DependencyGraphTest, AnEntryIsNotBlockedByItselfOrByItsRepetition) {
+    const TargetGraph graph = {{"dev", {{}, {"a", "a"}}}, {"a", {{"x"}, {}}}, {"x", {{"a"}, {}}}};
+
+    EXPECT_EQ(blockedInDev(graph), Blocked{});
+}
+
+TEST(DependencyGraphTest, EntriesInACycleBlockEachOther) {
+    const TargetGraph graph = {{"dev", {{}, {"a", "b"}}}, {"a", {{"b"}, {}}}, {"b", {{"a"}, {}}}};
+
+    EXPECT_EQ(blockedInDev(graph), (Blocked{"a by b", "b by a"}));
+}
+
+TEST(DependencyGraphTest, UnknownNamesAndTheParallelTargetItselfAreIgnoredButCounted) {
+    const TargetGraph graph = {{"dev", {{"ghost"}, {"ghost", "dev", "a", "b"}}}, {"a", {}}, {"b", {{"ghost", "dev", "a"}, {}}}};
+
+    EXPECT_EQ(blockedInDev(graph), Blocked{"a by b"});
+}
+
+TEST(DependencyGraphTest, ALongChainToAnEntryDoesNotOverflowTheStack) {
+    constexpr int kLength = 200000;
+    TargetGraph graph = {{"dev", {{targetName(0)}, {targetName(kLength - 1)}}}};
+    for (int i = 0; i < kLength - 1; ++i) {
+        graph[targetName(i)].depends_on = {targetName(i + 1)};
+    }
+    graph[targetName(kLength - 1)] = {};
+
+    EXPECT_EQ(blockedInDev(graph), Blocked{targetName(kLength - 1) + " by dev"});
 }
 
 }  // namespace

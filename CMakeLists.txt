@@ -55,6 +55,8 @@ add_library(notch_core STATIC
     src/notch/discovery.cc
     src/notch/files.cc
     src/notch/git.cc
+    src/notch/parallel_run.cc
+    src/notch/prefixed_output.cc
     src/notch/project.cc
     src/notch/project_loader.cc
     src/notch/project_printer.cc
@@ -64,6 +66,7 @@ add_library(notch_core STATIC
     src/notch/qualified_name.cc
     src/notch/run_order.cc
     src/notch/runner.cc
+    src/notch/step_report.cc
     src/notch/target_arguments.cc
     src/notch/target_selection.cc
     src/notch/toml_reader.cc
@@ -78,9 +81,17 @@ add_library(notch_core STATIC
     src/notch/workspace_version.cc
 )
 if(WIN32)
-    target_sources(notch_core PRIVATE src/notch/process_windows.cc)
+    target_sources(notch_core PRIVATE
+        src/notch/process_group_windows.cc
+        src/notch/process_windows.cc
+        src/notch/process_windows_support.cc
+    )
 else()
-    target_sources(notch_core PRIVATE src/notch/process_posix.cc)
+    target_sources(notch_core PRIVATE
+        src/notch/process_group_posix.cc
+        src/notch/process_posix.cc
+        src/notch/process_posix_support.cc
+    )
 endif()
 target_include_directories(notch_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(notch_core PUBLIC cxx_std_20)

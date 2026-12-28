@@ -1,14 +1,18 @@
 #include "notch/runner.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <ostream>
 #include <span>
 #include <string>
+#include <vector>
 
 #include "notch/cli.h"
+#include "notch/parallel_run.h"
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/qualified_name.h"
+#include "notch/step_report.h"
 #include "notch/target_arguments.h"
 
 namespace notch {
@@ -20,57 +24,83 @@ namespace {
 // kExitInterrupted.
 int runTarget(const Project &project, const Target &target, const std::string &shown_name,
               std::span<const std::string> args, const Shell &shell, std::ostream &log) {
-    const std::string failed = "notch: target '" + shown_name + "' failed: ";
-
     for (std::size_t index = 0; index < target.steps.size(); ++index) {
         const std::size_t number = index + 1;
         const bool is_last = number == target.steps.size();
         const std::string step = is_last ? appendArguments(shell.kind, target.steps[index], args) : target.steps[index];
 
-        log << "> " << shown_name << ": " << step << '\n'
-            << std::flush;
+        writeEcho(log, shown_name, step);
 
         StepResult result{StepResult::End::kExited, 0};
         try {
             result = runStep(shell, step, project.root / target.cwd, target.env);
         } catch (const StepStartError &error) {
-            log << failed << "cannot run step " << number << ": " << error.what() << '\n'
-                << std::flush;
+            writeStartFailure(log, shown_name, number, error);
             return kExitTargetFailed;
         }
 
-        switch (result.end) {
-            case StepResult::End::kExited:
-                if (result.code == 0) break;
-
-                log << failed << "step " << number << " exited with " << result.code << '\n'
-                    << std::flush;
-                return kExitTargetFailed;
-            case StepResult::End::kSignaled:
-                log << failed << "step " << number << " was killed by signal " << result.code << '\n'
-                    << std::flush;
-                return kExitTargetFailed;
-            case StepResult::End::kInterrupted:
-                log << "notch: interrupted\n"
-                    << std::flush;
-                return kExitInterrupted;
+        if (result.end == StepResult::End::kInterrupted) {
+            writeInterrupted(log);
+            return kExitInterrupted;
+        }
+        if (result.end != StepResult::End::kExited || result.code != 0) {
+            writeFailure(log, shown_name, number, result);
+            return kExitTargetFailed;
         }
     }
 
     return kExitOk;
 }
 
+// How a run that names its Targets in style calls the Target name.
+std::string shownName(const QualifiedName &name, NameStyle style) {
+    return style == NameStyle::kQualified ? formatQualifiedName(name) : name.target;
+}
+
+// Runs the Targets listed in stage, the stage of a Parallel Target, at the same
+// time. Returns as runParallel does.
+int runListed(std::span<const Project> projects, const RunStage &stage, NameStyle style, const Shell &shell,
+              std::ostream &out, std::ostream &log) {
+    const Target &parallel_target = projectNamed(projects, stage.target.project)->targets.at(stage.target.target);
+
+    std::size_t name_width = 0;
+    for (const TargetReference &entry : parallel_target.parallel) {
+        const std::string &project = entry.project.empty() ? stage.target.project : entry.project;
+        name_width = std::max(name_width, shownName({project, entry.target}, style).size());
+    }
+
+    std::vector<ListedTarget> targets;
+    for (const QualifiedName &name : stage.listed) {
+        const Project &project = *projectNamed(projects, name.project);
+        targets.push_back({shownName(name, style), &project.targets.at(name.target), project.root});
+    }
+
+    return runParallel(targets, name_width, shell, out, log);
+}
+
 }  // namespace
 
 int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
-               std::span<const std::string> args, NameStyle style, const Shell &shell, std::ostream &log) {
-    for (const QualifiedName &name : runOrder(projects, targets)) {
+               std::span<const std::string> args, NameStyle style, const Shell &shell,
+               std::ostream &out, std::ostream &log) {
+    for (const RunStage &stage : runOrder(projects, targets)) {
+        const QualifiedName &name = stage.target;
+        const Project &project = *projectNamed(projects, name.project);
+        const Target &target = project.targets.at(name.target);
+        if (!target.parallel.empty()) {
+            // Empty when the whole list already ran.
+            if (stage.listed.empty()) continue;
+
+            const int code = runListed(projects, stage, style, shell, out, log);
+            if (code != kExitOk) return code;
+
+            continue;
+        }
+
         const bool gets_args = !args.empty() && name == targets.front();
         const std::span<const std::string> target_args = gets_args ? args : std::span<const std::string>{};
 
-        const Project &project = *projectNamed(projects, name.project);
-        const std::string shown_name = style == NameStyle::kQualified ? formatQualifiedName(name) : name.target;
-        const int code = runTarget(project, project.targets.at(name.target), shown_name, target_args, shell, log);
+        const int code = runTarget(project, target, shownName(name, style), target_args, shell, log);
         if (code != kExitOk) return code;
     }
 

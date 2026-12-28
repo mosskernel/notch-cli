@@ -1,13 +1,17 @@
 #ifndef NOTCH_PROCESS_H_
 #define NOTCH_PROCESS_H_
 
+#include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 
 namespace notch {
 
@@ -40,8 +44,9 @@ struct StepResult {
 };
 
 // Thrown by runStep and runCaptured when the process can't be started or
-// waited for, or its output can't be read, and by findShell when no Shell
-// can be found. what() is the reason.
+// waited for, or its output can't be read, by ProcessGroup when it can't be set
+// up or can't start a Step, and by findShell when no Shell can be found. what()
+// is the reason.
 class StepStartError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -84,6 +89,148 @@ std::optional<std::filesystem::path> findOnPath(std::string_view name);
 // not a folder), its output can't be read, or it can't be waited for.
 CapturedResult runCaptured(const std::filesystem::path &program, std::span<const std::string> args,
                            const std::filesystem::path &cwd);
+
+// Which of its two output streams a Step wrote to.
+enum class OutputStream {
+    kOut,
+    kErr,
+};
+
+// How ProcessGroup::askToStop asks the processes to stop.
+enum class StopRequest {
+    kEnd,        // SIGTERM on Unix
+    kInterrupt,  // SIGINT on Unix; both are Ctrl-Break on Windows
+};
+
+// Runs several Steps at the same time, and stops them together with every process
+// they started: on Unix the process group of each Step, on Windows its job. A
+// process that leaves its process group, such as a daemon, is out of reach on Unix.
+//
+// The caller starts Steps and calls next in a loop, which gives what happens as
+// one event at a time. To finish, also when every Step ended by itself, it calls
+// askToStop or killAll, and then next until that returns std::nullopt.
+//
+// A Step here has no terminal: its stdin never gives input and never ends while
+// the object lives, and its stdout and stderr come out of next as Output. Ctrl-C
+// reaches notch and not the Steps, so the caller decides what it does.
+//
+// While an object lives:
+// - It is the only one: at most one ProcessGroup exists at a time. It is used from
+//   one thread.
+// - It takes over how notch handles interrupts and requests to end, and gives them
+//   as Interrupted and EndRequested. A SIGHUP that was ignored when the object was
+//   constructed, as under nohup, stays ignored, also in the Steps, and gives no
+//   event.
+// - Writing to a closed pipe is an error for notch, on its streams, instead of its
+//   end. The Steps don't inherit that.
+// - On Windows, notch's own stdout and stderr don't translate line ends, so that
+//   Output can be written byte for byte. For that, callers flush both before they
+//   construct the object and before they destroy it.
+class ProcessGroup {
+public:
+    // Tells the Steps of one ProcessGroup apart. The first Step that starts gets
+    // 0, and each next one the number after it; a start that throws uses none.
+    using StepId = std::size_t;
+
+    // Bytes that a Step, or a process it started, wrote. They are in the order
+    // written within one stream of one Step, split at any place, never empty, and
+    // may hold NUL bytes. The order between the two streams isn't known.
+    struct Output {
+        StepId id;
+        OutputStream stream;
+        std::string bytes;
+    };
+
+    // A Step's Shell ended, with result as runStep would give it. What it started
+    // may still run, until the group is stopped.
+    struct Ended {
+        StepId id;
+        StepResult result;
+    };
+
+    // Something of the Step still ran when the grace period was over, and was
+    // killed: its Shell, or a process that it started.
+    struct Killed {
+        StepId id;
+    };
+
+    // The user pressed Ctrl-C, or Ctrl-Break on Windows: SIGINT on Unix.
+    struct Interrupted {};
+
+    // notch was asked to end, by SIGTERM, SIGHUP or SIGQUIT. Unix only. The caller
+    // stops everything, and then calls endNotch.
+    struct EndRequested {};
+
+    using Event = std::variant<Output, Ended, Killed, Interrupted, EndRequested>;
+
+    // A group without Steps. grace_period is how long processes get to stop after
+    // askToStop; it isn't negative, and 0 gives them no time. Throws StepStartError
+    // when the group can't be set up, and then leaves notch's signal handling as it
+    // was.
+    explicit ProcessGroup(std::chrono::milliseconds grace_period);
+
+    ProcessGroup(const ProcessGroup &) = delete;
+    ProcessGroup &operator=(const ProcessGroup &) = delete;
+
+    // Kills what still runs, without a grace period, and puts back all signal
+    // handling, and on Windows the line ends, as they were before the constructor.
+    // A signal that came in but that next hasn't reported is then raised again, so
+    // that it isn't lost; that may end notch.
+    ~ProcessGroup();
+
+    // Starts step through shell in cwd, with env merged over notch's own
+    // environment, as runStep does, and returns without waiting for it to end.
+    // Not to be called after askToStop or killAll. Throws StepStartError when the
+    // Step can't be started, for example because cwd doesn't exist. The other Steps
+    // aren't affected by that, and no event follows for the one that failed.
+    StepId start(const Shell &shell, std::string_view step, const std::filesystem::path &cwd,
+                 const std::map<std::string, std::string> &env);
+
+    // Waits until there is an event and returns it. Returns std::nullopt only after
+    // askToStop or killAll, once everything has ended and all output was given, and
+    // keeps doing so. Before that it goes on waiting when no Step runs, since a
+    // Ctrl-C can still come. Doesn't throw StepStartError.
+    //
+    // Every started Step gives exactly one Ended, when its Shell ends, after all
+    // output that the Shell itself wrote. Output with that id can still follow, from
+    // processes it left behind. Every Ctrl-C gives one Interrupted, also while the
+    // group is stopping, and a request to end gives EndRequested. Neither stops
+    // anything by itself.
+    //
+    // The grace period is watched here, so keep calling next after askToStop. When
+    // it is over, whatever still runs is killed, with one Killed for each Step
+    // concerned, in start order. Don't rely on whether a Step's Killed or its Ended
+    // comes first.
+    //
+    // A process that is out of reach isn't waited for, also when it still holds an
+    // output stream of its Step; what it writes afterwards is lost. A Shell that
+    // notch may not signal can still run when next returns std::nullopt, and then
+    // gives no Ended.
+    std::optional<Event> next();
+
+    // Asks every process of every Step to stop, also those that a Step which
+    // already ended left behind, and starts the grace period. Returns without
+    // waiting for them. How they end is still given by next. A second call does
+    // nothing, whatever its request, and neither does one after killAll.
+    void askToStop(StopRequest request);
+
+    // Kills every process of every Step at once, also during the grace period.
+    // Returns without giving events: next still gives the output that is left and
+    // the Ended of every Shell that hadn't ended, but no Killed for this. A second
+    // call does nothing.
+    void killAll();
+
+    // Ends notch by the default action of the signal behind the last EndRequested,
+    // so that whoever started notch sees how it ended. Call it only after an
+    // EndRequested, once next returned std::nullopt. No destructor runs and no
+    // stream is flushed, so flush them first. On Windows, where there is no
+    // EndRequested, it ends notch with exit code 1.
+    [[noreturn]] void endNotch();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 }  // namespace notch
 

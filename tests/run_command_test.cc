@@ -26,6 +26,14 @@ constexpr std::string_view kTwoTargetsFile =
         "[targets.a]\ncommand = \"echo ran > a.txt\"\n"
         "[targets.b]\ncommand = \"echo ran > b.txt\"\n";
 
+// A Project with a Parallel Target, dev, that has a Dependency and lists a
+// Target. Both of those leave their own marker file.
+constexpr std::string_view kParallelFile =
+        "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n"
+        "[targets.build]\ncommand = \"echo ran > build.txt\"\n"
+        "[targets.server]\ncommand = \"echo ran > server.txt\"\n"
+        "[targets.dev]\ndepends_on = [\"build\"]\nparallel = [\"server\"]\n";
+
 constexpr std::string_view kInvalidFile = "[project\nname = 1\n";
 
 struct Result {
@@ -171,6 +179,43 @@ TEST(RunCommandTest, OptionsAndEmptyArgumentsAfterTheSeparatorAreNotReadByNotch)
         EXPECT_EQ(result.out, "") << argument;
         EXPECT_TRUE(std::filesystem::exists(dir.path() / "marker.txt")) << argument;
     }
+}
+
+TEST(RunCommandTest, ArgumentsForAParallelTargetAreRefusedAndNothingRuns) {
+    const TempDir dir;
+    dir.write("notch.toml", kParallelFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "dev", "--", "x"});
+
+    EXPECT_EQ(result.exit_code, kExitUsage);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err, "notch: arguments after '--' cannot be used with parallel target 'dev'\n");
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "build.txt"));
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "server.txt"));
+}
+
+TEST(RunCommandTest, AnEmptyArgumentForAParallelTargetIsRefusedToo) {
+    const TempDir dir;
+    dir.write("notch.toml", kParallelFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "dev", "--", ""});
+
+    EXPECT_EQ(result.exit_code, kExitUsage);
+    EXPECT_EQ(result.err, "notch: arguments after '--' cannot be used with parallel target 'dev'\n");
+}
+
+TEST(RunCommandTest, ATargetThatAParallelTargetListsTakesArguments) {
+    const TempDir dir;
+    dir.write("notch.toml", kParallelFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "server", "--", "x"});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.err, "> server: echo ran > server.txt x\n");
+    EXPECT_TRUE(std::filesystem::exists(dir.path() / "server.txt"));
 }
 
 // Project
