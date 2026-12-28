@@ -256,72 +256,72 @@ Readings made while planning, where the text above leaves room:
 
 Project file:
 
-- [ ] A Target with `parallel` and no `command` is valid, also with `description` and
+- [x] A Target with `parallel` and no `command` is valid, also with `description` and
       `depends_on`, and appears in `notch project` like any other.
-- [ ] Each problem in the table of error messages gives its message at its position and
+- [x] Each problem in the table of error messages gives its message at its position and
       exit 3. Several in one file are all reported.
-- [ ] A Target with neither `command` nor `parallel` gives spec 0001's message.
-- [ ] A cycle through a `parallel` entry is reported, within a Project and across two.
-- [ ] An entry that another entry, or the Parallel Target, depends on through a third
+- [x] A Target with neither `command` nor `parallel` gives spec 0001's message.
+- [x] A cycle through a `parallel` entry is reported, within a Project and across two.
+- [x] An entry that another entry, or the Parallel Target, depends on through a third
       Target is reported.
-- [ ] `depends_on` naming a Parallel Target is valid.
+- [x] `depends_on` naming a Parallel Target is valid.
 
 Running:
 
-- [ ] Two listed Targets that each wait for a file the other one creates both succeed,
+- [x] Two listed Targets that each wait for a file the other one creates both succeed,
       and notch exits 0.
-- [ ] The Dependencies of the Parallel Target and of its entries all end before the first
+- [x] The Dependencies of the Parallel Target and of its entries all end before the first
       listed Target starts, in the order described, each once.
-- [ ] When one of those Dependencies fails, no listed Target starts and notch exits 1.
-- [ ] A listed Target with two Steps runs them in order, while the others run.
-- [ ] A Target that depends on a Parallel Target starts after all listed Targets end.
-- [ ] With `dev` listing `a` and `b`, `notch run a dev` runs `a` once, before `b`.
-- [ ] A list with one entry works.
-- [ ] Each listed Target runs in its own `cwd` with its own `env`.
-- [ ] `notch run dev -- x` prints its message, runs nothing and exits 2.
-- [ ] `notch run backend` runs without prefixes and with notch's stdin.
+- [x] When one of those Dependencies fails, no listed Target starts and notch exits 1.
+- [x] A listed Target with two Steps runs them in order, while the others run.
+- [x] A Target that depends on a Parallel Target starts after all listed Targets end.
+- [x] With `dev` listing `a` and `b`, `notch run a dev` runs `a` once, before `b`.
+- [x] A list with one entry works.
+- [x] Each listed Target runs in its own `cwd` with its own `env`.
+- [x] `notch run dev -- x` prints its message, runs nothing and exits 2.
+- [x] `notch run backend` runs without prefixes and with notch's stdin.
 
 Output:
 
-- [ ] Prefixes are padded to the longest name. stdout lines arrive on stdout, stderr
+- [x] Prefixes are padded to the longest name. stdout lines arrive on stdout, stderr
       lines on stderr, and notch's own lines only on stderr.
-- [ ] Two Targets that each write 10,000 lines at once give 20,000 whole lines, each
+- [x] Two Targets that each write 10,000 lines at once give 20,000 whole lines, each
       Target's in order.
-- [ ] A last line without a newline is shown and ended with one. An empty line is shown
+- [x] A last line without a newline is shown and ended with one. An empty line is shown
       as just the prefix.
-- [ ] A line of 64 KiB is one line; one byte more gives two.
-- [ ] A line is shown while its process still runs.
-- [ ] When stdout is closed early, nothing keeps running.
+- [x] A line of 64 KiB is one line; one byte more gives two.
+- [x] A line is shown while its process still runs.
+- [x] When stdout is closed early, nothing keeps running.
 
 Input:
 
-- [ ] A listed Target that reads stdin gets neither input nor its end while it runs.
+- [x] A listed Target that reads stdin gets neither input nor its end while it runs.
 
 Failure and stopping:
 
-- [ ] When one listed Target exits with 3, the others are stopped, stderr has the failure
+- [x] When one listed Target exits with 3, the others are stopped, stderr has the failure
       line and then the stopping line, and notch exits 1.
-- [ ] When one exits 0, the others go on. When the last one fails there is no stopping line.
-- [ ] A listed Target whose `cwd` doesn't exist gives the `cannot run step` line, and the
+- [x] When one exits 0, the others go on. When the last one fails there is no stopping line.
+- [x] A listed Target whose `cwd` doesn't exist gives the `cannot run step` line, and the
       others are stopped.
-- [ ] After a failure, no further Step or Target starts.
-- [ ] A process that ignores the request is killed after the grace period, with its line. One
+- [x] After a failure, no further Step or Target starts.
+- [x] A process that ignores the request is killed after the grace period, with its line. One
       that ends within it is not, and its last output is shown.
-- [ ] A child process that a Step started is stopped too, also when its Shell already ended.
-- [ ] Ctrl-C stops everything, prints `notch: interrupted` and exits 130, also when the
+- [x] A child process that a Step started is stopped too, also when its Shell already ended.
+- [x] Ctrl-C stops everything, prints `notch: interrupted` and exits 130, also when the
       processes exit 0.
-- [ ] A second Ctrl-C kills at once. After a failure, a Ctrl-C kills at once and notch
+- [x] A second Ctrl-C kills at once. After a failure, a Ctrl-C kills at once and notch
       exits 1.
-- [ ] On Unix, SIGTERM to notch stops everything, and notch ends by SIGTERM.
-- [ ] Under `nohup`, SIGHUP to notch stops nothing.
+- [x] On Unix, SIGTERM to notch stops everything, and notch ends by SIGTERM.
+- [x] Under `nohup`, SIGHUP to notch stops nothing.
 
 Workspaces:
 
-- [ ] `parallel = ["api/dev", "web/dev"]` runs each in its own Project's folder, with
+- [x] `parallel = ["api/dev", "web/dev"]` runs each in its own Project's folder, with
       qualified names in every line.
-- [ ] Without a Workspace file it prints its message, runs nothing and exits 3, while
+- [x] Without a Workspace file it prints its message, runs nothing and exits 3, while
       other Targets of the Project still run.
 
 Existing behaviour:
 
-- [ ] Every earlier acceptance criterion of `notch run` still holds.
+- [x] Every earlier acceptance criterion of `notch run` still holds.
