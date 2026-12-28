@@ -63,6 +63,32 @@ Ctrl-C stops everything, and so does a failure of one of them. A target with `pa
 takes no arguments after `--`. [Spec 0011](docs/specs/0011-parallel-targets.md) has the
 exact rules.
 
+### Using more cores
+
+With `-j <n>`, any run can have up to `<n>` targets running at once, and `-j auto` allows
+one per processor core. A target with `parallel` counts as one, however many it lists.
+
+A run normally stops at the first failure. With `--keep-going`, it skips only the targets
+that depend on the failed one, and ends with a summary. Here `test` depends on `build`:
+
+```
+$ notch run -j 2 --keep-going lint test
+> lint: npm run lint
+> build: make
+build | error: expected ';'
+notch: target 'build' failed: step 1 exited with 2
+lint  | no problems found
+notch: failed: 'build'
+notch: skipped: 'test'
+```
+
+You can use each option without the other. With `-j`, every line a target prints gets
+its name in front, and targets can't read from the terminal.
+
+With `-j`, only `depends_on` gives an order: `notch run -j 4 clean build` may run both at
+once. When the order matters, use `notch run clean && notch run -j 4 build`.
+[Spec 0012](docs/specs/0012-parallel-runs.md) has the exact rules.
+
 ## Workspaces
 
 A workspace groups projects, in one git repository or in several cloned side by
