@@ -1,40 +1,529 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
-#include <cstdlib>
+#include <cstddef>
+#include <deque>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "notch/process.h"
+#include "notch/process_posix_support.h"
+#include "notch/process_support.h"
 
 namespace notch {
+namespace {
 
-struct ProcessGroup::Impl {};
+using Clock = std::chrono::steady_clock;
 
-ProcessGroup::ProcessGroup(std::chrono::milliseconds /*grace_period*/) {
-    throw StepStartError("not built yet");
+// How often a group whose Shell ended is checked for processes that still run:
+// nothing tells notch when those end.
+constexpr std::chrono::milliseconds kProbeInterval{5};
+
+constexpr std::size_t kReadSize = 64 * 1024;
+
+// The signals whose handling changes while a ProcessGroup lives.
+constexpr std::array<int, 6> kSignals = {SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGCHLD, SIGPIPE};
+
+// Where the signal handler writes the number of the signal, as one byte.
+std::atomic<int> signal_pipe{-1};
+static_assert(std::atomic<int>::is_always_lock_free, "the signal handler reads it");
+
+void writeSignal(int signal) {
+    const int old_errno = errno;
+    const auto byte = static_cast<unsigned char>(signal);
+    // When the pipe is full there is nothing better to do than to lose the signal.
+    [[maybe_unused]] const ssize_t written = write(signal_pipe.load(), &byte, 1);
+    errno = old_errno;
 }
 
-ProcessGroup::~ProcessGroup() = default;
+struct sigaction actionFor(void (*handler)(int)) {
+    struct sigaction action{};
+    action.sa_handler = handler;
+    action.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    sigemptyset(&action.sa_mask);
 
-ProcessGroup::StepId ProcessGroup::start(const Shell & /*shell*/, std::string_view /*step*/, const std::filesystem::path & /*cwd*/,
-                                         const std::map<std::string, std::string> & /*env*/) {
-    throw StepStartError("not built yet");
+    return action;
+}
+
+bool isIgnored(const struct sigaction &action) {
+    return (action.sa_flags & SA_SIGINFO) == 0 && action.sa_handler == SIG_IGN;
+}
+
+// Sends the signals of kSignals to a pipe for as long as it lives, except SIGPIPE,
+// which it ignores, and a SIGHUP that was ignored already. Then restores the
+// actions and the signal mask they had before.
+class SignalTakeover {
+public:
+    explicit SignalTakeover(int write_fd) {
+        signal_pipe = write_fd;
+
+        for (std::size_t i = 0; i < kSignals.size(); ++i) {
+            sigaction(kSignals[i], nullptr, &old_actions_[i]);
+            if (kSignals[i] == SIGHUP && isIgnored(old_actions_[i])) continue;
+
+            const struct sigaction action = actionFor(kSignals[i] == SIGPIPE ? SIG_IGN : writeSignal);
+            sigaction(kSignals[i], &action, nullptr);
+        }
+
+        // Whoever started notch may have left SIGCHLD blocked, and next relies on it.
+        sigset_t child_signal;
+        sigemptyset(&child_signal);
+        sigaddset(&child_signal, SIGCHLD);
+        sigprocmask(SIG_UNBLOCK, &child_signal, &old_mask_);
+    }
+
+    SignalTakeover(const SignalTakeover &) = delete;
+    SignalTakeover &operator=(const SignalTakeover &) = delete;
+
+    ~SignalTakeover() {
+        sigprocmask(SIG_SETMASK, &old_mask_, nullptr);
+        for (std::size_t i = 0; i < kSignals.size(); ++i) {
+            sigaction(kSignals[i], &old_actions_[i], nullptr);
+        }
+        signal_pipe = -1;
+    }
+
+    // Gives a forked child, in which every signal is blocked, the signal handling
+    // its Step starts with: that of notch before the takeover, but SIGINT and SIGQUIT
+    // at their default. Makes only async-signal-safe calls.
+    void restoreInChild() const {
+        const struct sigaction ignore = actionFor(SIG_IGN);
+        const struct sigaction by_default = actionFor(SIG_DFL);
+
+        for (std::size_t i = 0; i < kSignals.size(); ++i) {
+            const int signal = kSignals[i];
+            const bool stays_ignored = signal != SIGINT && signal != SIGQUIT && isIgnored(old_actions_[i]);
+
+            // A Ctrl-C that came before the child had its own process group was for
+            // notch, which got it too. Ignoring a signal discards a waiting one.
+            sigaction(signal, &ignore, nullptr);
+            if (!stays_ignored) {
+                sigaction(signal, &by_default, nullptr);
+            }
+        }
+
+        sigprocmask(SIG_SETMASK, &old_mask_, nullptr);
+    }
+
+private:
+    std::array<struct sigaction, kSignals.size()> old_actions_{};
+    sigset_t old_mask_{};
+};
+
+// Blocks every signal for as long as it lives.
+class BlockSignals {
+public:
+    BlockSignals() {
+        sigset_t all;
+        sigfillset(&all);
+        sigprocmask(SIG_SETMASK, &all, &old_);
+    }
+
+    BlockSignals(const BlockSignals &) = delete;
+    BlockSignals &operator=(const BlockSignals &) = delete;
+
+    ~BlockSignals() { sigprocmask(SIG_SETMASK, &old_, nullptr); }
+
+private:
+    sigset_t old_{};
+};
+
+// Makes reads and writes on fd return instead of wait. Throws StepStartError when
+// that can't be done.
+void setNonBlocking(const FileDescriptor &fd) {
+    const int flags = fcntl(fd.get(), F_GETFL);
+    if (flags < 0 || fcntl(fd.get(), F_SETFL, flags | O_NONBLOCK) != 0) {
+        throw StepStartError("cannot set up a pipe: " + errorText(errno));
+    }
+}
+
+// The pipe for signals. Throws StepStartError when it can't be made.
+Pipe makeSignalPipe() {
+    Pipe pipe = makePipe();
+    setNonBlocking(pipe.read_end);
+    setNonBlocking(pipe.write_end);
+
+    return pipe;
+}
+
+// Reads at most size bytes of what is in the pipe fd now, and closes fd when it
+// won't give any more. Returns nothing when the pipe is empty.
+std::string readAvailable(FileDescriptor &fd, std::size_t size) {
+    std::string bytes(size, '\0');
+
+    ssize_t count;
+    do {
+        count = read(fd.get(), bytes.data(), bytes.size());
+    } while (count < 0 && errno == EINTR);
+
+    if (count == 0 || (count < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+        fd.close();
+    }
+    bytes.resize(count > 0 ? static_cast<std::size_t>(count) : 0);
+
+    return bytes;
+}
+
+// How a Shell ended, from what waitid says about it.
+StepResult resultOf(const siginfo_t &info) {
+    if (info.si_code == CLD_EXITED) return {StepResult::End::kExited, info.si_status & 0xff};
+    if (info.si_status == SIGINT) return {StepResult::End::kInterrupted, 0};
+
+    return {StepResult::End::kSignaled, info.si_status};
+}
+
+// A started Step. Its Shell's process id is also the id of its process group.
+struct Step {
+    pid_t pid;
+    FileDescriptor input;  // the write end of its stdin, only kept open
+    FileDescriptor out;
+    FileDescriptor err;
+    bool ended = false;   // its Shell ended
+    bool reaped = false;  // and was waited for, so the system may use its id again
+    bool gone = false;    // nothing in its process group is left to wait for
+};
+
+}  // namespace
+
+struct ProcessGroup::Impl {
+    enum class Phase {
+        kRunning,
+        kAsked,
+        kKilled,
+        kFinished,
+    };
+
+    explicit Impl(std::chrono::milliseconds grace)
+        : grace_period(grace), signals(makeSignalPipe()), takeover(std::in_place, signals.write_end.get()) {}
+
+    // Puts the signals that came in into caught, except SIGCHLD, which only has to
+    // wake poll.
+    void readSignals() {
+        while (true) {
+            const std::string bytes = readAvailable(signals.read_end, 256);
+            if (bytes.empty()) return;
+
+            for (const char byte : bytes) {
+                if (byte != SIGCHLD) {
+                    caught.push_back(byte);
+                }
+            }
+        }
+    }
+
+    // Gives at most size bytes that a stream of Step id holds as an event.
+    void readOutput(StepId id, OutputStream stream, std::size_t size) {
+        FileDescriptor &fd = stream == OutputStream::kOut ? steps[id].out : steps[id].err;
+        if (fd.get() < 0) return;
+
+        std::string bytes = readAvailable(fd, size);
+        if (!bytes.empty()) {
+            events.push_back(Output{id, stream, std::move(bytes)});
+        }
+    }
+
+    // Gives everything both streams of Step id hold at this moment. What a process
+    // goes on writing meanwhile is left, so this always ends.
+    void drain(StepId id) {
+        for (const OutputStream stream : {OutputStream::kOut, OutputStream::kErr}) {
+            const FileDescriptor &fd = stream == OutputStream::kOut ? steps[id].out : steps[id].err;
+            int size = 0;
+            if (fd.get() < 0 || ioctl(fd.get(), FIONREAD, &size) != 0 || size <= 0) continue;
+
+            readOutput(id, stream, static_cast<std::size_t>(size));
+        }
+    }
+
+    // Gives Ended when the Shell of Step id ended, after what it wrote. Leaves the
+    // Shell unreaped: until the stop its id has to stay that of the process group.
+    void checkShell(StepId id) {
+        Step &step = steps[id];
+        if (step.ended) return;
+
+        siginfo_t info{};
+        int result;
+        do {
+            result = waitid(P_PID, static_cast<id_t>(step.pid), &info, WEXITED | WNOHANG | WNOWAIT);
+        } while (result != 0 && errno == EINTR);
+        if (result == 0 && info.si_pid == 0) return;
+
+        step.ended = true;
+        drain(id);
+        if (result == 0) {
+            events.push_back(Ended{id, resultOf(info)});
+        } else {
+            // Something else in notch waited for it, so how it ended isn't known.
+            step.reaped = true;
+            events.push_back(Ended{id, {StepResult::End::kExited, 1}});
+        }
+    }
+
+    // During a stop: reaps the Shell of step once it ended, and notes whether
+    // anything in its process group is left to wait for.
+    void settle(Step &step) const {
+        if (!step.ended || step.gone) return;
+
+        if (!step.reaped) {
+            if (phase == Phase::kKilled) {
+                // For a process that was being started while the first one was sent.
+                kill(-step.pid, SIGKILL);
+            }
+            reap(step);
+        }
+
+        // Killed processes aren't waited for: in a container maybe nobody reaps
+        // them, and then the group never gets empty. Failing with EPERM also means that
+        // nothing runs: macOS gives that for zombies.
+        step.gone = phase == Phase::kKilled || kill(-step.pid, 0) != 0;
+    }
+
+    static void reap(Step &step) {
+        while (waitpid(step.pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
+        step.ended = true;
+        step.reaped = true;
+    }
+
+    // Sends signal to every process group that may have processes left.
+    void signalAll(int signal) const {
+        for (const Step &step : steps) {
+            if (!step.gone) {
+                kill(-step.pid, signal);
+            }
+        }
+    }
+
+    void killAll() {
+        if (phase == Phase::kKilled || phase == Phase::kFinished) return;
+
+        signalAll(SIGKILL);
+        phase = Phase::kKilled;
+    }
+
+    // Brings the stop further: kills what is left when the grace period is over, and
+    // finishes when nothing is left.
+    void continueStop() {
+        for (Step &step : steps) {
+            settle(step);
+        }
+
+        if (phase == Phase::kAsked && Clock::now() >= deadline) {
+            for (StepId id = 0; id < steps.size(); ++id) {
+                if (!steps[id].gone) {
+                    events.push_back(Killed{id});
+                }
+            }
+            killAll();
+            for (Step &step : steps) {
+                settle(step);
+            }
+        }
+
+        if (!std::all_of(steps.begin(), steps.end(), [](const Step &step) { return step.gone; })) return;
+
+        // Not until the end of each stream: a process that left its group may hold
+        // it open.
+        for (StepId id = 0; id < steps.size(); ++id) {
+            drain(id);
+        }
+        phase = Phase::kFinished;
+    }
+
+    // Takes in everything that happened, without waiting.
+    void update() {
+        readSignals();
+        for (StepId id = 0; id < steps.size(); ++id) {
+            readOutput(id, OutputStream::kOut, kReadSize);
+            readOutput(id, OutputStream::kErr, kReadSize);
+            checkShell(id);
+        }
+
+        if (phase == Phase::kAsked || phase == Phase::kKilled) {
+            continueStop();
+        }
+    }
+
+    // How long poll may wait, in milliseconds; -1 is until something happens.
+    int pollTimeout() const {
+        if (phase != Phase::kAsked) return -1;
+
+        const bool probes = std::any_of(steps.begin(), steps.end(), [](const Step &step) { return step.ended && !step.gone; });
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+        const std::chrono::milliseconds longest = probes ? kProbeInterval : std::chrono::minutes(1);
+
+        return static_cast<int>(std::clamp(left, std::chrono::milliseconds(0), longest).count());
+    }
+
+    // Waits until update may have something to do. A failing poll only makes that
+    // sooner.
+    void wait() const {
+        std::vector<pollfd> polled = {{signals.read_end.get(), POLLIN, 0}};
+        for (const Step &step : steps) {
+            // poll skips an entry whose descriptor is negative, but macOS counts it.
+            for (const int fd : {step.out.get(), step.err.get()}) {
+                if (fd >= 0) {
+                    polled.push_back({fd, POLLIN, 0});
+                }
+            }
+        }
+
+        poll(polled.data(), static_cast<nfds_t>(polled.size()), pollTimeout());
+    }
+
+    const std::chrono::milliseconds grace_period;
+    Pipe signals;
+    std::optional<SignalTakeover> takeover;  // empty once the signal handling is restored
+    std::vector<Step> steps;                 // by StepId
+    std::deque<int> caught;                  // signals to report, oldest first
+    std::deque<Event> events;                // what else to report, oldest first
+    Phase phase = Phase::kRunning;
+    Clock::time_point deadline{};  // the end of the grace period, once asked
+    int end_signal = SIGTERM;      // the signal behind the last EndRequested
+};
+
+ProcessGroup::ProcessGroup(std::chrono::milliseconds grace_period)
+    : impl_(std::make_unique<Impl>(grace_period)) {
+}
+
+ProcessGroup::~ProcessGroup() {
+    impl_->killAll();
+    for (Step &step : impl_->steps) {
+        if (!step.reaped) {
+            Impl::reap(step);
+        }
+    }
+
+    impl_->takeover.reset();
+    impl_->readSignals();
+    for (const int signal : impl_->caught) {
+        raise(signal);
+    }
+}
+
+ProcessGroup::StepId ProcessGroup::start(const Shell &shell, std::string_view step, const std::filesystem::path &cwd,
+                                         const std::map<std::string, std::string> &env) {
+    // Everything the child needs is built here, so it doesn't allocate.
+    std::vector<std::string> arguments = {shell.program.string(), "-c", std::string(step)};
+    std::vector<char *> argv = pointersTo(arguments);
+    std::vector<std::string> environment = mergeEnvironment(ownEnvironment(), env, false);
+    std::vector<char *> envp = pointersTo(environment);
+    const std::string folder = cwd.string();
+
+    // Each Step has its own stdin: a program that makes its stdin non-blocking
+    // would otherwise change that of the others.
+    Pipe in_pipe = makePipe();
+    Pipe out_pipe = makePipe();
+    Pipe err_pipe = makePipe();
+    Pipe report = makePipe();
+    setNonBlocking(out_pipe.read_end);
+    setNonBlocking(err_pipe.read_end);
+
+    // Nothing may throw between the fork and keeping the Step.
+    impl_->steps.reserve(impl_->steps.size() + 1);
+
+    pid_t pid;
+    int fork_error;
+    {
+        // A signal between the fork and restoreInChild would run notch's handler in the
+        // child, which writes to notch's pipe: one Ctrl-C would then count twice.
+        const BlockSignals block_signals;
+
+        pid = fork();
+        fork_error = errno;
+        if (pid == 0) {
+            setpgid(0, 0);
+            impl_->takeover->restoreInChild();
+
+            const int report_fd = report.write_end.get();
+            redirect(in_pipe.read_end.get(), STDIN_FILENO, report_fd);
+            redirect(out_pipe.write_end.get(), STDOUT_FILENO, report_fd);
+            redirect(err_pipe.write_end.get(), STDERR_FILENO, report_fd);
+            execChild(folder.c_str(), argv.data(), envp.data(), report_fd);
+        }
+    }
+    if (pid < 0) throw StepStartError("cannot start a process: " + errorText(fork_error));
+
+    // The child does this too. Whoever is first, the group is there from here on.
+    setpgid(pid, pid);
+    report.write_end.close();
+
+    ChildError failure{};
+    if (readChildError(report.read_end.get(), failure)) {
+        waitFor(pid, "the step");
+        throw startError(failure, arguments[0], folder);
+    }
+
+    impl_->steps.push_back({pid, std::move(in_pipe.write_end), std::move(out_pipe.read_end), std::move(err_pipe.read_end)});
+
+    return impl_->steps.size() - 1;
 }
 
 std::optional<ProcessGroup::Event> ProcessGroup::next() {
-    return std::nullopt;
+    while (true) {
+        if (!impl_->caught.empty()) {
+            const int signal = impl_->caught.front();
+            impl_->caught.pop_front();
+            if (signal == SIGINT) return Interrupted{};
+
+            impl_->end_signal = signal;
+            return EndRequested{};
+        }
+
+        if (!impl_->events.empty()) {
+            Event event = std::move(impl_->events.front());
+            impl_->events.pop_front();
+            return event;
+        }
+
+        if (impl_->phase == Impl::Phase::kFinished) return std::nullopt;
+
+        impl_->update();
+        if (impl_->caught.empty() && impl_->events.empty() && impl_->phase != Impl::Phase::kFinished) {
+            impl_->wait();
+        }
+    }
 }
 
-void ProcessGroup::askToStop(StopRequest /*request*/) {
+void ProcessGroup::askToStop(StopRequest request) {
+    if (impl_->phase != Impl::Phase::kRunning) return;
+
+    impl_->signalAll(request == StopRequest::kInterrupt ? SIGINT : SIGTERM);
+    impl_->deadline = Clock::now() + impl_->grace_period;
+    impl_->phase = Impl::Phase::kAsked;
 }
 
 void ProcessGroup::killAll() {
+    impl_->killAll();
 }
 
 void ProcessGroup::endNotch() {
-    std::abort();
+    const int signal = impl_->end_signal;
+    const struct sigaction by_default = actionFor(SIG_DFL);
+    sigaction(signal, &by_default, nullptr);
+
+    sigset_t unblocked;
+    sigemptyset(&unblocked);
+    sigaddset(&unblocked, signal);
+    sigprocmask(SIG_UNBLOCK, &unblocked, nullptr);
+
+    raise(signal);
+    _exit(128 + signal);  // never reached: the signal ends notch
 }
 
 }  // namespace notch
