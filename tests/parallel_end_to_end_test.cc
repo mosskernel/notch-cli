@@ -1,10 +1,13 @@
-// End-to-end tests of Parallel Targets, through the notch binary on real
-// folders. On Unix they also send signals to it, as a terminal or a supervisor
-// does. The Steps use sh syntax, so nothing runs here when the Shell is cmd.exe.
+// End-to-end tests of Parallel Targets and of runs with -j and --keep-going, through
+// the notch binary on real folders. On Unix they also send signals to it, as a
+// terminal or a supervisor does. The Steps use sh syntax, so nothing runs here when
+// the Shell is cmd.exe.
 
 #ifndef _WIN32
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -28,6 +31,10 @@
 #include "notch/process.h"
 #include "test_support.h"
 
+#ifdef __linux__
+#include "affinity_test_support.h"
+#endif
+
 namespace notch {
 namespace {
 
@@ -50,9 +57,38 @@ std::string target(const std::string &name, const std::string &step, const std::
     return "[targets." + name + "]\ncommand = '''" + step + "'''\n" + more;
 }
 
+// The table of a Target with several Steps, given as a TOML array.
+std::string targetWithSteps(const std::string &name, const std::string &steps, const std::string &more = "") {
+    return "[targets." + name + "]\ncommand = [" + steps + "]\n" + more;
+}
+
+// The line of a table that gives a Target its Dependencies. entries is the list as TOML.
+std::string needs(const std::string &entries) {
+    return "depends_on = [" + entries + "]\n";
+}
+
 // The table of the Parallel Target dev. entries is the list as TOML.
 std::string dev(const std::string &entries, const std::string &more = "") {
     return "[targets.dev]\nparallel = [" + entries + "]\n" + more;
+}
+
+// A Step that runs for a minute, unless it is stopped.
+const std::string kIdle = "n=0; while [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done";
+
+// A Step that ends once file exists, or fails when that takes too long.
+std::string waitFor(const std::string &file) {
+    return "n=0; while [ ! -f " + file + " ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; [ -f " + file + " ]";
+}
+
+// A Step that ends once notch wrote a failure line, or fails when that takes too long.
+// Doesn't match its own echo line, which starts with '>'.
+const std::string kWaitForAFailure = "n=0; until grep -q '^notch: target ' err.txt; do [ $n -lt 400 ] || exit 9; sleep 0.05; n=$((n+1)); done";
+
+// Lets a Target take part in counting how many run at once, in counts.txt. Give each
+// one its own name. With a partner, it waits until that one runs too.
+std::string counted(const std::string &name, const std::string &partner = "") {
+    const std::string meet = partner.empty() ? "" : "touch in." + name + "; " + waitFor("in." + partner) + " || exit 9; ";
+    return "touch run." + name + "; " + meet + "sleep 0.2; set -- run.*; echo $# >> counts.txt; rm run." + name;
 }
 
 // The lines of text that start with prefix, without it.
@@ -110,6 +146,27 @@ protected:
 
     // What notch itself wrote, besides the echo lines.
     std::vector<std::string> notices() const { return linesAfter(err(), "notch: "); }
+
+    // The names of the Targets whose Steps were echoed, one for each Step, in order.
+    std::vector<std::string> echoedNames() const {
+        std::vector<std::string> names;
+        for (const std::string &line : linesAfter(err(), "> ")) {
+            names.push_back(line.substr(0, line.find(':')));
+        }
+
+        return names;
+    }
+
+    // The highest number in counts.txt, or 0 when there is none.
+    int highestCount() const {
+        std::istringstream counts(read("counts.txt"));
+        int highest = 0;
+        for (int count = 0; counts >> count;) {
+            highest = std::max(highest, count);
+        }
+
+        return highest;
+    }
 
     inline static const std::string kNotch = "\"" + std::string(NOTCH_BINARY) + "\" ";
 
@@ -232,14 +289,413 @@ TEST_F(ParallelEndToEndTest, WithoutAWorkspaceFileOnlyTheParallelTargetIsRefused
     EXPECT_TRUE(exists("own.txt"));
 }
 
+// Order with Jobs
+
+TEST_F(ParallelEndToEndTest, IndependentTargetsRunAtTheSameTimeWithJobs) {
+    dir_.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\", \"lib\"]\n");
+    dir_.write("app/notch.toml", projectFile("app", target("test", "echo > ../app.txt; cd ..; " + waitFor("lib.txt")) +
+                                                            target("other", "echo > ../lib.txt; cd ..; " + waitFor("app.txt")) +
+                                                            target("all", "echo > ../all.txt", needs("\"test\", \"other\""))));
+    dir_.write("lib/notch.toml", projectFile("lib", target("test", "echo > ../lib.txt; cd ..; " + waitFor("app.txt"))));
+
+    for (const std::string args : {"run -j 2 all", "run -j 2 test other", "run -j 2 --all test"}) {
+        const int code = runBinary(args, "app");
+
+        EXPECT_EQ(code, kExitOk) << args << '\n'
+                                 << err();
+        EXPECT_EQ(notices(), Lines{}) << args;
+        std::filesystem::remove(dir_.path() / "app.txt");
+        std::filesystem::remove(dir_.path() / "lib.txt");
+    }
+    EXPECT_TRUE(exists("all.txt"));
+}
+
+TEST_F(ParallelEndToEndTest, NoMoreTargetsRunAtOnceThanThereAreJobs) {
+    writeProject(target("a", counted("a", "b")) + target("b", counted("b", "a")) + target("c", counted("c", "d")) + target("d", counted("d", "c")));
+
+    const int code = runBinary("run -j 2 a b c d");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    EXPECT_EQ(highestCount(), 2);
+    EXPECT_EQ(echoedNames(), (Lines{"a", "b", "c", "d"}));
+}
+
+TEST_F(ParallelEndToEndTest, WithOneJobTargetsRunOneByOneInRunOrder) {
+    writeProject(target("a", counted("a")) + target("b", counted("b"), needs("\"c\"")) + target("c", counted("c")));
+
+    const int code = runBinary("run -j 1 b a");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    EXPECT_EQ(highestCount(), 1);
+    EXPECT_EQ(echoedNames(), (Lines{"c", "b", "a"}));
+}
+
+TEST_F(ParallelEndToEndTest, ThereMayBeMoreJobsThanTargets) {
+    writeProject(target("a", "touch a.txt") + target("b", "touch b.txt"));
+
+    const int code = runBinary("run -j 8 a b");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    EXPECT_TRUE(exists("a.txt"));
+    EXPECT_TRUE(exists("b.txt"));
+}
+
+#ifdef __linux__
+TEST_F(ParallelEndToEndTest, AutoGivesOneJobForEachProcessorThatNotchMayRunOn) {
+    // notch inherits the affinity of the thread that starts it.
+    ScopedAffinity affinity;
+    if (!affinity.ok() || affinity.size() < 2) GTEST_SKIP() << "needs two processors";
+
+    writeProject(
+            target("a", counted("a", "b")) + target("b", counted("b", "a")) + target("c", counted("c", "d")) + target("d", counted("d", "c")) +
+            target("e", counted("e")) + target("f", counted("f")));
+
+    ASSERT_TRUE(affinity.limitTo(2));
+    EXPECT_EQ(runBinary("run -j auto a b c d"), kExitOk) << err();
+    EXPECT_EQ(highestCount(), 2);
+
+    std::filesystem::remove(dir_.path() / "counts.txt");
+    ASSERT_TRUE(affinity.limitTo(1));
+    EXPECT_EQ(runBinary("run -j auto e f"), kExitOk) << err();
+    EXPECT_EQ(highestCount(), 1);
+}
+#endif
+
+TEST_F(ParallelEndToEndTest, AFreedJobGoesToTheFirstReadyTargetInRunOrder) {
+    // When quick ends, after and last are both ready.
+    writeProject(
+            target("slow", waitFor("last.txt")) + target("quick", "echo") + target("after", "echo", needs("\"quick\"")) +
+            target("last", "touch last.txt"));
+
+    const int code = runBinary("run -j 2 slow after last");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    EXPECT_EQ(echoedNames(), (Lines{"slow", "quick", "after", "last"}));
+}
+
+TEST_F(ParallelEndToEndTest, ATargetWaitsForItsDependenciesAlsoInAnotherProject) {
+    dir_.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    dir_.write("app/notch.toml", projectFile("app", target("generate", "sleep 0.2; touch generated.txt") +
+                                                            target("build", "[ -f generated.txt ] && [ -f ../core/built.txt ]", needs("\"generate\", \"core/build\""))));
+    dir_.write("core/notch.toml", projectFile("core", targetWithSteps("build", "\"sleep 0.3\", \"touch built.txt\"")));
+
+    const int code = runBinary("run -j 8 --all build", "app");
+
+    EXPECT_EQ(code, kExitOk) << err();
+}
+
+TEST_F(ParallelEndToEndTest, ADiamondRunsItsSidesTogetherAndItsBaseOnce) {
+    writeProject(
+            target("d", "sleep 0.1; echo d >> d.txt") +
+            target("b", "[ -f d.txt ] || exit 1; touch b.txt; " + waitFor("c.txt") + " && touch b.done", needs("\"d\"")) +
+            target("c", "[ -f d.txt ] || exit 1; touch c.txt; " + waitFor("b.txt") + " && touch c.done", needs("\"d\"")) +
+            target("a", "[ -f b.done ] && [ -f c.done ]", needs("\"b\", \"c\"")));
+
+    const int code = runBinary("run -j 2 a");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    EXPECT_EQ(read("d.txt"), "d\n");
+    EXPECT_EQ(echoedNames(), (Lines{"d", "b", "c", "a"}));
+}
+
+TEST_F(ParallelEndToEndTest, ATargetKeepsItsJobBetweenItsSteps) {
+    writeProject(targetWithSteps("a", "\"echo one >> order.txt\", \"echo two >> order.txt\"") + target("b", "echo b >> order.txt"));
+
+    const int code = runBinary("run -j 1 a b");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    EXPECT_EQ(read("order.txt"), "one\ntwo\nb\n");
+}
+
+TEST_F(ParallelEndToEndTest, WithJobsTheTargetArgumentsGoToTheLastStepOfTheNamedTargetOnly) {
+    writeProject(target("build", "echo build") + targetWithSteps("test", "\"echo first\", \"echo last\"", needs("\"build\"")));
+
+    const int code = runBinary("run -j 2 test -- x");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    EXPECT_EQ(out(), "build | build\ntest  | first\ntest  | last x\n");
+}
+
+// Parallel Targets with Jobs
+
+TEST_F(ParallelEndToEndTest, AParallelTargetStartsAsAWholeWithOneJob) {
+    writeProject(
+            target("a", "touch a.txt; " + waitFor("b.txt") + " && " + waitFor("c.txt")) +
+            target("b", "touch b.txt; " + waitFor("a.txt") + " && " + waitFor("c.txt")) +
+            target("c", "touch c.txt; " + waitFor("a.txt") + " && " + waitFor("b.txt")) + dev("\"a\", \"b\", \"c\""));
+
+    const int code = runBinary("run -j 1 dev");
+
+    EXPECT_EQ(code, kExitOk) << err();
+}
+
+TEST_F(ParallelEndToEndTest, WithTwoJobsAParallelTargetRunsNextToOneOtherAndAThirdWaits) {
+    // The list only ends after the third started, so that one needs the Job of other.
+    writeProject(
+            target("a", "touch a.txt; " + waitFor("other.txt") + " && " + waitFor("third.txt")) +
+            target("b", "touch b.txt; " + waitFor("other.txt") + " && " + waitFor("third.txt")) + dev("\"a\", \"b\"") +
+            target("other", "touch other.txt; " + waitFor("a.txt") + " && " + waitFor("b.txt") + " && sleep 0.2 && touch other.done") +
+            target("third", "touch third.txt; [ -f other.done ]"));
+
+    const int code = runBinary("run -j 2 dev other third");
+
+    EXPECT_EQ(code, kExitOk) << err();
+}
+
+TEST_F(ParallelEndToEndTest, WithJobsAParallelTargetWaitsForTheDependenciesOfAllItStarts) {
+    writeProject(
+            target("own", "sleep 0.1; touch own.txt") + target("build", "sleep 0.3; touch built.txt") +
+            target("a", "[ -f own.txt ] && [ -f built.txt ]") + target("b", "[ -f own.txt ] && [ -f built.txt ]", needs("\"build\"")) +
+            dev("\"a\", \"b\"", needs("\"own\"")));
+
+    const int code = runBinary("run -j 8 dev");
+
+    EXPECT_EQ(code, kExitOk) << err();
+}
+
+TEST_F(ParallelEndToEndTest, WhatDependsOnAListedTargetStartsWhileTheOthersRunAndWhatDependsOnTheListAfterAll) {
+    writeProject(
+            target("a", "touch a.done") + target("b", waitFor("after_a.txt") + " && sleep 0.2 && touch b.done") + dev("\"a\", \"b\"") +
+            target("after_dev", "[ -f a.done ] && [ -f b.done ]", needs("\"dev\"")) +
+            target("after_a", "[ -f a.done ] && touch after_a.txt", needs("\"a\"")));
+
+    const int code = runBinary("run -j 2 after_dev after_a");
+
+    EXPECT_EQ(code, kExitOk) << err();
+}
+
+TEST_F(ParallelEndToEndTest, AListedTargetThatIsNamedFirstRunsOnceAndWhatDependsOnTheListWaitsForIt) {
+    writeProject(
+            target("a", waitFor("b.txt") + " && sleep 0.2 && echo ran >> a.txt") + target("b", "touch b.txt") + dev("\"a\", \"b\"") +
+            target("after", "[ -f a.txt ]", needs("\"dev\"")));
+
+    const int code = runBinary("run -j 4 a after");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    EXPECT_EQ(read("a.txt"), "ran\n");
+    EXPECT_EQ(echoedNames(), (Lines{"a", "b", "after"}));
+}
+
+TEST_F(ParallelEndToEndTest, WithJobsAParallelTargetWithNothingLeftToRunTakesNoJob) {
+    writeProject(target("a", "echo ran >> a.txt") + dev("\"a\"") + target("after", "touch after.txt", needs("\"dev\"")));
+
+    EXPECT_EQ(runBinary("run -j 1 a dev after"), kExitOk) << err();
+
+    EXPECT_EQ(read("a.txt"), "ran\n");
+    EXPECT_TRUE(exists("after.txt"));
+}
+
+// Output and input with Jobs
+
+TEST_F(ParallelEndToEndTest, WithJobsEveryNameIsPaddedToTheLongestInTheRunOrder) {
+    writeProject(
+            target("a", "echo out; echo err >&2") + target("longest", "echo page") + target("mid", "echo mid", needs("\"dev\"")) +
+            dev("\"longest\""));
+
+    const int code = runBinary("run -j 1 a mid");
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(out(), "a       | out\nlongest | page\nmid     | mid\n");
+    EXPECT_EQ(err(), "> a: echo out; echo err >&2\na       | err\n> longest: echo page\n> mid: echo mid\n");
+
+    EXPECT_EQ(runBinary("run -j 1 a"), kExitOk);
+    EXPECT_EQ(out(), "a | out\n");
+}
+
+TEST_F(ParallelEndToEndTest, WithJobsARunThatUsesTheWorkspaceQualifiesEveryName) {
+    dir_.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    dir_.write("app/notch.toml", projectFile("app", target("lint", "echo app") + target("test", "echo test; exit 3", needs("\"lint\", \"core/lint\""))));
+    dir_.write("core/notch.toml", projectFile("core", target("lint", "echo core")));
+
+    const int code = runBinary("run -j 1 test", "app");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(out(), "app/lint  | app\ncore/lint | core\napp/test  | test\n");
+    EXPECT_EQ(echoedNames(), (Lines{"app/lint", "core/lint", "app/test"}));
+    EXPECT_EQ(notices(), Lines{"target 'app/test' failed: step 1 exited with 3"});
+}
+
+TEST_F(ParallelEndToEndTest, WithJobsAStepGetsNeitherInputNorItsEnd) {
+    writeProject(
+            target("reader", "touch reading.txt; read -r line; echo returned") +
+            target("other", waitFor("reading.txt") + "; sleep 0.3; exit 1"));
+
+    const int code = runLine("echo hi | " + kNotch + "run -j 2 reader other > out.txt 2> err.txt");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(out(), "");
+}
+
+// Failure with Jobs
+
+TEST_F(ParallelEndToEndTest, WithJobsAFailureStopsTheRunningTargetAndStartsNoOther) {
+    writeProject(
+            target("bad", waitFor("ready.txt") + "; exit 3") + target("running", "echo > ready.txt; " + kIdle) +
+            target("third", "touch third.txt"));
+
+    const int code = runBinary("run -j 2 bad running third");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_FALSE(exists("third.txt"));
+    Lines expected = {"target 'bad' failed: step 1 exited with 3", "stopping 'running'"};
+#ifdef _WIN32
+    // As in AFailureStopsTheOthersAndExits1.
+    if (notices().size() > expected.size()) {
+        expected.push_back("killed 'running': still running after 5 seconds");
+    }
+#endif
+    EXPECT_EQ(notices(), expected);
+}
+
+// Names a test after its options, such as "WithJobs4".
+std::string nameOfOptions(const ::testing::TestParamInfo<const char *> &tested) {
+    const std::string options = tested.param;
+    return options.empty() ? "WithoutJobs" : "WithJobs" + options.substr(options.find(' ') + 1);
+}
+
+// Going on after a failure, with and without Jobs. The parameter is the options.
+class KeepGoingEndToEndTest : public ParallelEndToEndTest, public ::testing::WithParamInterface<const char *> {
+protected:
+    // Runs notch with the options and names.
+    int runKeepGoing(const std::string &names, const std::filesystem::path &folder = {}) const {
+        return runBinary("run --keep-going " + std::string(GetParam()) + " " + names, folder);
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(Jobs, KeepGoingEndToEndTest, ::testing::Values("", "-j 1", "-j 4"), nameOfOptions);
+
+TEST_P(KeepGoingEndToEndTest, OnlyWhatDependsOnTheFailureIsSkipped) {
+    writeProject(
+            target("a", "exit 3") + target("b", "touch never.txt", needs("\"a\"")) + target("c", "touch never.txt", needs("\"b\"")) +
+            target("d", "touch d.txt"));
+
+    const int code = runKeepGoing("c d");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(notices(), (Lines{"target 'a' failed: step 1 exited with 3", "failed: 'a'", "skipped: 'b', 'c'"}));
+    EXPECT_FALSE(exists("never.txt"));
+    EXPECT_TRUE(exists("d.txt"));
+}
+
+TEST_P(KeepGoingEndToEndTest, TwoFailuresGiveTwoLinesAndOneSummaryWithoutSkippedTargets) {
+    writeProject(target("a", "exit 3") + target("b", kWaitForAFailure + "; exit 4") + target("c", "touch c.txt"));
+
+    const int code = runKeepGoing("a b c");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(notices(), (Lines{"target 'a' failed: step 1 exited with 3", "target 'b' failed: step 1 exited with 4", "failed: 'a', 'b'"}));
+    EXPECT_TRUE(err().ends_with("\nnotch: failed: 'a', 'b'\n")) << err();
+    EXPECT_TRUE(exists("c.txt"));
+}
+
+TEST_P(KeepGoingEndToEndTest, WithoutAFailureThereIsNoSummary) {
+    writeProject(target("a", "touch a.txt") + target("b", "touch b.txt", needs("\"a\"")));
+
+    const int code = runKeepGoing("b");
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(notices(), Lines{});
+    EXPECT_TRUE(exists("b.txt"));
+}
+
+TEST_P(KeepGoingEndToEndTest, AMissingCwdIsAFailure) {
+    writeProject(target("a", "echo", "cwd = \"missing\"\n") + target("b", "touch b.txt"));
+
+    const int code = runKeepGoing("a b");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    ASSERT_EQ(notices().size(), 2U) << err();
+    EXPECT_TRUE(notices().front().starts_with("target 'a' failed: cannot run step 1: ")) << err();
+    EXPECT_EQ(notices().back(), "failed: 'a'");
+    EXPECT_TRUE(exists("b.txt"));
+}
+
+TEST_P(KeepGoingEndToEndTest, AfterAFailedStepTheNextStepsOfThatTargetDoNotRun) {
+    writeProject(targetWithSteps("a", "\"exit 3\", \"touch never.txt\"") + target("b", "touch b.txt"));
+
+    const int code = runKeepGoing("a b");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(notices(), (Lines{"target 'a' failed: step 1 exited with 3", "failed: 'a'"}));
+    EXPECT_FALSE(exists("never.txt"));
+    EXPECT_TRUE(exists("b.txt"));
+}
+
+TEST_P(KeepGoingEndToEndTest, TheOthersInAListEndNormallyAndOnlyTheListedTargetIsNamed) {
+    writeProject(
+            target("a", waitFor("b.started") + "; exit 3") + target("b", "touch b.started; " + kWaitForAFailure + "; touch b.txt") +
+            dev("\"a\", \"b\"") + target("after_dev", "touch never.txt", needs("\"dev\"")) +
+            target("after_b", "touch after_b.txt", needs("\"b\"")) + target("other", "touch other.txt"));
+
+    const int code = runKeepGoing("after_dev after_b other");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(notices(), (Lines{"target 'a' failed: step 1 exited with 3", "failed: 'a'", "skipped: 'after_dev'"}));
+    EXPECT_FALSE(exists("never.txt"));
+    EXPECT_TRUE(exists("b.txt"));
+    EXPECT_TRUE(exists("after_b.txt"));
+    EXPECT_TRUE(exists("other.txt"));
+}
+
+TEST_P(KeepGoingEndToEndTest, AFailedDependencyOfOneListedTargetSkipsTheWholeList) {
+    writeProject(
+            target("build", "exit 3") + target("a", "touch never.txt") + target("b", "touch never.txt", needs("\"build\"")) +
+            dev("\"a\", \"b\""));
+
+    const int code = runKeepGoing("dev");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(notices(), (Lines{"target 'build' failed: step 1 exited with 3", "failed: 'build'", "skipped: 'dev'"}));
+    EXPECT_FALSE(exists("never.txt"));
+}
+
+TEST_P(KeepGoingEndToEndTest, SkippingGoesOnThroughAParallelTargetWithNothingLeftToRun) {
+    writeProject(
+            target("a", "touch a.txt") + target("build", "exit 3") + dev("\"a\"", needs("\"build\"")) +
+            target("after", "touch never.txt", needs("\"dev\"")) + target("last", "touch never.txt", needs("\"after\"")));
+
+    const int code = runKeepGoing("a last");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(notices(), (Lines{"target 'build' failed: step 1 exited with 3", "failed: 'build'", "skipped: 'dev', 'after', 'last'"}));
+    EXPECT_TRUE(exists("a.txt"));
+    EXPECT_FALSE(exists("never.txt"));
+}
+
+TEST_P(KeepGoingEndToEndTest, TheSummaryNamesTargetsOfAllProjectsInRunOrder) {
+    dir_.write("notch-workspace.toml", "[workspace]\nmembers = [\"core\", \"web\", \"app\"]\n");
+    dir_.write("core/notch.toml", projectFile("core", target("build", "exit 2") + target("test", "touch ../never.txt", needs("\"build\""))));
+    dir_.write("web/notch.toml", projectFile("web", target("test", "touch ../web.txt")));
+    dir_.write("app/notch.toml", projectFile("app", target("test", "touch ../never.txt", needs("\"core/build\""))));
+
+    const int code = runKeepGoing("--all test", "app");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(notices(), (Lines{"target 'core/build' failed: step 1 exited with 2", "failed: 'core/build'", "skipped: 'core/test', 'app/test'"}));
+    EXPECT_TRUE(exists("web.txt"));
+    EXPECT_FALSE(exists("never.txt"));
+}
+
+TEST_F(ParallelEndToEndTest, KeepGoingWithoutJobsRunsOneTargetAtATimeWithoutPrefixesAndWithNotchsStdin) {
+    writeProject(target("a", counted("a") + "; cat; exit 3") + target("b", counted("b") + "; echo b"));
+
+    const int code = runLine("echo hi | " + kNotch + "run --keep-going a b > out.txt 2> err.txt");
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(out(), "hi\nb\n");
+    EXPECT_EQ(highestCount(), 1);
+    EXPECT_EQ(notices(), (Lines{"target 'a' failed: step 1 exited with 3", "failed: 'a'"}));
+}
+
 #ifndef _WIN32
 // Signals and what they leave behind, on Unix
 
-// Runs for a minute, unless it is stopped.
-const std::string kIdle = "n=0; while [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done";
-
 // Runs for a minute, and says so when it is asked to stop.
 const std::string kStubborn = "trap \"echo asked\" INT TERM; echo $$ > stubborn.pid; echo ready; " + kIdle;
+
+// Goes before what a Step does, so that Ctrl-C always ends it, by its signal. Without
+// a trap, a Shell goes on when the program it waits for just ended by itself.
+const std::string kEndOnInterrupt = "trap \"trap - INT; kill -INT $$\" INT; ";
 
 // Whether done returns true within half a minute.
 template <typename Condition>
@@ -258,10 +714,19 @@ bool eventually(const Condition &done) {
 // same process id.
 class RunningNotch {
 public:
-    RunningNotch(const std::string &line, const std::filesystem::path &folder) {
+    // Which process group notch is in.
+    enum class Group {
+        kOfTheTests,
+        kOwn,  // with the Steps that don't get one of their own, as in a terminal
+    };
+
+    RunningNotch(const std::string &line, const std::filesystem::path &folder, Group group = Group::kOfTheTests)
+        : group_(group) {
         const std::string folder_name = folder.string();
         pid_ = fork();
         if (pid_ == 0) {
+            if (group == Group::kOwn && setpgid(0, 0) != 0) _exit(127);
+
             // Whoever runs the tests may ignore some of these, and sh can't undo that.
             for (const int signal : {SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE}) {
                 ::signal(signal, SIG_DFL);
@@ -280,9 +745,10 @@ public:
     ~RunningNotch() {
         if (pid_ <= 0 || ended_) return;
 
-        kill(pid_, SIGTERM);
+        const pid_t receiver = group_ == Group::kOwn ? -pid_ : pid_;
+        kill(receiver, SIGTERM);
         if (!eventually([this] { return hasEnded(); })) {
-            kill(pid_, SIGKILL);
+            kill(receiver, SIGKILL);
             waitpid(pid_, nullptr, 0);
         }
     }
@@ -290,6 +756,14 @@ public:
     void send(int signal) const {
         ASSERT_GT(pid_, 0);
         ASSERT_EQ(kill(pid_, signal), 0);
+    }
+
+    // Sends signal as a key press in a terminal does: to notch and to what is in its
+    // group, which must be its own. Something in it must have shown that it runs.
+    void sendToGroup(int signal) const {
+        ASSERT_GT(pid_, 0);
+        ASSERT_EQ(group_, Group::kOwn);
+        ASSERT_EQ(kill(-pid_, signal), 0);
     }
 
     bool hasEnded() {
@@ -311,6 +785,7 @@ public:
     }
 
 private:
+    Group group_;
     pid_t pid_ = -1;
     int status_ = 0;
     bool ended_ = false;
@@ -330,6 +805,14 @@ protected:
         })) << out()
             << err();
     }
+
+    void waitForFile(const std::string &name) const {
+        ASSERT_TRUE(eventually([&] { return exists(name); })) << name << '\n'
+                                                              << err();
+    }
+
+    // The line of sh that becomes notch with args.
+    static std::string lineFor(const std::string &args) { return "exec " + kNotch + args + " > out.txt 2> err.txt < /dev/null"; }
 
     // The process ids in all *.pid files. Expects count of them.
     std::vector<pid_t> processes(std::size_t count) const {
@@ -409,7 +892,7 @@ TEST_F(ParallelEndToEndSignalTest, CtrlCAfterAFailureKillsAtOnceAndExits1) {
 }
 
 TEST_F(ParallelEndToEndSignalTest, WhatIgnoresCtrlCIsKilledAfter5Seconds) {
-    writeProject(target("a", kStubborn) + target("b", "echo $$ > b.pid; echo ready; " + kIdle) + dev("\"a\", \"b\""));
+    writeProject(target("a", kStubborn) + target("b", kEndOnInterrupt + "echo $$ > b.pid; echo ready; " + kIdle) + dev("\"a\", \"b\""));
     RunningNotch notch("exec " + kNotch + kRunDev, dir_.path());
     waitForLines({"a | ready", "b | ready"});
     const auto start = std::chrono::steady_clock::now();
@@ -475,6 +958,284 @@ TEST_F(ParallelEndToEndSignalTest, NothingKeepsRunningWhenHeadClosesThePipe) {
     EXPECT_EQ(read("code.txt"), "1\n");
     EXPECT_EQ(notices(), Lines{});
     expectNothingRuns(2);
+}
+
+TEST_F(ParallelEndToEndSignalTest, WithJobsCtrlCStopsEveryRunningTargetAndStartsNoOther) {
+    const std::string step = "trap \"exit 0\" INT; ";
+    writeProject(
+            target("a", step + "echo $$ > a.pid; echo ready; " + kIdle) + target("b", step + "echo $$ > b.pid; echo ready; " + kIdle) +
+            target("c", "touch c.txt"));
+    RunningNotch notch(lineFor("run -j 2 a b c"), dir_.path());
+    waitForLines({"a | ready", "b | ready"});
+
+    notch.send(SIGINT);
+
+    EXPECT_EQ(notch.wait(), kExitInterrupted);
+    EXPECT_EQ(notices(), Lines{"interrupted"});
+    EXPECT_FALSE(exists("c.txt"));
+    expectNothingRuns(2);
+}
+
+TEST_F(ParallelEndToEndSignalTest, WithJobsASecondCtrlCKillsAtOnce) {
+    writeProject(target("a", kStubborn) + target("b", "echo $$ > b.pid; echo ready; " + kIdle));
+    RunningNotch notch(lineFor("run -j 2 a b"), dir_.path());
+    waitForLines({"a | ready", "b | ready"});
+    notch.send(SIGINT);
+    waitForLines({"a | asked"});
+
+    notch.send(SIGINT);
+
+    EXPECT_EQ(notch.wait(), kExitInterrupted);
+    EXPECT_EQ(notices(), Lines{"interrupted"});
+    expectNothingRuns(2);
+}
+
+TEST_F(ParallelEndToEndSignalTest, WithJobsWhatIgnoresCtrlCIsKilledAfter5Seconds) {
+    writeProject(target("a", kStubborn) + target("b", kEndOnInterrupt + "echo $$ > b.pid; echo ready; " + kIdle));
+    RunningNotch notch(lineFor("run -j 2 a b"), dir_.path());
+    waitForLines({"a | ready", "b | ready"});
+    const auto start = std::chrono::steady_clock::now();
+
+    notch.send(SIGINT);
+
+    EXPECT_EQ(notch.wait(), kExitInterrupted);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, 5s);
+    EXPECT_EQ(notices(), (Lines{"killed 'a': still running after 5 seconds", "interrupted"}));
+    expectNothingRuns(2);
+}
+
+TEST_F(ParallelEndToEndSignalTest, WithJobsSigtermStopsEverythingAndEndsNotch) {
+    // The first Target ends and leaves its child behind.
+    writeProject(
+            target("a", "sleep 60 & echo $! > child.pid; echo ready") + target("b", "echo $$ > b.pid; echo ready; " + kIdle, needs("\"a\"")) +
+            target("c", "echo $$ > c.pid; echo ready; " + kIdle) + target("d", "touch d.txt"));
+    RunningNotch notch(lineFor("run -j 2 b c d"), dir_.path());
+    waitForLines({"a | ready", "b | ready", "c | ready"});
+
+    notch.send(SIGTERM);
+
+    EXPECT_EQ(notch.wait(), -SIGTERM);
+    EXPECT_EQ(notices(), Lines{});
+    EXPECT_FALSE(exists("d.txt"));
+    expectNothingRuns(3);
+}
+
+TEST_F(ParallelEndToEndSignalTest, WithJobsWhatAStepLeftBehindRunsUntilTheRunEnds) {
+    writeProject(target("server", "sleep 60 & echo $! > server.pid") + target("client", "kill -0 $(cat server.pid)", needs("\"server\"")));
+
+    const int code = runBinary("run -j 1 client");
+
+    EXPECT_EQ(code, kExitOk) << err();
+    expectNothingRuns(1);
+}
+
+TEST_F(ParallelEndToEndSignalTest, WithJobsNothingKeepsRunningWhenHeadClosesThePipe) {
+    writeProject(
+            target("bad", "exit 3") +
+            target("busy", waitFor("quiet.pid") + "; echo $$ > busy.pid; n=0; while [ $n -lt 1200 ]; do echo line; sleep 0.05; n=$((n+1)); done") +
+            target("quiet", "echo $$ > quiet.pid; " + kIdle) + target("last", "touch last.txt"));
+
+    struct Case {
+        std::string args;
+        Lines notices;
+    };
+    const std::vector<Case> cases = {
+            {"run -j 2 busy quiet last", {}},
+            {"run -j 2 --keep-going bad busy quiet last", {"target 'bad' failed: step 1 exited with 3"}},
+    };
+    for (const Case &tested : cases) {
+        runLine("{ " + kNotch + tested.args + " 2> err.txt; echo $? > code.txt; } | head -n 1 > out.txt");
+
+        EXPECT_EQ(out(), "busy  | line\n") << tested.args;
+        EXPECT_EQ(read("code.txt"), "1\n") << tested.args;
+        EXPECT_EQ(notices(), tested.notices) << tested.args;
+        EXPECT_FALSE(exists("last.txt")) << tested.args;
+        expectNothingRuns(2);
+        std::filesystem::remove(dir_.path() / "quiet.pid");
+        std::filesystem::remove(dir_.path() / "busy.pid");
+    }
+}
+
+TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsWhenHeadClosesThePipeOfAList) {
+    writeProject(
+            target("bad", "exit 3") +
+            target("busy", waitFor("quiet.pid") + "; echo $$ > busy.pid; n=0; while [ $n -lt 1200 ]; do echo line; sleep 0.05; n=$((n+1)); done") +
+            target("quiet", "echo $$ > quiet.pid; " + kIdle) + dev("\"busy\", \"quiet\"") + target("last", "touch last.txt"));
+
+    runLine("{ " + kNotch + "run --keep-going bad dev last 2> err.txt; echo $? > code.txt; } | head -n 1 > out.txt");
+
+    EXPECT_EQ(out(), "busy  | line\n");
+    EXPECT_EQ(read("code.txt"), "1\n");
+    EXPECT_EQ(notices(), Lines{"target 'bad' failed: step 1 exited with 3"});
+    EXPECT_FALSE(exists("last.txt"));
+    expectNothingRuns(2);
+}
+
+// Without Jobs, a Step only gets the Ctrl-C that goes to the whole group.
+TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsAtACtrlCThatTheStepCatches) {
+    for (const std::string code : {"0", "1"}) {
+        writeProject(
+                target("bad", "exit 3") + target("catches", "trap \"exit " + code + "\" INT; touch ready.txt; " + kIdle) +
+                target("last", "touch last.txt"));
+        RunningNotch notch(lineFor("run --keep-going bad catches last"), dir_.path(), RunningNotch::Group::kOwn);
+        waitForFile("ready.txt");
+
+        notch.sendToGroup(SIGINT);
+
+        EXPECT_EQ(notch.wait(), kExitInterrupted) << code;
+        EXPECT_EQ(notices(), (Lines{"target 'bad' failed: step 1 exited with 3", "interrupted"})) << code;
+        EXPECT_FALSE(exists("last.txt")) << code;
+        std::filesystem::remove(dir_.path() / "ready.txt");
+    }
+}
+
+TEST_F(ParallelEndToEndSignalTest, WithoutKeepGoingOnlyTheExitCodeOfAStepThatCatchesCtrlCCounts) {
+    struct Case {
+        std::string step_code;
+        int exit_code;
+        Lines notices;
+    };
+    const std::vector<Case> cases = {
+            {"0", kExitOk, {}},
+            {"1", kExitTargetFailed, {"target 'catches' failed: step 1 exited with 1"}},
+    };
+    for (const Case &tested : cases) {
+        writeProject(target("catches", "trap \"exit " + tested.step_code + "\" INT; touch ready.txt; " + kIdle) + target("last", "touch last.txt"));
+        RunningNotch notch(lineFor("run catches last"), dir_.path(), RunningNotch::Group::kOwn);
+        waitForFile("ready.txt");
+
+        notch.sendToGroup(SIGINT);
+
+        EXPECT_EQ(notch.wait(), tested.exit_code);
+        EXPECT_EQ(notices(), tested.notices);
+        EXPECT_EQ(exists("last.txt"), tested.exit_code == kExitOk);
+        std::filesystem::remove(dir_.path() / "ready.txt");
+        std::filesystem::remove(dir_.path() / "last.txt");
+    }
+}
+
+// Ctrl-C in runs that go on after a failure, with and without Jobs. The parameter is
+// the options.
+class KeepGoingEndToEndSignalTest : public ParallelEndToEndSignalTest, public ::testing::WithParamInterface<const char *> {
+protected:
+    // A Step that ends, and leaves a process behind that makes asked.txt when it is asked
+    // to stop, and then goes on.
+    inline static const std::string kLeaveStubborn =
+            "{ exec 2>/dev/null; trap \"touch asked.txt\" TERM; touch left.txt; " + kIdle + "; } & echo $! > left.pid; " + waitFor("left.txt");
+
+    // Runs names with the options, and presses Ctrl-C while what kLeaveStubborn left
+    // behind is stopped. Returns the exit code.
+    int interruptWhileStopping(const std::string &names, const std::string &keep_going = "--keep-going") {
+        RunningNotch notch(lineFor("run " + keep_going + " " + GetParam() + " " + names), dir_.path());
+        waitForFile("asked.txt");
+        notch.send(SIGINT);
+
+        const int code = notch.wait();
+        expectNothingRuns(1);
+
+        return code;
+    }
+};
+
+INSTANTIATE_TEST_SUITE_P(Jobs, KeepGoingEndToEndSignalTest, ::testing::Values("", "-j 1"), nameOfOptions);
+
+TEST_P(KeepGoingEndToEndSignalTest, CtrlCAfterAFailureEndsTheRunWithoutASummary) {
+    writeProject(
+            target("bad", "exit 3") + target("running", kEndOnInterrupt + "echo $$ > running.pid; touch ready.txt; " + kIdle) + target("last", "touch last.txt"));
+    RunningNotch notch(lineFor("run --keep-going " + std::string(GetParam()) + " bad running last"), dir_.path(), RunningNotch::Group::kOwn);
+    waitForFile("ready.txt");
+
+    notch.sendToGroup(SIGINT);
+
+    EXPECT_EQ(notch.wait(), kExitInterrupted);
+    EXPECT_EQ(notices(), (Lines{"target 'bad' failed: step 1 exited with 3", "interrupted"}));
+    EXPECT_FALSE(exists("last.txt"));
+    expectNothingRuns(1);
+}
+
+TEST_P(KeepGoingEndToEndSignalTest, CtrlCWhileAListRunsEndsTheRunWithoutASummary) {
+    writeProject(
+            target("bad", "exit 3") + target("running", kEndOnInterrupt + kWaitForAFailure + "; echo $$ > running.pid; touch ready.txt; " + kIdle) +
+            dev("\"bad\", \"running\"") + target("last", "touch last.txt"));
+    RunningNotch notch(lineFor("run --keep-going " + std::string(GetParam()) + " dev last"), dir_.path());
+    waitForFile("ready.txt");
+
+    notch.send(SIGINT);
+
+    EXPECT_EQ(notch.wait(), kExitInterrupted);
+    EXPECT_EQ(notices(), (Lines{"target 'bad' failed: step 1 exited with 3", "interrupted"}));
+    EXPECT_FALSE(exists("last.txt"));
+    expectNothingRuns(1);
+}
+
+TEST_P(KeepGoingEndToEndSignalTest, CtrlCWhileStoppingAfterSuccessIsAnInterrupt) {
+    writeProject(target("a", kLeaveStubborn) + dev("\"a\""));
+
+    EXPECT_EQ(interruptWhileStopping("dev"), kExitInterrupted);
+
+    EXPECT_EQ(notices(), Lines{"interrupted"});
+}
+
+TEST_P(KeepGoingEndToEndSignalTest, WithoutKeepGoingCtrlCWhileStoppingAfterSuccessIsAnInterruptToo) {
+    writeProject(target("a", kLeaveStubborn) + dev("\"a\""));
+
+    EXPECT_EQ(interruptWhileStopping("dev", ""), kExitInterrupted);
+
+    EXPECT_EQ(notices(), Lines{"interrupted"});
+}
+
+TEST_P(KeepGoingEndToEndSignalTest, CtrlCWhileStoppingAfterAFailureInTheListStaysAFailure) {
+    // Nothing is left to run: after is skipped, and again has nothing left to start.
+    writeProject(
+            target("a", kLeaveStubborn) + target("bad", "exit 3") + dev("\"a\", \"bad\"") + target("after", "touch after.txt", needs("\"dev\"")) +
+            "[targets.again]\nparallel = [\"a\"]\n");
+
+    EXPECT_EQ(interruptWhileStopping("dev after again"), kExitTargetFailed);
+
+    EXPECT_EQ(notices(), Lines{"target 'bad' failed: step 1 exited with 3"});
+    EXPECT_FALSE(exists("after.txt"));
+}
+
+TEST_P(KeepGoingEndToEndSignalTest, CtrlCWhileStoppingAfterAnEarlierFailureStaysAFailure) {
+    writeProject(target("bad", "exit 3") + target("a", kLeaveStubborn) + dev("\"a\""));
+
+    EXPECT_EQ(interruptWhileStopping("bad dev"), kExitTargetFailed);
+
+    EXPECT_EQ(notices(), Lines{"target 'bad' failed: step 1 exited with 3"});
+}
+
+TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsIsInterruptedByCtrlCBetweenAListAndALaterTarget) {
+    const std::string leave = "{ exec 2>/dev/null; trap \"touch asked.txt\" TERM; touch left.txt; " + kIdle + "; } & echo $! > left.pid; " + waitFor("left.txt");
+    writeProject(target("a", leave) + target("bad", "exit 3") + dev("\"a\", \"bad\"") + target("last", "touch last.txt"));
+    RunningNotch notch(lineFor("run --keep-going dev last"), dir_.path());
+    waitForFile("asked.txt");
+
+    notch.send(SIGINT);
+
+    EXPECT_EQ(notch.wait(), kExitInterrupted);
+    EXPECT_EQ(notices(), (Lines{"target 'bad' failed: step 1 exited with 3", "interrupted"}));
+    EXPECT_FALSE(exists("last.txt"));
+    expectNothingRuns(1);
+}
+
+TEST_P(KeepGoingEndToEndSignalTest, OutputThatCannotBeWrittenAfterCtrlCWhileStoppingIsAFailure) {
+    // The text without a newline is only written once everything has ended.
+    writeProject(
+            target("a", "{ trap \"printf lost; touch asked.txt\" TERM; touch left.txt; " + kIdle + "; } 2>/dev/null & echo $! > left.pid; " + waitFor("left.txt")) +
+            dev("\"a\""));
+    const std::string pipe = file("pipe");
+    ASSERT_EQ(mkfifo(pipe.c_str(), 0600), 0);
+    const int reader = open(pipe.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    ASSERT_GE(reader, 0);
+    RunningNotch notch("exec " + kNotch + "run --keep-going " + GetParam() + " dev > pipe 2> err.txt < /dev/null", dir_.path());
+    waitForFile("asked.txt");
+    close(reader);
+
+    notch.send(SIGINT);
+
+    EXPECT_EQ(notch.wait(), kExitTargetFailed);
+    EXPECT_EQ(notices(), Lines{});
+    expectNothingRuns(1);
 }
 #endif
 

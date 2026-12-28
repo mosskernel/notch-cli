@@ -1,10 +1,15 @@
 #include "notch/runner.h"
 
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
+
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <streambuf>
 #include <string>
@@ -554,6 +559,35 @@ TEST_F(RunnerTest, JobsWithoutTargetsSucceed) {
     EXPECT_EQ(code, kExitOk);
     EXPECT_EQ(log_.str(), "");
 }
+
+#ifndef _WIN32
+TEST_F(RunnerTest, KeepGoingEndsWithoutASummaryWhenNoProcessGroupCanBeSetUp) {
+    options_.keep_going = true;
+    addTarget("a", {"touch a.txt"});
+    addTarget("b", {"touch b.txt"});
+    addParallel("dev", {"a", "b"});
+    addTarget("last", {"touch last.txt"});
+
+    for (const std::optional<std::size_t> jobs : {std::optional<std::size_t>(), std::optional<std::size_t>(2)}) {
+        options_.jobs = jobs;
+        log_.str("");
+        rlimit old_limit{};
+        ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &old_limit), 0);
+
+        // Without descriptors there can be no pipe.
+        rlimit no_descriptors = old_limit;
+        no_descriptors.rlim_cur = 0;
+        ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &no_descriptors), 0);
+        const int code = runNamed({"dev", "last"});
+        ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &old_limit), 0);
+
+        EXPECT_EQ(code, kExitTargetFailed);
+        EXPECT_TRUE(log_.str().starts_with("> a: touch a.txt\nnotch: target 'a' failed: cannot run step 1: ")) << log_.str();
+        EXPECT_TRUE(log_.str().ends_with("\nnotch: stopping 'b'\n")) << log_.str();
+        EXPECT_FALSE(std::filesystem::exists(root_.path() / "last.txt"));
+    }
+}
+#endif
 
 // Runs Targets of two Projects, app and core, each rooted in a TempDir of its
 // own, naming them as a run that uses the Workspace does.
