@@ -21,7 +21,9 @@ public:
     ScopedAffinity &operator=(const ScopedAffinity &) = delete;
 
     ~ScopedAffinity() {
-        if (ok_) sched_setaffinity(0, sizeof(original_), &original_);
+        if (ok_) {
+            sched_setaffinity(0, sizeof(original_), &original_);
+        }
     }
 
     // Whether the original affinity could be read.

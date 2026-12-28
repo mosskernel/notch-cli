@@ -725,7 +725,9 @@ public:
         const std::string folder_name = folder.string();
         pid_ = fork();
         if (pid_ == 0) {
-            if (group == Group::kOwn && setpgid(0, 0) != 0) _exit(127);
+            if (group == Group::kOwn && setpgid(0, 0) != 0) {
+                _exit(127);
+            }
 
             // Whoever runs the tests may ignore some of these, and sh can't undo that.
             for (const int signal : {SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE}) {
