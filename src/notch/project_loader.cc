@@ -4,6 +4,8 @@
 #include "notch/project.h"
 // clang-format on
 
+#include <algorithm>
+#include <cstddef>
 #include <filesystem>
 #include <iterator>
 #include <map>
@@ -225,21 +227,38 @@ std::map<std::string, std::string> readEnv(const toml::node &env, Problems &prob
     return variables;
 }
 
-// Reads the depends_on of the Target named target, in the Project named
-// project, which is empty when the file doesn't give a name. Returns every
-// valid entry, in file order, and adds the ones in the same Project to edges,
-// since only those can be part of a cycle here. Reports a wrong type, and the
-// first problem of every entry: a self or repeated Dependency, a malformed
-// qualified name, one that names this Project, or an unknown Target.
-std::vector<TargetReference> readDependsOn(const toml::node &depends_on, const std::string &project, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
-    if (!isArrayOfStrings(depends_on)) {
-        problems.add(depends_on.source().begin, "depends_on must be an array of strings");
+// The two lists of a Target that name other Targets.
+enum class ReferenceKind {
+    kDependsOn,
+    kParallel,
+};
+
+std::string keyOf(ReferenceKind kind) {
+    return kind == ReferenceKind::kDependsOn ? "depends_on" : "parallel";
+}
+
+// Reads list, the depends_on or parallel of the Target named target, in the
+// Project named project, which is empty when the file doesn't give a name.
+// Returns every valid entry, in file order. Reports a wrong type, an empty
+// parallel, and the first problem of every entry: the Target itself, a repeated
+// entry, a malformed qualified name, one that names this Project, or an unknown
+// Target.
+std::vector<TargetReference> readReferences(const toml::node &list, ReferenceKind kind, const std::string &project, const std::string &target, const std::set<std::string> &declared, Problems &problems) {
+    const std::string key = keyOf(kind);
+    const bool is_parallel = kind == ReferenceKind::kParallel;
+    if (!isArrayOfStrings(list)) {
+        problems.add(list.source().begin, key + " must be an array of strings");
         return {};
     }
 
-    std::vector<TargetReference> dependencies;
+    const toml::array &entries = *list.as_array();
+    if (is_parallel && entries.empty()) {
+        problems.add(list.source().begin, "parallel must not be empty");
+    }
+
+    std::vector<TargetReference> references;
     std::set<std::string> seen;
-    for (const toml::node &node : *depends_on.as_array()) {
+    for (const toml::node &node : entries) {
         const std::string &entry = node.as_string()->get();
         const toml::source_position &position = node.source().begin;
         const int line = static_cast<int>(position.line);
@@ -247,31 +266,113 @@ std::vector<TargetReference> readDependsOn(const toml::node &depends_on, const s
         const bool repeated = !seen.insert(entry).second;
 
         if (entry == target) {
-            problems.add(position, "target '" + entry + "' cannot depend on itself");
+            problems.add(position, "target '" + entry + "' cannot " + (is_parallel ? "run itself in parallel" : "depend on itself"));
         } else if (repeated) {
-            problems.add(position, "depends_on lists '" + entry + "' more than once");
+            problems.add(position, key + " lists '" + entry + "' more than once");
         } else if (entry.find('/') != std::string::npos) {
             const std::optional<QualifiedName> name = parseQualifiedName(entry);
             if (!name) {
-                problems.add(position, "invalid dependency '" + entry + "': expected <target> or <project>/<target>");
+                problems.add(position, std::string("invalid ") + (is_parallel ? "parallel target" : "dependency") + " '" + entry + "': expected <target> or <project>/<target>");
             } else if (name->project == project) {
-                problems.add(position, "depends_on names this project's own target '" + entry + "': write '" + name->target + "'");
+                problems.add(position, key + " names this project's own target '" + entry + "': write '" + name->target + "'");
             } else {
-                dependencies.push_back(TargetReference{name->project, name->target, line, column});
+                references.push_back(TargetReference{name->project, name->target, line, column});
             }
         } else if (!declared.contains(entry)) {
-            problems.add(position, "depends_on names unknown target '" + entry + "'");
+            problems.add(position, key + " names unknown target '" + entry + "'");
         } else {
-            dependencies.push_back(TargetReference{"", entry, line, column});
-            edges.push_back(entry);
+            references.push_back(TargetReference{"", entry, line, column});
         }
     }
 
-    return dependencies;
+    return references;
+}
+
+// Reports what a Target with the parallel key can't have next to it: Steps, a cwd
+// or an env. table_name is its header, such as "[targets.dev]".
+void checkKeysNextToParallel(const toml::table &table, const std::string &table_name, Problems &problems) {
+    if (table.contains("command")) {
+        problems.add(table.find("parallel")->first.source().begin, table_name + " has both 'command' and 'parallel': use one of them");
+    }
+
+    for (const std::string key : {"cwd", "env"}) {
+        const auto found = table.find(key);
+        if (found != table.end()) {
+            problems.add(found->first.source().begin, "'" + key + "' cannot be used with 'parallel' in " + table_name + ": set it on the targets it lists");
+        }
+    }
+}
+
+// The entries of references that name a Target in the same Project, in order.
+std::vector<TargetReference> ownReferences(const std::vector<TargetReference> &references) {
+    std::vector<TargetReference> own;
+    std::ranges::copy_if(references, std::back_inserter(own), [](const TargetReference &reference) { return reference.project.empty(); });
+
+    return own;
+}
+
+// The Target names of the entries that ownReferences returns.
+std::vector<std::string> ownNames(const std::vector<TargetReference> &references) {
+    std::vector<std::string> names;
+    for (const TargetReference &reference : ownReferences(references)) {
+        names.push_back(reference.target);
+    }
+
+    return names;
+}
+
+// Reports every entry of a parallel list that is a Parallel Target itself or
+// that has to finish before the list starts. graph holds the Targets of project.
+void checkListedTargets(const Project &project, const std::set<std::string> &parallel_targets, const std::map<std::string, TargetEdges> &graph, Problems &problems) {
+    for (const auto &[name, target] : project.targets) {
+        const std::vector<TargetReference> entries = ownReferences(target.parallel);
+        if (entries.empty()) continue;
+
+        std::map<std::size_t, std::string> dependents;
+        for (const BlockedEntry &blocked : findBlockedEntries(graph, name)) {
+            dependents[blocked.entry] = blocked.dependent ? entries[*blocked.dependent].target : name;
+        }
+
+        for (std::size_t index = 0; index < entries.size(); ++index) {
+            const TargetReference &entry = entries[index];
+            const toml::source_position position{static_cast<toml::source_index>(entry.line), static_cast<toml::source_index>(entry.column)};
+            const auto dependent = dependents.find(index);
+
+            if (parallel_targets.contains(entry.target)) {
+                problems.add(position, "parallel lists '" + entry.target + "', which has a 'parallel' list itself");
+            } else if (dependent != dependents.end()) {
+                problems.add(position, "parallel lists '" + entry.target + "', but '" + dependent->second + "' depends on it");
+            }
+        }
+    }
+}
+
+// Reports every cycle in graph, which holds the Targets in the table targets, at
+// the value of the key through which the cycle leaves its first Target.
+void checkCycles(const toml::table &targets, const std::map<std::string, TargetEdges> &graph, Problems &problems) {
+    std::map<std::string, std::vector<std::string>> all_edges;
+    for (const auto &[name, edges] : graph) {
+        std::vector<std::string> &names = all_edges[name];
+        names = edges.depends_on;
+        names.insert(names.end(), edges.parallel.begin(), edges.parallel.end());
+    }
+
+    for (const auto &cycle : findDependencyCycles(all_edges)) {
+        std::string path = cycle.front();
+        for (auto step = std::next(cycle.begin()); step != cycle.end(); ++step) {
+            path += " -> " + *step;
+        }
+
+        const std::vector<std::string> &depends_on = graph.at(cycle.front()).depends_on;
+        const bool by_dependency = std::ranges::find(depends_on, cycle[1]) != depends_on.end();
+        const std::string key = keyOf(by_dependency ? ReferenceKind::kDependsOn : ReferenceKind::kParallel);
+        problems.add(targets[cycle.front()][key].node()->source().begin, "dependency cycle: " + path);
+    }
 }
 
 // Reads the targets table into project, whose name must already be read, then
-// reports every Dependency cycle.
+// reports the problems that need every Target: with what a parallel lists, and
+// cycles.
 void readTargets(const toml::table &document, Project &project, Problems &problems) {
     const toml::node *node = document.get("targets");
     if (node == nullptr) return;
@@ -287,8 +388,8 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
         declared.emplace(key.str());
     }
 
-    std::map<std::string, std::vector<std::string>> graph;
-    std::map<std::string, toml::source_position> depends_on_positions;
+    std::set<std::string> parallel_targets;
+    std::map<std::string, TargetEdges> graph;
 
     for (const auto &[key, value] : *targets) {
         const std::string name(key.str());
@@ -303,8 +404,13 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
         }
 
         const std::string table_name = "[targets." + name + "]";
-        checkKnownKeys(*table, {"command", "description", "cwd", "env", "depends_on"}, table_name, problems);
-        requireKey(*table, "command", table_name, problems);
+        checkKnownKeys(*table, {"command", "description", "cwd", "env", "depends_on", "parallel"}, table_name, problems);
+        if (table->contains("parallel")) {
+            parallel_targets.insert(name);
+            checkKeysNextToParallel(*table, table_name, problems);
+        } else {
+            requireKey(*table, "command", table_name, problems);
+        }
 
         Target target;
         target.name = name;
@@ -319,22 +425,19 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
             target.env = readEnv(*env, problems);
         }
 
-        std::vector<std::string> &edges = graph[name];
         if (const toml::node *depends_on = table->get("depends_on")) {
-            target.depends_on = readDependsOn(*depends_on, project.name, name, declared, edges, problems);
-            depends_on_positions[name] = depends_on->source().begin;
+            target.depends_on = readReferences(*depends_on, ReferenceKind::kDependsOn, project.name, name, declared, problems);
+        }
+        if (const toml::node *parallel = table->get("parallel")) {
+            target.parallel = readReferences(*parallel, ReferenceKind::kParallel, project.name, name, declared, problems);
         }
 
+        graph[name] = TargetEdges{ownNames(target.depends_on), ownNames(target.parallel)};
         project.targets[name] = std::move(target);
     }
 
-    for (const auto &cycle : findDependencyCycles(graph)) {
-        std::string path = cycle.front();
-        for (auto step = std::next(cycle.begin()); step != cycle.end(); ++step) {
-            path += " -> " + *step;
-        }
-        problems.add(depends_on_positions.at(cycle.front()), "dependency cycle: " + path);
-    }
+    checkListedTargets(project, parallel_targets, graph, problems);
+    checkCycles(*targets, graph, problems);
 }
 
 }  // namespace
