@@ -195,7 +195,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   - A qualified entry goes in `Target::parallel` with its Project, unchecked, as for `depends_on`.
   - In `project_command_test.cc`: `notch project` lists a Parallel Target like any other.
 - **Verify:** `notch run test -- -R 'DependencyGraph|ProjectLoader|ProjectCommand'`
-- [ ] Done
+- [x] Done
 
 ### A2. `parallel` across Projects is checked when the Workspace loads
 
@@ -221,7 +221,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   `run dev a`, two lists that share an entry, a list that already ran entirely, a Dependency shared by two
   entries, a Target that depends on a Parallel Target, and the same Target name in two Projects.
 - **Verify:** `notch run test -- -R 'RunOrder|OutsideDependency'`
-- [ ] Done
+- [x] Done
 
 ### C. `ProcessGroup` works on Unix
 
@@ -252,7 +252,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   ends in time with last output; `killAll` during the grace period; SIGINT and SIGTERM to the test process as
   events; an ignored SIGHUP that gives none; the destructor; restored handlers; and no leaked descriptors.
 - **Verify:** `notch run test -- -R Process`, and `ctest --test-dir build/debug -R ProcessGroup --repeat until-fail:50 -j 8`
-- [ ] Done
+- [x] Done
 
 ### D. `ProcessGroup` works on Windows
 
@@ -278,7 +278,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   Test what C lists, as far as it applies, with this test executable as the child program, as
   `process_windows_test.cc` does.
 - **Verify:** only CI can build this: push the branch, `gh run watch`; the `windows-latest` job passes.
-- [ ] Done
+- [x] Done
 
 ### E. Output gets its prefix
 
@@ -289,7 +289,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   newline is one line, however the bytes are split over calls. Cover: an empty line, `\r\n` and NUL bytes kept,
   `finish` with nothing held back, exactly 64 KiB and then `finish`, one byte more, and three times the size in one call.
 - **Verify:** `notch run test -- -R PrefixedOutput`
-- [ ] Done
+- [x] Done
 
 ### F. A Parallel Target runs, fails and stops as specified
 
@@ -337,7 +337,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   Dependency (`TargetReference`), Parallel Target (`Target::parallel`, `runParallel`, `ProcessGroup`) and Run order
   (`RunStage`).
 - **Verify:** `git diff` reads well; every symbol named exists in the headers.
-- [ ] Done
+- [x] Done
 
 ## Integration
 
@@ -361,3 +361,6 @@ Header comments are full contracts here, so write them in full: later tasks code
 
 - **Core:** `PrefixedOutput` got its private members `prefix_`, `stream_` and `held_back_` in the core, because
   task E doesn't own the header.
+- **D:** no reader threads and no queue of limited size. Overlapped reads, ended Shells and Ctrl-C arrive on one
+  I/O completion port, because a blocking read can't tell when all that the Shell wrote has been read while a child
+  still holds the pipe. Memory stays limited to one 16 KiB read per stream.
