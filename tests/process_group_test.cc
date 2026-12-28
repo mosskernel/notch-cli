@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -162,6 +163,36 @@ private:
     sigset_t old_{};
 };
 
+// Lowers how many descriptors the test process, and what it starts, may have open.
+// Puts the limit back when it goes out of scope.
+class ScopedDescriptorLimit {
+public:
+    explicit ScopedDescriptorLimit(rlim_t limit) {
+        ok_ = getrlimit(RLIMIT_NOFILE, &old_) == 0;
+        if (!ok_) return;
+
+        rlimit lowered = old_;
+        lowered.rlim_cur = limit;
+        ok_ = setrlimit(RLIMIT_NOFILE, &lowered) == 0;
+    }
+
+    ScopedDescriptorLimit(const ScopedDescriptorLimit &) = delete;
+    ScopedDescriptorLimit &operator=(const ScopedDescriptorLimit &) = delete;
+
+    ~ScopedDescriptorLimit() {
+        if (ok_) {
+            setrlimit(RLIMIT_NOFILE, &old_);
+        }
+    }
+
+    // Whether the limit was lowered.
+    bool ok() const { return ok_; }
+
+private:
+    rlimit old_{};
+    bool ok_ = false;
+};
+
 void (*handlerOf(int signal))(int) {
     struct sigaction action{};
     sigaction(signal, nullptr, &action);
@@ -311,6 +342,27 @@ TEST(ProcessGroupTest, StdinGivesNothingAndDoesNotEnd) {
 
     EXPECT_EQ(seen.ended.count(0), 0u);
     EXPECT_EQ(seen.out[0], "ready\n");
+}
+
+TEST(ProcessGroupTest, StdinOfWhatAnEndedShellLeftBehindDoesNotEndWhenOtherStepsStart) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    // Descriptor 3, because a Shell may give what it puts in the background another stdin.
+    group.start(findShell(), "exec 3<&0; (cat; echo EOF > eof) <&3 & echo $!", dir.path(), {});
+    takeUntilEnded(group, seen, 1);
+    group.start(findShell(), "exit 0", dir.path(), {});
+    takeUntilEnded(group, seen, 2);
+    group.start(findShell(), "n=0; while [ ! -e eof ] && [ $n -lt 25 ]; do sleep 0.02; n=$((n+1)); done", dir.path(), {});
+    takeUntilEnded(group, seen, 3);
+    const bool still_reads = kill(pidIn(seen.out[0]), 0) == 0;
+    const bool saw_end = std::filesystem::exists(dir.path() / "eof");
+    group.askToStop(StopRequest::kEnd);
+    takeRest(group, seen);
+
+    EXPECT_TRUE(still_reads);
+    EXPECT_FALSE(saw_end);
 }
 
 TEST(ProcessGroupTest, ASignalThatEndsAStepIsInItsResult) {
@@ -928,6 +980,23 @@ TEST(ProcessGroupTest, ItClosesItsDescriptors) {
     }
 
     EXPECT_EQ(openDescriptors(), before);
+}
+
+TEST(ProcessGroupTest, MoreStepsCanRunInTurnThanDescriptorsMayBeOpen) {
+    constexpr std::size_t kLimit = 64;
+    constexpr std::size_t kSteps = 2 * kLimit;
+    const TempDir dir;
+    const ScopedDescriptorLimit limit(kLimit);
+    ASSERT_TRUE(limit.ok());
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    for (std::size_t count = 1; count <= kSteps; ++count) {
+        ASSERT_NO_THROW(group.start(findShell(), "exit 0", dir.path(), {})) << "Step " << count;
+        takeUntilEnded(group, seen, count);
+    }
+
+    EXPECT_EQ(seen.ended.size(), kSteps);
 }
 
 }  // namespace

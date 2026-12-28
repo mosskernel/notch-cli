@@ -267,7 +267,7 @@ bool meansGone(int error) {
 // A started Step. Its Shell's process id is also the id of its process group.
 struct Step {
     pid_t pid;
-    FileDescriptor input;  // the write end of its stdin, only kept open
+    FileDescriptor input;  // the write end of its stdin, only kept open: see closeUnreadInputs
     FileDescriptor out;
     FileDescriptor err;
     bool ended = false;   // its Shell ended
@@ -347,6 +347,29 @@ struct ProcessGroup::Impl {
             // Something else in notch waited for it, so how it ended isn't known.
             step.reaped = true;
             events.push_back(Ended{id, {StepResult::End::kExited, 1}});
+        }
+    }
+
+    // Closes the stdin of each ended Step that no process reads any more, so that a
+    // group can run more Steps than notch may have descriptors open. The end of the
+    // Shell isn't enough: what it left behind may still read, and must see no end.
+    void closeUnreadInputs() {
+        std::vector<StepId> ids;
+        std::vector<pollfd> polled;
+        for (StepId id = 0; id < steps.size(); ++id) {
+            if (!steps[id].ended || steps[id].input.get() < 0) continue;
+
+            ids.push_back(id);
+            // macOS reports nothing for an entry that asks for no events.
+            polled.push_back({steps[id].input.get(), POLLOUT, 0});
+        }
+        if (polled.empty() || poll(polled.data(), static_cast<nfds_t>(polled.size()), 0) <= 0) return;
+
+        for (std::size_t i = 0; i < polled.size(); ++i) {
+            // Without a reader Linux gives POLLERR, and macOS POLLHUP.
+            if ((polled[i].revents & (POLLERR | POLLHUP)) != 0) {
+                steps[ids[i]].input.close();
+            }
         }
     }
 
@@ -521,6 +544,8 @@ ProcessGroup::StepId ProcessGroup::start(const Shell &shell, std::string_view st
     std::vector<std::string> environment = mergeEnvironment(ownEnvironment(), env, false);
     std::vector<char *> envp = pointersTo(environment);
     const std::string folder = cwd.string();
+
+    impl_->closeUnreadInputs();
 
     // Each Step has its own stdin: a program that makes its stdin non-blocking
     // would otherwise change that of the others.
