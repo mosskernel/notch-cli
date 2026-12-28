@@ -189,7 +189,15 @@ TEST_F(ParallelEndToEndTest, AFailureStopsTheOthersAndExits1) {
 
     EXPECT_EQ(code, kExitTargetFailed);
     EXPECT_EQ(linesAfter(err(), "backend  | "), Lines{"in use"});
-    EXPECT_EQ(notices(), (Lines{"target 'backend' failed: step 1 exited with 3", "stopping 'frontend'"}));
+    Lines expected = {"target 'backend' failed: step 1 exited with 3", "stopping 'frontend'"};
+#ifdef _WIN32
+    // Git's sh.exe doesn't always end on Ctrl-Break while it starts a program in a
+    // loop. notch then has to kill it.
+    if (notices().size() > expected.size()) {
+        expected.push_back("killed 'frontend': still running after 5 seconds");
+    }
+#endif
+    EXPECT_EQ(notices(), expected);
 }
 
 // Workspaces
