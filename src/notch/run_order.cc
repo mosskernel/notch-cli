@@ -17,10 +17,20 @@
 namespace notch {
 namespace {
 
+// What entry, in a list of the Target called owner, names.
+QualifiedName resolve(const TargetReference &entry, const QualifiedName &owner) {
+    return QualifiedName{entry.project.empty() ? owner.project : entry.project, entry.target};
+}
+
+// The Target called name, which must be in projects.
+const Target &targetNamed(std::span<const Project> projects, const QualifiedName &name) {
+    return projectNamed(projects, name.project)->targets.at(name.target);
+}
+
 // The walk behind both functions, from one named Target to the next. The loaders
 // have rejected cycles and unknown Targets, so the recursion ends. Each method
 // stops at the first entry whose Project isn't in projects and returns it, which
-// leaves the order incomplete.
+// leaves the order incomplete. It leaves every waits_for empty.
 class RunOrderWalk {
 public:
     explicit RunOrderWalk(std::span<const Project> projects)
@@ -34,7 +44,7 @@ public:
         std::optional<OutsideDependency> outside = visitDependencies(name);
         if (outside) return outside;
 
-        const std::vector<TargetReference> &parallel = targetNamed(name).parallel;
+        const std::vector<TargetReference> &parallel = targetNamed(projects_, name).parallel;
         for (const TargetReference &entry : parallel) {
             const QualifiedName listed = resolve(entry, name);
             if (!isKnown(listed)) return OutsideDependency{name, listed, EntryKind::kParallel};
@@ -44,7 +54,7 @@ public:
             if (outside) return outside;
         }
 
-        RunStage stage{name, {}};
+        RunStage stage{name, {}, {}};
         for (const TargetReference &entry : parallel) {
             const QualifiedName listed = resolve(entry, name);
             if (visited_.insert(listed).second) {
@@ -61,7 +71,7 @@ public:
 private:
     // Visits each entry of name's depends_on, but not name itself.
     std::optional<OutsideDependency> visitDependencies(const QualifiedName &name) {
-        for (const TargetReference &entry : targetNamed(name).depends_on) {
+        for (const TargetReference &entry : targetNamed(projects_, name).depends_on) {
             const QualifiedName dependency = resolve(entry, name);
             if (!isKnown(dependency)) return OutsideDependency{name, dependency, EntryKind::kDependsOn};
 
@@ -72,21 +82,61 @@ private:
         return std::nullopt;
     }
 
-    // What entry, in a list of the Target called owner, names.
-    static QualifiedName resolve(const TargetReference &entry, const QualifiedName &owner) {
-        return QualifiedName{entry.project.empty() ? owner.project : entry.project, entry.target};
-    }
-
     bool isKnown(const QualifiedName &name) const { return projectNamed(projects_, name.project) != nullptr; }
-
-    const Target &targetNamed(const QualifiedName &name) const {
-        return projectNamed(projects_, name.project)->targets.at(name.target);
-    }
 
     std::span<const Project> projects_;
     std::set<QualifiedName> visited_;  // every Target with a place in the order, or about to get one
     std::vector<RunStage> order_;
 };
+
+// Collects what one stage waits for. Every Project it reaches must be in projects.
+class WaitsForWalk {
+public:
+    explicit WaitsForWalk(std::span<const Project> projects)
+        : projects_(projects) {}
+
+    // Adds the Targets with Steps that the depends_on of the Target called name
+    // stands for, except those already there.
+    void addDependencies(const QualifiedName &name) {
+        for (const TargetReference &entry : targetNamed(projects_, name).depends_on) {
+            add(resolve(entry, name));
+        }
+    }
+
+    const std::vector<QualifiedName> &found() const { return found_; }
+
+private:
+    void add(const QualifiedName &name) {
+        // Also for a Parallel Target, so that a chain of them is followed only once.
+        if (!seen_.insert(name).second) return;
+
+        const std::vector<TargetReference> &parallel = targetNamed(projects_, name).parallel;
+        if (parallel.empty()) {
+            found_.push_back(name);
+            return;
+        }
+
+        addDependencies(name);
+        for (const TargetReference &entry : parallel) {
+            add(resolve(entry, name));
+        }
+    }
+
+    std::span<const Project> projects_;
+    std::set<QualifiedName> seen_;
+    std::vector<QualifiedName> found_;
+};
+
+// What the waits_for of stage must hold.
+std::vector<QualifiedName> waitsFor(std::span<const Project> projects, const RunStage &stage) {
+    WaitsForWalk walk(projects);
+    walk.addDependencies(stage.target);
+    for (const QualifiedName &listed : stage.listed) {
+        walk.addDependencies(listed);
+    }
+
+    return walk.found();
+}
 
 }  // namespace
 
@@ -107,7 +157,12 @@ std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<cons
         assert(!outside && "runOrder needs every Project it reaches");
     }
 
-    return walk.order();
+    std::vector<RunStage> order = walk.order();
+    for (RunStage &stage : order) {
+        stage.waits_for = waitsFor(projects, stage);
+    }
+
+    return order;
 }
 
 }  // namespace notch

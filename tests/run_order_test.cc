@@ -127,6 +127,47 @@ Names runOrder(const Project &project, const Names &targets) {
     return order;
 }
 
+// What the stage of stage_target waits for in the Run order of targets across
+// projects. Takes and returns qualified names.
+Names waitsForAcross(const std::vector<Project> &projects, const Names &targets, const std::string &stage_target) {
+    for (const RunStage &stage : notch::runOrder(projects, parsed(targets))) {
+        if (formatQualifiedName(stage.target) != stage_target) continue;
+
+        Names names;
+        for (const QualifiedName &name : stage.waits_for) {
+            names.push_back(formatQualifiedName(name));
+        }
+
+        return names;
+    }
+
+    ADD_FAILURE() << "no stage for " << stage_target;
+    return {};
+}
+
+// waitsForAcross with project as the only Project, with plain names.
+Names waitsFor(const Project &project, const Names &targets, const std::string &stage_target) {
+    std::vector<QualifiedName> named;
+    for (const std::string &target : targets) {
+        named.push_back(QualifiedName{project.name, target});
+    }
+
+    for (const RunStage &stage : notch::runOrder({&project, 1}, named)) {
+        if (stage.target.target != stage_target) continue;
+
+        Names names;
+        for (const QualifiedName &name : stage.waits_for) {
+            EXPECT_EQ(name.project, project.name);
+            names.push_back(name.target);
+        }
+
+        return names;
+    }
+
+    ADD_FAILURE() << "no stage for " << stage_target;
+    return {};
+}
+
 TEST(RunOrderTest, ATargetWithNoDependenciesRunsAlone) {
     const Project project = projectWith({{"a", {}}, {"b", {}}});
 
@@ -322,6 +363,129 @@ TEST(RunOrderTest, APlainEntryOfAListIsInTheProjectOfTheParallelTarget) {
     };
 
     EXPECT_EQ(runOrderAcross(projects, {"app/start"}), (Names{"web/dev [web/serve]", "app/start"}));
+}
+
+TEST(WaitsForTest, ATargetWithoutDependenciesWaitsForNothing) {
+    const Project project = projectWith({{"a", {}}, {"b", {}}});
+
+    EXPECT_EQ(waitsFor(project, {"a", "b"}, "b"), (Names{}));
+}
+
+TEST(WaitsForTest, ATargetWaitsForItsDependenciesInDependsOnOrder) {
+    const Project project = projectWith({{"a", {}}, {"b", {}}, {"c", {"b", "a"}}});
+
+    EXPECT_EQ(waitsFor(project, {"c"}, "c"), (Names{"b", "a"}));
+}
+
+TEST(WaitsForTest, InADiamondEachTargetWaitsOnlyForItsOwnDependencies) {
+    const Project project = projectWith({{"a", {}}, {"b", {"a"}}, {"c", {"a"}}, {"d", {"b", "c"}}});
+
+    EXPECT_EQ(waitsFor(project, {"d"}, "a"), (Names{}));
+    EXPECT_EQ(waitsFor(project, {"d"}, "b"), (Names{"a"}));
+    EXPECT_EQ(waitsFor(project, {"d"}, "c"), (Names{"a"}));
+    EXPECT_EQ(waitsFor(project, {"d"}, "d"), (Names{"b", "c"}));
+}
+
+TEST(WaitsForTest, ADependencyThatRanAsANamedTargetIsStillWaitedFor) {
+    const Project project = projectWith({{"a", {}}, {"b", {"a"}}});
+
+    EXPECT_EQ(waitsFor(project, {"a", "b"}, "b"), (Names{"a"}));
+}
+
+TEST(WaitsForTest, ADependencyOnAParallelTargetStandsForItsDependenciesAndThenItsList) {
+    const Project project = withParallel(projectWith({{"setup", {}}, {"lint", {}}, {"test", {}}, {"check", {"setup"}}, {"release", {"check"}}}), "check", {"test", "lint"});
+
+    EXPECT_EQ(waitsFor(project, {"release"}, "release"), (Names{"setup", "test", "lint"}));
+}
+
+TEST(WaitsForTest, ADependencyOnAParallelTargetIncludesListedTargetsThatRanElsewhere) {
+    const Project project = withParallel(projectWith({{"lint", {}}, {"test", {}}, {"check", {}}, {"release", {"check"}}}), "check", {"lint", "test"});
+
+    EXPECT_EQ(waitsFor(project, {"test", "release"}, "release"), (Names{"lint", "test"}));
+    EXPECT_EQ(waitsFor(project, {"test", "lint", "release"}, "release"), (Names{"lint", "test"}));
+}
+
+TEST(WaitsForTest, ADependencyOnAParallelTargetThatDependsOnAnotherOneStandsForBoth) {
+    const Project first = withParallel(projectWith({{"lint", {}}, {"test", {}}, {"docs", {}}, {"check", {}}, {"all", {"check"}}, {"release", {"all"}}}), "check", {"lint", "test"});
+    const Project project = withParallel(first, "all", {"docs"});
+
+    EXPECT_EQ(waitsFor(project, {"release"}, "all"), (Names{"lint", "test"}));
+    EXPECT_EQ(waitsFor(project, {"release"}, "release"), (Names{"lint", "test", "docs"}));
+}
+
+TEST(WaitsForTest, AParallelTargetWaitsForItsDependenciesAndThenThoseOfItsList) {
+    const Project project = withParallel(projectWith({{"build", {}}, {"install", {}}, {"setup", {}}, {"backend", {"build"}}, {"frontend", {"install"}}, {"dev", {"setup"}}}),
+                                         "dev", {"frontend", "backend"});
+
+    EXPECT_EQ(waitsFor(project, {"dev"}, "dev"), (Names{"setup", "install", "build"}));
+}
+
+TEST(WaitsForTest, AParallelTargetWaitsForTheListOfAParallelTargetThatAListedOneDependsOn) {
+    const Project first = withParallel(projectWith({{"a", {"check"}}, {"b", {}}, {"lint", {}}, {"test", {}}, {"check", {}}, {"dev", {}}}), "check", {"lint", "test"});
+    const Project project = withParallel(first, "dev", {"b", "a"});
+
+    EXPECT_EQ(waitsFor(project, {"dev"}, "dev"), (Names{"lint", "test"}));
+}
+
+TEST(WaitsForTest, AParallelTargetDoesNotWaitForListedTargetsWithAnotherPlaceNorForTheirDependencies) {
+    const Project project = withParallel(projectWith({{"build", {}}, {"install", {}}, {"a", {"build"}}, {"b", {"install"}}, {"dev", {}}}), "dev", {"a", "b"});
+
+    EXPECT_EQ(waitsFor(project, {"a", "dev"}, "dev"), (Names{"install"}));
+}
+
+TEST(WaitsForTest, AParallelTargetWithNothingLeftToRunWaitsForItsOwnDependencies) {
+    const Project project = withParallel(projectWith({{"build", {}}, {"setup", {}}, {"a", {"build"}}, {"dev", {"setup"}}}), "dev", {"a"});
+
+    EXPECT_EQ(waitsFor(project, {"a", "dev"}, "dev"), (Names{"setup"}));
+}
+
+TEST(WaitsForTest, ATargetReachedInSeveralWaysIsThereOnce) {
+    const Project first = withParallel(projectWith({{"lint", {}}, {"test", {}}, {"one", {"lint"}}, {"two", {}}, {"dev", {"test", "one", "two"}}, {"a", {"lint", "one"}}}), "one", {"test"});
+    const Project second = withParallel(first, "two", {"test", "lint"});
+    const Project project = withParallel(second, "dev", {"a"});
+
+    EXPECT_EQ(waitsFor(project, {"dev"}, "dev"), (Names{"test", "lint"}));
+}
+
+// Two ways lead from each level to the one below, so following all of them would
+// never end.
+TEST(WaitsForTest, ALongChainOfParallelTargetsIsFollowedOnce) {
+    constexpr int kLevels = 60;
+    std::map<std::string, Names> dependencies = {{"leaf", {}}, {"left0", {}}, {"right0", {}}};
+    for (int level = 1; level <= kLevels; ++level) {
+        const std::string below = std::to_string(level - 1);
+        dependencies["left" + std::to_string(level)] = {"left" + below, "right" + below};
+        dependencies["right" + std::to_string(level)] = {"left" + below, "right" + below};
+    }
+    dependencies["end"] = {"left" + std::to_string(kLevels)};
+    Project project = projectWith(dependencies);
+    for (int level = 0; level <= kLevels; ++level) {
+        project = withParallel(project, "left" + std::to_string(level), {"leaf"});
+        project = withParallel(project, "right" + std::to_string(level), {"leaf"});
+    }
+
+    EXPECT_EQ(waitsFor(project, {"end"}, "end"), (Names{"leaf"}));
+}
+
+TEST(WaitsForTest, EntriesAreInTheProjectOfTheTargetThatHasThem) {
+    const std::vector<Project> projects = {
+            projectCalled("app", {{"generate", {}}, {"build", {"generate", "core/build", "core/check"}}}),
+            withParallel(projectCalled("core", {{"generate", {}}, {"build", {}}, {"lint", {}}, {"check", {"generate"}}}), "check", {"lint", "web/lint"}),
+            projectCalled("web", {{"lint", {}}}),
+    };
+
+    EXPECT_EQ(waitsForAcross(projects, {"app/build"}, "app/build"),
+              (Names{"app/generate", "core/build", "core/generate", "core/lint", "web/lint"}));
+}
+
+TEST(WaitsForTest, AParallelTargetWaitsForTheDependenciesOfListedTargetsInOtherProjects) {
+    const std::vector<Project> projects = {
+            withParallel(projectCalled("all", {{"build", {}}, {"dev", {"build"}}}), "dev", {"api/dev", "web/dev"}),
+            projectCalled("api", {{"build", {}}, {"dev", {"build"}}}),
+            projectCalled("web", {{"build", {}}, {"dev", {"build", "api/build"}}}),
+    };
+
+    EXPECT_EQ(waitsForAcross(projects, {"all/dev"}, "all/dev"), (Names{"all/build", "api/build", "web/build"}));
 }
 
 TEST(OutsideDependencyTest, NoneWhenEveryDependencyIsInTheProject) {

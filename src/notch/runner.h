@@ -60,6 +60,19 @@ struct RunStage {
     // and for a Parallel Target whose whole list already ran, which has nothing
     // left to do. Target::parallel tells the two apart.
     std::vector<QualifiedName> listed;
+
+    // The Targets that must have succeeded before this stage starts, each once. All
+    // have Steps and are in an earlier stage, as its target or in its listed.
+    //
+    // They come from the depends_on of target, and then from that of each Target in
+    // listed, in order. An entry with Steps gives itself. An entry that is a Parallel
+    // Target gives what its own depends_on gives, in the same way, and then every
+    // Target in its parallel, also those that are in another stage than it is. Only
+    // direct Dependencies are here: what those wait for is in their own stages.
+    //
+    // A listed Target of target that is in an earlier stage is not waited for because
+    // of the list, nor are its Dependencies.
+    std::vector<QualifiedName> waits_for;
 };
 
 // The Run order for running targets, as stages to run one after another. Each
