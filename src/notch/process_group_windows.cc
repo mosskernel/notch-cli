@@ -357,8 +357,8 @@ private:
 
 // A Step that was started, and the job with everything it started.
 struct RunningStep {
-    RunningStep(Handle step_job, const PROCESS_INFORMATION &step_process, Handle step_input, Handle out, Handle err)
-        : job(std::move(step_job)), process(step_process.hProcess), process_id(step_process.dwProcessId), input(std::move(step_input)), readers{StreamReader(std::move(out)), StreamReader(std::move(err))} {}
+    RunningStep(Handle step_job, Handle step_process, DWORD step_process_id, Handle step_input, Handle out, Handle err)
+        : job(std::move(step_job)), process(std::move(step_process)), process_id(step_process_id), input(std::move(step_input)), readers{StreamReader(std::move(out)), StreamReader(std::move(err))} {}
 
     // Whether any process of the Step still runs.
     bool isRunning() const {
@@ -601,26 +601,26 @@ ProcessGroup::StepId ProcessGroup::start(const Shell &shell, std::string_view st
     startup.StartupInfo.hStdOutput = out.write.get();
     startup.StartupInfo.hStdError = err.write.get();
     startup.lpAttributeList = handles.get();
-    PROCESS_INFORMATION process{};
+    PROCESS_INFORMATION created{};
 
     // Suspended, so that it can't start anything before it is in its job. The process
     // group of its own keeps Ctrl-C away, and lets notch send Ctrl-Break to it alone.
     const BOOL started = CreateProcessW(shell.program.c_str(), command_line.data(), nullptr, nullptr, TRUE,
                                         CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
-                                        environment.data(), directory.empty() ? nullptr : directory.c_str(), &startup.StartupInfo, &process);
+                                        environment.data(), directory.empty() ? nullptr : directory.c_str(), &startup.StartupInfo, &created);
     if (started == FALSE) throw StepStartError(startFailure(GetLastError(), directory));
 
-    const Handle thread(process.hThread);
-    if (AssignProcessToJobObject(job.get(), process.hProcess) == FALSE) {
+    Handle process(created.hProcess);
+    const Handle thread(created.hThread);
+    if (AssignProcessToJobObject(job.get(), process.get()) == FALSE) {
         const StepStartError error = systemError("cannot add a step to its job");
-        TerminateProcess(process.hProcess, kKilledExit);
-        CloseHandle(process.hProcess);
+        TerminateProcess(process.get(), kKilledExit);
         throw error;
     }
 
     // From here on, closing the job ends the process when something throws. The watch
     // goes first then, so that it can't report the end of a Step that didn't start.
-    auto running = std::make_unique<RunningStep>(std::move(job), process, std::move(input.write), std::move(out.read), std::move(err.read));
+    auto running = std::make_unique<RunningStep>(std::move(job), std::move(process), created.dwProcessId, std::move(input.write), std::move(out.read), std::move(err.read));
     running->end_watch.emplace(running->process.get(), port, completionKey(id, kShellEnded));
     impl_->steps.reserve(id + 1);
     if (ResumeThread(thread.get()) == static_cast<DWORD>(-1)) throw systemError("cannot start a step");
