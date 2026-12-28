@@ -190,6 +190,10 @@ StepResult runStep(const Shell &shell, std::string_view step, const std::filesys
     return result;
 }
 
+void endNotchByQuit() {
+    ExitProcess(1);
+}
+
 std::optional<std::filesystem::path> findOnPath(std::string_view name) {
     const std::wstring file_name = widen(name) + L".exe";
     const std::wstring path = environmentVariable(L"PATH");

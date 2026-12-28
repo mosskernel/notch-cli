@@ -318,6 +318,12 @@ Found during integration; no behaviour had to change:
 - **`ScopedAffinity`** moved from `processor_count_test.cc` to the new `affinity_test_support.h`, so that
   the end-to-end test of `-j auto` can use it.
 
+Changed after the review, with the user's approval:
+
+- **The contract of `process.h`** got `StepResult::notch_quit` and `endNotchByQuit`. `runStep` ignored
+  a SIGQUIT without reporting it, so `--keep-going` without `-j` went on with the next Target, while the
+  spec says that it doesn't outlast a request to end.
+
 Left as it is, since the spec doesn't settle it:
 
 - **`--keep-going` without `-j`, when notch's own output breaks during the last Target with Steps** and no

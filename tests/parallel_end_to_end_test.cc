@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -697,6 +698,20 @@ const std::string kStubborn = "trap \"echo asked\" INT TERM; echo $$ > stubborn.
 // a trap, a Shell goes on when the program it waits for just ended by itself.
 const std::string kEndOnInterrupt = "trap \"trap - INT; kill -INT $$\" INT; ";
 
+// Keeps this process, and what it starts, from leaving core dumps behind.
+void forbidCoreDumps() {
+    rlimit limit{};
+    getrlimit(RLIMIT_CORE, &limit);
+#ifdef __linux__
+    // A handler such as systemd-coredump also gets dumps above a limit of 0. For 1, Linux
+    // makes none.
+    limit.rlim_cur = std::min<rlim_t>(1, limit.rlim_max);
+#else
+    limit.rlim_cur = 0;
+#endif
+    setrlimit(RLIMIT_CORE, &limit);
+}
+
 // Whether done returns true within half a minute.
 template <typename Condition>
 bool eventually(const Condition &done) {
@@ -728,6 +743,7 @@ public:
             if (group == Group::kOwn && setpgid(0, 0) != 0) {
                 _exit(127);
             }
+            forbidCoreDumps();
 
             // Whoever runs the tests may ignore some of these, and sh can't undo that.
             for (const int signal : {SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE}) {
@@ -1114,6 +1130,87 @@ TEST_F(ParallelEndToEndSignalTest, WithoutKeepGoingOnlyTheExitCodeOfAStepThatCat
         std::filesystem::remove(dir_.path() / "ready.txt");
         std::filesystem::remove(dir_.path() / "last.txt");
     }
+}
+
+// The first Target of the runs below that get a SIGQUIT. Its Shell takes that with a
+// trap, since bash ignores it otherwise and dash ends by it.
+struct QuitCase {
+    std::string name;
+    std::string step;   // makes ready.txt once it can take the signal
+    Lines notices;      // without --keep-going
+    int exit_code;      // without --keep-going
+    bool step_goes_on;  // it makes survived.txt after the signal
+};
+
+const std::vector<QuitCase> kQuitCases = {
+        {"ended by the signal", "trap \"exec /bin/kill -QUIT $$\" QUIT; touch ready.txt; " + kIdle, {"target 'a' failed: step 1 was killed by signal 3"}, kExitTargetFailed, false},
+        {"goes on", "asked=; trap \"asked=1\" QUIT; touch ready.txt; while [ -z \"$asked\" ]; do sleep 0.05; done; touch survived.txt", {}, kExitOk, true},
+        {"exits with 0", "trap \"exit 0\" QUIT; touch ready.txt; " + kIdle, {}, kExitOk, false},
+        {"exits with 1", "trap \"exit 1\" QUIT; touch ready.txt; " + kIdle, {"target 'a' failed: step 1 exited with 1"}, kExitTargetFailed, false},
+};
+
+TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsBySigquitHoweverTheStepEnds) {
+    for (const QuitCase &tested : kQuitCases) {
+        const std::string rest = "\ncommand = ['''" + tested.step + "''', \"touch second.txt\"]\n";
+        writeProject("[targets.a]" + rest + target("b", "touch b.txt"));
+        RunningNotch notch(lineFor("run --keep-going a b"), dir_.path(), RunningNotch::Group::kOwn);
+        waitForFile("ready.txt");
+
+        notch.sendToGroup(SIGQUIT);
+
+        EXPECT_EQ(notch.wait(), -SIGQUIT) << tested.name;
+        EXPECT_EQ(notices(), Lines{}) << tested.name;
+        EXPECT_EQ(exists("survived.txt"), tested.step_goes_on) << tested.name;
+        EXPECT_FALSE(exists("second.txt")) << tested.name;
+        EXPECT_FALSE(exists("b.txt")) << tested.name;
+        std::filesystem::remove(dir_.path() / "ready.txt");
+        std::filesystem::remove(dir_.path() / "survived.txt");
+    }
+}
+
+TEST_F(ParallelEndToEndSignalTest, WithoutKeepGoingNotchSurvivesASigquitAndOnlyTheStepCounts) {
+    for (const QuitCase &tested : kQuitCases) {
+        writeProject(target("a", tested.step) + target("b", "touch b.txt"));
+        RunningNotch notch(lineFor("run a b"), dir_.path(), RunningNotch::Group::kOwn);
+        waitForFile("ready.txt");
+
+        notch.sendToGroup(SIGQUIT);
+
+        EXPECT_EQ(notch.wait(), tested.exit_code) << tested.name;
+        EXPECT_EQ(notices(), tested.notices) << tested.name;
+        EXPECT_EQ(exists("b.txt"), tested.exit_code == kExitOk) << tested.name;
+        std::filesystem::remove(dir_.path() / "ready.txt");
+        std::filesystem::remove(dir_.path() / "b.txt");
+    }
+}
+
+TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsBySigquitAlsoAfterACtrlC) {
+    // The Step gets the Ctrl-C first, and only then waits for the SIGQUIT.
+    writeProject(
+            target("a", "trap \"touch asked.txt\" INT; trap \"exit 0\" QUIT; touch ready.txt; " + kIdle) + target("b", "touch b.txt"));
+    RunningNotch notch(lineFor("run --keep-going a b"), dir_.path(), RunningNotch::Group::kOwn);
+    waitForFile("ready.txt");
+    notch.sendToGroup(SIGINT);
+    waitForFile("asked.txt");
+
+    notch.sendToGroup(SIGQUIT);
+
+    EXPECT_EQ(notch.wait(), -SIGQUIT);
+    EXPECT_EQ(notices(), Lines{});
+    EXPECT_FALSE(exists("b.txt"));
+}
+
+TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsBySigterm) {
+    writeProject(target("a", "echo $$ > a.pid; touch ready.txt; " + kIdle) + target("b", "touch b.txt"));
+    RunningNotch notch(lineFor("run --keep-going a b"), dir_.path(), RunningNotch::Group::kOwn);
+    waitForFile("ready.txt");
+
+    notch.sendToGroup(SIGTERM);
+
+    EXPECT_EQ(notch.wait(), -SIGTERM);
+    EXPECT_EQ(notices(), Lines{});
+    EXPECT_FALSE(exists("b.txt"));
+    expectNothingRuns(1);
 }
 
 // Ctrl-C in runs that go on after a failure, with and without Jobs. The parameter is

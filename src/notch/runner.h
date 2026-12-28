@@ -149,6 +149,10 @@ struct RunOptions {
 //   also with exit code 0, or a Step that an interrupt ended. Writes "notch:
 //   interrupted" and returns kExitInterrupted. Without keep_going, only how the Step
 //   ends counts, as spec 0002 says.
+// - On Unix, without jobs, a SIGQUIT that notch gets while a Step runs, however that
+//   Step ends and also when a Ctrl-C came too. Once the Step ended, notch flushes out
+//   and log and ends by that signal, without a line. Without keep_going, only how the
+//   Step ends counts here too.
 // - Without jobs, out or log in an error state, which is looked at before each stage and
 //   before the summary. Returns kExitTargetFailed. What Steps write directly to notch's
 //   own stdout and stderr doesn't count.
@@ -163,7 +167,8 @@ struct RunOptions {
 // as a failed Target. Output of runParallel that can't be written gives
 // kExitTargetFailed without a line. Nothing escapes but std::bad_alloc. On Unix it
 // doesn't return when notch gets SIGTERM, SIGHUP or SIGQUIT while runParallel runs: it
-// stops everything, and then notch ends by that signal.
+// stops everything, and then notch ends by that signal. Nor does it after the SIGQUIT
+// that ends a run with keep_going, as above.
 int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
                std::span<const std::string> args, const RunOptions &options, NameStyle style,
                const Shell &shell, std::ostream &out, std::ostream &log);

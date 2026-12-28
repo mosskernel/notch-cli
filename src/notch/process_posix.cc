@@ -29,31 +29,29 @@ extern char **environ;
 namespace notch {
 namespace {
 
-// Whether notch got a SIGINT since the last InterruptGuard was made.
+// Whether notch got a SIGINT, or a SIGQUIT, since the last InterruptGuard was made.
 std::atomic<bool> got_interrupt{false};
-static_assert(std::atomic<bool>::is_always_lock_free, "the signal handler writes it");
+std::atomic<bool> got_quit{false};
+static_assert(std::atomic<bool>::is_always_lock_free, "the signal handler writes them");
 
-void noteInterrupt(int /*signal*/) {
-    got_interrupt = true;
+void noteSignal(int signal) {
+    (signal == SIGINT ? got_interrupt : got_quit) = true;
 }
 
-// Keeps notch alive through SIGINT, which it notes, and SIGQUIT, which it ignores.
-// Restores the actions they had before when it stops or goes out of scope.
+// Keeps notch alive through SIGINT and SIGQUIT, and notes them. Restores the actions
+// they had before when it stops or goes out of scope.
 class InterruptGuard {
 public:
     InterruptGuard() {
         got_interrupt = false;
+        got_quit = false;
 
         struct sigaction note{};
-        note.sa_handler = noteInterrupt;
+        note.sa_handler = noteSignal;
         note.sa_flags = SA_RESTART;
         sigemptyset(&note.sa_mask);
         sigaction(SIGINT, &note, &old_int_);
-
-        struct sigaction ignore{};
-        ignore.sa_handler = SIG_IGN;
-        sigemptyset(&ignore.sa_mask);
-        sigaction(SIGQUIT, &ignore, &old_quit_);
+        sigaction(SIGQUIT, &note, &old_quit_);
     }
 
     InterruptGuard(const InterruptGuard &) = delete;
@@ -61,16 +59,14 @@ public:
 
     ~InterruptGuard() { stop(); }
 
-    // Restores the old actions, and returns whether notch got a SIGINT before that.
-    // Restoring comes first, so that no SIGINT is caught without being reported.
-    bool stop() {
-        if (!stopped_) {
-            stopped_ = true;
-            sigaction(SIGINT, &old_int_, nullptr);
-            sigaction(SIGQUIT, &old_quit_, nullptr);
-        }
+    // Restores the old actions. Read got_interrupt and got_quit only after this, so that
+    // no signal is caught without being reported.
+    void stop() {
+        if (stopped_) return;
 
-        return got_interrupt;
+        stopped_ = true;
+        sigaction(SIGINT, &old_int_, nullptr);
+        sigaction(SIGQUIT, &old_quit_, nullptr);
     }
 
 private:
@@ -177,9 +173,15 @@ StepResult runStep(const Shell &shell, std::string_view step, const std::filesys
     if (failed) throw startError(failure, arguments[0], folder);
 
     StepResult result = resultOf(status);
-    result.notch_interrupted = interrupt_guard.stop();
+    interrupt_guard.stop();
+    result.notch_interrupted = got_interrupt;
+    result.notch_quit = got_quit;
 
     return result;
+}
+
+void endNotchByQuit() {
+    endBySignal(SIGQUIT);
 }
 
 std::optional<std::filesystem::path> findOnPath(std::string_view name) {

@@ -71,8 +71,9 @@ StageToRun stageToRun(std::span<const Project> projects, const RunStage &stage, 
 // Runs every Step of target in order, connected to notch's own streams and the last one
 // with its args, stopping at the first that does not exit 0 and writing its failure line
 // to log. With keep_going, a Ctrl-C that notch gets meanwhile counts as an interrupt,
-// however the Step ends. Returns kExitOk, kExitTargetFailed or kExitInterrupted.
-int runSteps(const StageTarget &target, bool keep_going, const Shell &shell, std::ostream &log) {
+// however the Step ends, and a SIGQUIT ends notch. Returns kExitOk, kExitTargetFailed or
+// kExitInterrupted.
+int runSteps(const StageTarget &target, bool keep_going, const Shell &shell, std::ostream &out, std::ostream &log) {
     const std::vector<std::string> &steps = target.target->steps;
     for (std::size_t index = 0; index < steps.size(); ++index) {
         const std::size_t number = index + 1;
@@ -89,6 +90,11 @@ int runSteps(const StageTarget &target, bool keep_going, const Shell &shell, std
             return kExitTargetFailed;
         }
 
+        if (keep_going && result.notch_quit) {
+            out.flush();
+            log.flush();
+            endNotchByQuit();
+        }
         if (result.end == StepResult::End::kInterrupted || (keep_going && result.notch_interrupted)) {
             writeInterrupted(log);
             return kExitInterrupted;
@@ -112,7 +118,7 @@ ParallelResult runAlone(const StageToRun &stage, bool keep_going, const Shell &s
     }
 
     const StageTarget &target = stage.work.targets.front();
-    ParallelResult result{runSteps(target, keep_going, shell, log), {}};
+    ParallelResult result{runSteps(target, keep_going, shell, out, log), {}};
     if (keep_going && result.exit_code == kExitTargetFailed) {
         result.failed.push_back(target.target);
     }

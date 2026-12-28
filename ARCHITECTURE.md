@@ -161,7 +161,8 @@ every run with `-j`, take another way from step 7:
 With `--keep-going`, `runTogether` (with `-j`) or `runInTurn` (without) in `runner.cc` then goes through the
 stages in Run order with a `FailureRecord`: a stage that waits for something that didn't succeed is
 skipped, and the summary ends the run. A failure without failed Targets in the `ParallelResult` means that
-something else ended the run, so its exit code is returned at once.
+something else ended the run, so its exit code is returned at once. Without `-j`, a SIGQUIT that `runStep`
+reports in `notch_quit` ends notch right after that Step, by `endNotchByQuit`; without `--keep-going` it is not looked at.
 
 [Spec 0011](docs/specs/0011-parallel-targets.md) and [spec 0012](docs/specs/0012-parallel-runs.md) have
 the exact lines and exit codes.

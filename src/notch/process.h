@@ -47,6 +47,12 @@ struct StepResult {
     // Ctrl-C can end in any way, and one can end by an interrupt that notch didn't
     // get. ProcessGroup leaves it false, since it gives Interrupted events.
     bool notch_interrupted = false;
+
+    // Whether notch itself got a SIGQUIT while the Step ran, which asks it to end. Set
+    // by runStep only, always false on Windows, and separate from end, as
+    // notch_interrupted is. ProcessGroup leaves it false, since it gives EndRequested
+    // events.
+    bool notch_quit = false;
 };
 
 // Thrown by runStep and runCaptured when the process can't be started or
@@ -67,13 +73,20 @@ public:
 // The result's notch_interrupted tells whether notch got a SIGINT (Unix) or a
 // Ctrl-C or Ctrl-Break (Windows) during this call. It says nothing about an earlier
 // Step. SIGQUIT doesn't count. On Windows, one that comes just as the Step ends can
-// be missed.
+// be missed. notch_quit tells the same about a SIGQUIT, on Unix only. The caller
+// decides whether notch then goes on or calls endNotchByQuit.
 //
 // Throws StepStartError when the process can't be started, waited for or its
 // exit code read.
 StepResult runStep(const Shell &shell, std::string_view step,
                    const std::filesystem::path &cwd,
                    const std::map<std::string, std::string> &env);
+
+// Ends notch by the default action of SIGQUIT, so that whoever started notch sees how
+// it ended. Call it only after a result with notch_quit. No destructor runs and no
+// stream is flushed, so flush them first. On Windows, where notch_quit is never set, it
+// ends notch with exit code 1.
+[[noreturn]] void endNotchByQuit();
 
 // How a program run by runCaptured ended, and everything it wrote.
 struct CapturedResult {
@@ -156,8 +169,8 @@ public:
     };
 
     // A Step's Shell ended, with result as runStep would give it, except that
-    // notch_interrupted is always false. What it started may still run, until the
-    // group is stopped.
+    // notch_interrupted and notch_quit are always false. What it started may still
+    // run, until the group is stopped.
     struct Ended {
         StepId id;
         StepResult result;

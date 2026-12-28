@@ -180,7 +180,9 @@ exit code stays 1.
   failed, so that `runTargets` can skip what depends on them.
 - **`step_report.h`**: gets the two lines of the summary.
 - **`process.h`**: `StepResult` also says whether notch got a Ctrl-C while `runStep` waited for
-  the Step. `ProcessGroup` doesn't change. One serves a whole run with `-j`.
+  the Step, and on Unix whether it got a SIGQUIT. After that one, a run with `--keep-going` and
+  without `-j` calls the new `endNotchByQuit`, which ends notch by SIGQUIT. `ProcessGroup` doesn't
+  change. One serves a whole run with `-j`.
 
 ## Decisions
 
