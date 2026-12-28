@@ -450,11 +450,9 @@ UINT driveFurtherKeyPress() {
 
 // Gets one real Ctrl-Break, which goes to every process on the console.
 UINT driveCtrlBreak() {
-    const std::string output = outputOfInterruptedRun("slow", "sleep", "ready", [] {
+    const std::string output = outputOfInterruptedRun("slow", "sleep", "started", [] {
         waitFor([] { return fileExists("first") && fileExists("second"); });
-        std::ofstream("pressing.txt").close();
         GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
-        std::ofstream("pressed.txt").close();
     });
 
     return output.find("bye") != std::string::npos ? 0 : 1;
@@ -521,6 +519,8 @@ bool runAsChild() {
         stay(argument);
     } else if (program == "slow") {
         SetConsoleCtrlHandler(endSlowly, TRUE);
+        // A whole line, since notch holds back an incomplete one.
+        writeAll(STD_OUTPUT_HANDLE, "started\n");
         stay(argument);
     } else if (program == "endless") {
         SetConsoleCtrlHandler(goOn, TRUE);
