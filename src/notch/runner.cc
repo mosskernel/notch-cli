@@ -19,8 +19,8 @@
 namespace notch {
 namespace {
 
-// A stage of the Run order, ready to run.
-struct PlannedStage {
+// A stage of the Run order, with everything that running it needs.
+struct StageToRun {
     std::string shown_name;  // of the stage's own Target
     bool is_parallel;        // whether that is a Parallel Target
     std::size_t name_width;  // the longest shown name in the whole parallel list, or of the Target with Steps
@@ -37,35 +37,35 @@ std::string shownName(const QualifiedName &name, NameStyle style) {
 
 // Looks up everything that running stage needs. args are for the Target with Steps
 // that is the stage's own.
-PlannedStage plan(std::span<const Project> projects, const RunStage &stage, std::span<const std::string> args, NameStyle style) {
-    const auto stageTarget = [&](const QualifiedName &name) {
+StageToRun stageToRun(std::span<const Project> projects, const RunStage &stage, std::span<const std::string> args, NameStyle style) {
+    const auto stage_target = [&](const QualifiedName &name) {
         const Project &project = *projectNamed(projects, name.project);
         return StageTarget{shownName(name, style), &project.targets.at(name.target), project.root};
     };
 
-    StageTarget own = stageTarget(stage.target);
+    StageTarget own = stage_target(stage.target);
     const std::vector<TargetReference> &parallel = own.target->parallel;
-    PlannedStage planned{own.shown_name, !parallel.empty(), 0, {}};
+    StageToRun to_run{own.shown_name, !parallel.empty(), 0, {}};
 
-    if (planned.is_parallel) {
+    if (to_run.is_parallel) {
         for (const TargetReference &entry : parallel) {
             const std::string &project = entry.project.empty() ? stage.target.project : entry.project;
-            planned.name_width = std::max(planned.name_width, shownName({project, entry.target}, style).size());
+            to_run.name_width = std::max(to_run.name_width, shownName({project, entry.target}, style).size());
         }
         for (const QualifiedName &name : stage.listed) {
-            planned.work.targets.push_back(stageTarget(name));
+            to_run.work.targets.push_back(stage_target(name));
         }
     } else {
         own.args = args;
-        planned.name_width = own.shown_name.size();
-        planned.work.targets.push_back(own);
+        to_run.name_width = own.shown_name.size();
+        to_run.work.targets.push_back(own);
     }
 
     for (const QualifiedName &name : stage.waits_for) {
-        planned.work.waits_for.push_back(stageTarget(name).target);
+        to_run.work.waits_for.push_back(stage_target(name).target);
     }
 
-    return planned;
+    return to_run;
 }
 
 // Runs every Step of target in order, connected to notch's own streams and the last one
@@ -104,7 +104,7 @@ int runSteps(const StageTarget &target, bool keep_going, const Shell &shell, std
 
 // Runs one stage by itself, for a run without Jobs. stage has something to run. Returns
 // what runParallel does, also for a Target with Steps.
-ParallelResult runAlone(const PlannedStage &stage, bool keep_going, const Shell &shell, std::ostream &out, std::ostream &log) {
+ParallelResult runAlone(const StageToRun &stage, bool keep_going, const Shell &shell, std::ostream &out, std::ostream &log) {
     if (stage.is_parallel) {
         // What it waits for ran before this call.
         const ParallelStage work{stage.work.targets, {}};
@@ -121,11 +121,11 @@ ParallelResult runAlone(const PlannedStage &stage, bool keep_going, const Shell 
 }
 
 // Runs all stages with jobs Jobs. Returns what runParallel does.
-ParallelResult runWithJobs(std::span<const PlannedStage> stages, std::size_t jobs, bool keep_going, const Shell &shell,
+ParallelResult runWithJobs(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, const Shell &shell,
                            std::ostream &out, std::ostream &log) {
     std::size_t name_width = 0;
     std::vector<ParallelStage> work;
-    for (const PlannedStage &stage : stages) {
+    for (const StageToRun &stage : stages) {
         if (stage.work.targets.empty()) continue;
 
         for (const StageTarget &target : stage.work.targets) {
@@ -142,7 +142,7 @@ ParallelResult runWithJobs(std::span<const PlannedStage> stages, std::size_t job
 class FailureRecord {
 public:
     // Notes that Targets of stage failed: those of its targets that are in failed.
-    void addFailures(const PlannedStage &stage, std::span<const Target *const> failed) {
+    void addFailures(const StageToRun &stage, std::span<const Target *const> failed) {
         for (const StageTarget &target : stage.work.targets) {
             if (std::ranges::find(failed, target.target) == failed.end()) continue;
 
@@ -154,7 +154,7 @@ public:
     // Whether stage can't run, since something it waits for hasn't succeeded. Notes it
     // as skipped then. Call it for every stage in Run order, after addFailures for all
     // earlier ones.
-    bool skips(const PlannedStage &stage) {
+    bool skips(const StageToRun &stage) {
         const bool skipped = std::ranges::any_of(stage.work.waits_for, [this](const Target *target) { return unsuccessful_.contains(target); });
         if (!skipped) return false;
 
@@ -185,8 +185,8 @@ private:
 
 // Ends a run that got a Ctrl-C while what ended Targets left behind was stopped. later
 // are the stages after those that ran. Returns the exit code of the run.
-int finishInterrupted(FailureRecord record, std::span<const PlannedStage> later, std::ostream &log) {
-    const bool is_over = std::ranges::all_of(later, [&record](const PlannedStage &stage) {
+int finishInterrupted(FailureRecord record, std::span<const StageToRun> later, std::ostream &log) {
+    const bool is_over = std::ranges::all_of(later, [&record](const StageToRun &stage) {
         return record.skips(stage) || stage.work.targets.empty();
     });
     if (is_over && record.hasFailures()) return kExitTargetFailed;
@@ -196,13 +196,13 @@ int finishInterrupted(FailureRecord record, std::span<const PlannedStage> later,
 }
 
 // Runs stages at the same time, as runTargets does with Jobs.
-int runTogether(std::span<const PlannedStage> stages, std::size_t jobs, bool keep_going, const Shell &shell,
+int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, const Shell &shell,
                 std::ostream &out, std::ostream &log) {
     const ParallelResult result = runWithJobs(stages, jobs, keep_going, shell, out, log);
     if (result.exit_code != kExitOk && result.failed.empty()) return result.exit_code;
 
     FailureRecord record;
-    for (const PlannedStage &stage : stages) {
+    for (const StageToRun &stage : stages) {
         if (!record.skips(stage)) {
             record.addFailures(stage, result.failed);
         }
@@ -213,14 +213,14 @@ int runTogether(std::span<const PlannedStage> stages, std::size_t jobs, bool kee
 }
 
 // Runs stages one after another, as runTargets does without Jobs.
-int runInTurn(std::span<const PlannedStage> stages, bool keep_going, const Shell &shell, std::ostream &out, std::ostream &log) {
-    const auto cannotWrite = [&] { return keep_going && (!out || !log); };
+int runInTurn(std::span<const StageToRun> stages, bool keep_going, const Shell &shell, std::ostream &out, std::ostream &log) {
+    const auto cannot_write = [&] { return keep_going && (!out || !log); };
 
     FailureRecord record;
     for (std::size_t index = 0; index < stages.size(); ++index) {
-        if (cannotWrite()) return kExitTargetFailed;
+        if (cannot_write()) return kExitTargetFailed;
 
-        const PlannedStage &stage = stages[index];
+        const StageToRun &stage = stages[index];
         if (record.skips(stage) || stage.work.targets.empty()) continue;
 
         const ParallelResult result = runAlone(stage, keep_going, shell, out, log);
@@ -229,7 +229,7 @@ int runInTurn(std::span<const PlannedStage> stages, bool keep_going, const Shell
         record.addFailures(stage, result.failed);
         if (result.interrupted_while_stopping) return finishInterrupted(record, stages.subspan(index + 1), log);
     }
-    if (record.hasFailures() && cannotWrite()) return kExitTargetFailed;
+    if (record.hasFailures() && cannot_write()) return kExitTargetFailed;
 
     return record.finish(log);
 }
@@ -239,10 +239,10 @@ int runInTurn(std::span<const PlannedStage> stages, bool keep_going, const Shell
 int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
                std::span<const std::string> args, const RunOptions &options, NameStyle style,
                const Shell &shell, std::ostream &out, std::ostream &log) {
-    std::vector<PlannedStage> stages;
+    std::vector<StageToRun> stages;
     for (const RunStage &stage : runOrder(projects, targets)) {
         const bool gets_args = !args.empty() && stage.target == targets.front();
-        stages.push_back(plan(projects, stage, gets_args ? args : std::span<const std::string>{}, style));
+        stages.push_back(stageToRun(projects, stage, gets_args ? args : std::span<const std::string>{}, style));
     }
 
     if (options.jobs) return runTogether(stages, *options.jobs, options.keep_going, shell, out, log);
