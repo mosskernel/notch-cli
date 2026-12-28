@@ -355,7 +355,7 @@ Header comments are full contracts here, so write them in full: later tasks code
   - Workspaces, end to end: `["api/dev", "web/dev"]` in their own folders with qualified names.
   - By hand, in a terminal: the spec's example, with a real Ctrl-C.
   - Existing behaviour: `notch run lint && notch run test -- -j 8`, and CI green on Linux, macOS and Windows.
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
@@ -364,3 +364,7 @@ Header comments are full contracts here, so write them in full: later tasks code
 - **D:** no reader threads and no queue of limited size. Overlapped reads, ended Shells and Ctrl-C arrive on one
   I/O completion port, because a blocking read can't tell when all that the Shell wrote has been read while a child
   still holds the pipe. Memory stays limited to one 16 KiB read per stream.
+- **Integration:** `main.cc`, which no task owned, now ends with `std::_Exit` when stdout or stderr has failed.
+  On macOS notch otherwise ended by SIGPIPE, with 141 instead of 1, after `notch run dev | head -n 1`.
+- **Integration, Windows:** Git's `sh.exe` sometimes doesn't stop on Ctrl-Break and is then killed after the grace
+  period. The end-to-end test of a failure accepts that there.
