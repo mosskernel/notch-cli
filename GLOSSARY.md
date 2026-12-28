@@ -46,11 +46,11 @@ doesn't follow it are skipped when versioning.
 
 ## Dependency
 
-A Target that must run before another Target. A Target lists its Dependencies in
+A Target that must finish before another Target starts. A Target lists its Dependencies in
 `depends_on`, by name, or by qualified name when they are in another Project of
 the Workspace.
 
-- **Avoid:** prerequisite, requirement, a relationship between Projects (that is a [Bundle](#bundle) or a [Use](#use))
+- **Avoid:** prerequisite, requirement, an entry of `parallel` (see [Parallel Target](#parallel-target)), a relationship between Projects (that is a [Bundle](#bundle) or a [Use](#use))
 - **In code:** `Dependency`, `Target::depends_on` in `src/notch/project.h`
 - **See also:** [Qualified name](#qualified-name), [Target](#target)
 
@@ -73,6 +73,16 @@ or a pattern that matches it. Member order is the order the file gives them.
 - **Avoid:** package, subproject, child
 - **In code:** `Workspace::projects` in `src/notch/workspace.h`, `memberFolders` in `src/notch/workspace_members.h`
 - **See also:** [Project](#project), [Workspace](#workspace)
+
+## Parallel Target
+
+A Target that runs other Targets at the same time, such as a backend and a frontend.
+It lists them in `parallel` and has no Steps of its own. The Targets it lists are
+not its Dependencies: they don't have to finish before it starts.
+
+- **Avoid:** group, composite target, concurrent target
+- **In code:** the `parallel` key of `notch.toml` (spec 0011, not built yet)
+- **See also:** [Dependency](#dependency), [Run order](#run-order), [Target](#target)
 
 ## Project
 
@@ -128,7 +138,7 @@ git host, is not part of a Release.
 The sequence of Targets that one `notch run` runs. Each named Target comes
 after its Dependencies, which come depth-first in `depends_on` order. The named
 Targets come in the order given on the command line, and every Target appears
-at most once.
+at most once. The Targets that a Parallel Target lists share its place in the order.
 
 - **Avoid:** schedule, plan (a plan is a build document), pipeline
 - **In code:** `runOrder` in `src/notch/runner.h`
@@ -176,11 +186,11 @@ the default is `v{version}`.
 
 A named task that a Project defines, such as `build`, `test` or `test:unit`.
 It runs one or more Steps, and it can have a description, a working folder,
-environment variables and Dependencies.
+environment variables and Dependencies. A Parallel Target runs other Targets instead.
 
 - **Avoid:** task, script, job
 - **In code:** `Target` in `src/notch/project.h`
-- **See also:** [Dependency](#dependency), [Step](#step)
+- **See also:** [Dependency](#dependency), [Parallel Target](#parallel-target), [Step](#step)
 
 ## Target arguments
 
