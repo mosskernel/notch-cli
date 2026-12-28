@@ -1,6 +1,6 @@
 # 0011. Parallel Targets
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-28
 
 ## Problem
@@ -222,6 +222,19 @@ are checked, with exit 2: `notch: arguments after '--' cannot be used with paral
   suspends notch but not the processes it runs.
 - **Known limitation:** a Shell without job control makes what it starts with `&` ignore
   SIGINT. After Ctrl-C such a process runs on until notch kills it after 5 seconds.
+- **Known limitation:** while whatever reads notch's output doesn't read on, such as a paused
+  `notch run dev | less`, notch waits to write. Ctrl-C, a request to end and the grace period
+  then have no effect until it reads on or closes the output.
+- **Known limitation:** a process that notch may not signal, such as one started with `sudo`,
+  isn't stopped on Unix. notch waits for it until the grace period is over, on macOS only when it
+  is the Step's Shell itself, and then ends without a line while it runs on.
+- **Known limitation:** on Linux without a readable `/proc`, ended processes that nobody
+  reaps, as in some containers, count as running until the grace period is over.
+- **Known limitation, Windows:** Git's `sh.exe` sometimes doesn't stop on Ctrl-Break. notch then
+  kills it after the grace period, with the line for that.
+- **Known limitation, Windows:** Ctrl-Break also reaches the Steps directly. A Step that handles
+  it by exiting with a non-zero code before notch gets the key makes the run a failure, with exit
+  code 1, and the others are then killed at once.
 - **notch's own `notch.toml`** can't use `parallel` until a release has it.
 
 Readings made while planning, where the text above leaves room:
@@ -248,7 +261,8 @@ Readings made while planning, where the text above leaves room:
   notch still ends by that signal afterwards. No line announces it.
 - **Output that can't be written** is noticed at the next write, to stdout or stderr. notch
   then stops everything without a line of its own.
-- **Ctrl-Break** on Windows does the same as Ctrl-C.
+- **Ctrl-Break** on Windows does the same as Ctrl-C. When a Step ended by an interrupt before
+  notch got one, the first that notch gets counts as the same key press, and a later one kills.
 - **An ignored SIGHUP stays ignored**, so that `nohup notch run dev` outlives its terminal, as
   it does for a Target with Steps.
 
