@@ -30,6 +30,7 @@
 #include "notch/cli.h"
 #include "notch/process.h"
 #include "notch/project.h"
+#include "notch/target_arguments.h"
 #include "test_support.h"
 
 namespace notch {
@@ -47,6 +48,15 @@ const std::string kIdle = "n=0; while [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1))
 std::string waitFor(const std::string &file) {
     return "n=0; while [ ! -f " + file + " ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; [ -f " + file + " ]";
 }
+
+// Lets a Target take part in counting how many run at once: name is there while step
+// runs. Give each Target its own name.
+std::string whileRunning(const std::string &name, const std::string &step) {
+    return "touch run." + name + "; " + step + "; rm run." + name;
+}
+
+// Adds a line to counts.txt with how many Steps in whileRunning run now.
+const std::string kCountRunning = "set -- run.*; echo $# >> counts.txt";
 
 // Keeps what is written, and does something once certain texts have been flushed.
 class WatchedBuffer : public std::stringbuf {
@@ -85,6 +95,31 @@ private:
     bool broken_ = false;
 };
 
+// The names of the Targets in a stage, and of those that it waits for.
+struct StageNames {
+    std::vector<std::string> targets;
+    std::vector<std::string> waits_for = {};
+};
+
+using Names = std::vector<std::string>;
+
+ParallelOptions withJobs(std::size_t jobs) {
+    return {jobs, false, kLongGrace};
+}
+
+ParallelOptions keepGoing(std::size_t jobs, std::chrono::milliseconds grace_period = kLongGrace) {
+    return {jobs, true, grace_period};
+}
+
+Names namesOf(const std::vector<const Target *> &targets) {
+    Names names;
+    for (const Target *target : targets) {
+        names.push_back(target->name);
+    }
+
+    return names;
+}
+
 // Runs Targets at the same time, in a TempDir, through the real Shell.
 class ParallelRunTest : public ::testing::Test {
 protected:
@@ -110,6 +145,58 @@ protected:
         options.grace_period = grace_period;
 
         return runParallel({&stage, 1}, width, options, findShell(), out_, log_).exit_code;
+    }
+
+    // Runs the Targets that were added, in stages. args are those of the Target
+    // called args_target.
+    ParallelResult runStages(const std::vector<StageNames> &names, const ParallelOptions &options,
+                             const std::string &args_target = "", const std::vector<std::string> &args = {}) {
+        std::vector<ParallelStage> stages;
+        std::size_t width = 0;
+        for (const StageNames &stage_names : names) {
+            ParallelStage &stage = stages.emplace_back();
+            for (const std::string &name : stage_names.targets) {
+                stage.targets.push_back({name, targetNamed(name), root_.path()});
+                if (name == args_target) {
+                    stage.targets.back().args = args;
+                }
+                width = std::max(width, name.size());
+            }
+            for (const std::string &name : stage_names.waits_for) {
+                stage.waits_for.push_back(targetNamed(name));
+            }
+        }
+
+        return runParallel(stages, width, options, findShell(), out_, log_);
+    }
+
+    const Target *targetNamed(const std::string &name) const {
+        const auto found = std::find_if(targets_.begin(), targets_.end(), [&](const Target &target) { return target.name == name; });
+        return &*found;
+    }
+
+    // The names of the Targets whose Steps were echoed, one for each Step, in order.
+    std::vector<std::string> echoedNames() const {
+        std::istringstream lines(log_buffer_.str());
+        std::vector<std::string> names;
+        for (std::string line; std::getline(lines, line);) {
+            if (line.starts_with("> ")) {
+                names.push_back(line.substr(2, line.find(':') - 2));
+            }
+        }
+
+        return names;
+    }
+
+    // The highest number in counts.txt, or 0 when there is none.
+    int highestCount() const {
+        std::istringstream counts(read("counts.txt"));
+        int highest = 0;
+        for (int count = 0; counts >> count;) {
+            highest = std::max(highest, count);
+        }
+
+        return highest;
     }
 
     // The content of file in the folder, or empty when it can't be read.
@@ -298,6 +385,251 @@ TEST_F(ParallelRunTest, OutputOfTheLastStepThatCannotBeWrittenIsAFailure) {
 
     EXPECT_EQ(code, kExitTargetFailed);
     EXPECT_EQ(log(), "a | now\n");
+}
+
+TEST_F(ParallelRunTest, StagesRunAtTheSameTimeWithEnoughJobs) {
+    addTarget("a", {"touch a.txt; " + waitFor("b.txt")});
+    addTarget("b", {"touch b.txt; " + waitFor("a.txt")});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(log(), "");
+}
+
+TEST_F(ParallelRunTest, NoMoreStagesRunAtOnceThanThereAreJobs) {
+    // Every Target waits until its partner runs too, so two at once are needed.
+    const std::vector<std::pair<std::string, std::string>> partners = {{"a", "b"}, {"b", "a"}, {"c", "d"}, {"d", "c"}};
+    for (const auto &[name, partner] : partners) {
+        addTarget(name, {whileRunning(name, "touch in." + name + "; " + waitFor("in." + partner) + "; sleep 0.2; " + kCountRunning)});
+    }
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}, {{"c"}}, {{"d"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(highestCount(), 2);
+    EXPECT_EQ(echoedNames(), (Names{"a", "b", "c", "d"}));
+}
+
+TEST_F(ParallelRunTest, WithOneJobTheStagesRunOneByOneInOrder) {
+    for (const std::string name : {"c", "a", "b"}) {
+        addTarget(name, {whileRunning(name, "echo " + name + " >> order.txt; sleep 0.1; " + kCountRunning)});
+    }
+
+    const ParallelResult result = runStages({{{"c"}}, {{"a"}}, {{"b"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(highestCount(), 1);
+    EXPECT_EQ(read("order.txt"), "c\na\nb\n");
+}
+
+TEST_F(ParallelRunTest, ThereMayBeMoreJobsThanStages) {
+    addTarget("a", {"touch a.txt"});
+    addTarget("b", {"touch b.txt"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, withJobs(8));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(exists("a.txt"));
+    EXPECT_TRUE(exists("b.txt"));
+}
+
+TEST_F(ParallelRunTest, AFreedJobGoesToTheFirstReadyStage) {
+    // When b ends, c still waits for a, so d is first. When a ends, c comes before e.
+    addTarget("a", {waitFor("d.txt")});
+    addTarget("b", {"true"});
+    addTarget("c", {"touch c.txt"});
+    addTarget("d", {"touch d.txt; " + waitFor("c.txt")});
+    addTarget("e", {"true"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}, {{"c"}, {"a"}}, {{"d"}}, {{"e"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(echoedNames(), (Names{"a", "b", "d", "c", "e"}));
+}
+
+TEST_F(ParallelRunTest, ADiamondRunsItsSidesTogetherBetweenItsEnds) {
+    addTarget("d", {"sleep 0.1; echo d >> d.txt"});
+    addTarget("b", {"[ -f d.txt ] && touch b.txt; " + waitFor("c.txt") + "; sleep 0.1; touch b.done"});
+    addTarget("c", {"[ -f d.txt ] && touch c.txt; " + waitFor("b.txt") + "; sleep 0.2; touch c.done"});
+    addTarget("a", {"[ -f b.done ] && [ -f c.done ]"});
+
+    const ParallelResult result = runStages({{{"d"}}, {{"b"}, {"d"}}, {{"c"}, {"d"}}, {{"a"}, {"b", "c"}}}, withJobs(8));
+
+    EXPECT_EQ(result.exit_code, kExitOk) << log();
+    EXPECT_EQ(read("d.txt"), "d\n");
+    EXPECT_EQ(echoedNames(), (Names{"d", "b", "c", "a"}));
+}
+
+TEST_F(ParallelRunTest, ATargetKeepsItsJobBetweenItsSteps) {
+    addTarget("a", {"true", "true"});
+    addTarget("b", {"true"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(echoedNames(), (Names{"a", "a", "b"}));
+}
+
+TEST_F(ParallelRunTest, TheTargetArgumentsGoToTheLastStepOfTheirTargetOnly) {
+    addTarget("a", {"echo first"});
+    addTarget("b", {"echo one", "echo two"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, withJobs(1), "b", {"x y"});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(out(), "a | first\nb | one\nb | two x y\n");
+    const std::string last_step = appendArguments(findShell().kind, "echo two", std::vector<std::string>{"x y"});
+    EXPECT_EQ(log_buffer_.str(), "> a: echo first\n> b: echo one\n> b: " + last_step + "\n");
+}
+
+TEST_F(ParallelRunTest, TheTargetsOfAStageStartTogetherWithOneJob) {
+    addTarget("a", {"touch a.txt; " + waitFor("b.txt") + "; " + waitFor("c.txt")});
+    addTarget("b", {"touch b.txt; " + waitFor("a.txt") + "; " + waitFor("c.txt")});
+    addTarget("c", {"touch c.txt; " + waitFor("a.txt") + "; " + waitFor("b.txt")});
+
+    const ParallelResult result = runStages({{{"a", "b", "c"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+}
+
+TEST_F(ParallelRunTest, AStageOfSeveralTargetsRunsNextToOneOtherWithTwoJobs) {
+    addTarget("a", {"touch a.txt; " + waitFor("c.txt") + "; sleep 0.2; touch a.done"});
+    addTarget("b", {"touch b.txt; " + waitFor("c.txt") + "; sleep 0.2; touch b.done"});
+    addTarget("c", {"touch c.txt; " + waitFor("a.txt") + "; " + waitFor("b.txt") + "; sleep 0.2; touch c.done"});
+    addTarget("d", {"[ -f c.done ] || { [ -f a.done ] && [ -f b.done ]; }"});
+
+    const ParallelResult result = runStages({{{"a", "b"}}, {{"c"}}, {{"d"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitOk) << log();
+}
+
+TEST_F(ParallelRunTest, AStageKeepsItsJobUntilAllItsTargetsEnded) {
+    addTarget("a", {"touch a.txt"});
+    addTarget("b", {waitFor("a.txt") + "; sleep 0.3; touch b.done"});
+    addTarget("c", {"[ -f b.done ]"});
+
+    const ParallelResult result = runStages({{{"a", "b"}}, {{"c"}, {"a"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk) << log();
+}
+
+TEST_F(ParallelRunTest, WhatWaitsForOneTargetOfAStageStartsWhileTheOthersRun) {
+    addTarget("a", {"true"});
+    addTarget("b", {waitFor("c.txt") + "; sleep 0.1; touch b.done"});
+    addTarget("c", {"touch c.txt"});
+    addTarget("d", {"[ -f b.done ]"});
+
+    const ParallelResult result = runStages({{{"a", "b"}}, {{"d"}, {"a", "b"}}, {{"c"}, {"a"}}}, withJobs(4));
+
+    EXPECT_EQ(result.exit_code, kExitOk) << log();
+    EXPECT_EQ(echoedNames(), (Names{"a", "b", "c", "d"}));
+}
+
+TEST_F(ParallelRunTest, AFailureWithoutKeepGoingStartsNoOtherStage) {
+    addTarget("a", {"exit 4"});
+    addTarget("b", {"touch b.txt"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_EQ(log(), "notch: target 'a' failed: step 1 exited with 4\n");
+    EXPECT_FALSE(exists("b.txt"));
+}
+
+TEST_F(ParallelRunTest, KeepGoingRunsEverythingThatDoesNotWaitForAFailure) {
+    addTarget("a", {"exit 2"});
+    addTarget("direct", {"touch direct.txt"});
+    addTarget("indirect", {"touch indirect.txt"});
+    addTarget("other", {"touch other.txt"});
+    addTarget("last", {"touch last.txt"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"direct"}, {"a"}}, {{"indirect"}, {"direct"}}, {{"other"}}, {{"last"}, {"other"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), Names{"a"});
+    EXPECT_FALSE(result.interrupted_while_stopping);
+    EXPECT_EQ(echoedNames(), (Names{"a", "other", "last"}));
+    EXPECT_EQ(log(), "notch: target 'a' failed: step 1 exited with 2\n");
+}
+
+TEST_F(ParallelRunTest, KeepGoingLeavesRunningTargetsAloneAndListsFailuresInStageOrder) {
+    addTarget("a", {waitFor("c.txt") + "; sleep 0.2; exit 1", "touch second.txt"});
+    addTarget("b", {waitFor("c.txt") + "; sleep 0.1; touch b.done"});
+    addTarget("c", {"touch c.txt; exit 3"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}, {{"c"}}}, keepGoing(3));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), (Names{"a", "c"}));
+    EXPECT_EQ(log(), "notch: target 'c' failed: step 1 exited with 3\nnotch: target 'a' failed: step 1 exited with 1\n");
+    EXPECT_TRUE(exists("b.done"));
+    EXPECT_FALSE(exists("second.txt"));
+}
+
+TEST_F(ParallelRunTest, KeepGoingLetsTheOthersOfTheSameStageEnd) {
+    addTarget("a", {"touch a.txt; exit 1"});
+    addTarget("b", {waitFor("a.txt") + "; sleep 0.2", "touch b.done"});
+    addTarget("both", {"true"});
+    addTarget("only-b", {"true"});
+
+    const ParallelResult result = runStages({{{"a", "b"}}, {{"both"}, {"a", "b"}}, {{"only-b"}, {"b"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), Names{"a"});
+    EXPECT_TRUE(exists("b.done"));
+    EXPECT_EQ(echoedNames(), (Names{"a", "b", "b", "only-b"}));
+}
+
+TEST_F(ParallelRunTest, KeepGoingGoesOnAfterTargetsThatCannotStart) {
+    addTarget("a", {"true", "true"}, "missing");
+    addTarget("b", {"true"}, "missing");
+    addTarget("c", {"touch c.txt"});
+    addTarget("d", {"true"}, "missing");
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b", "c"}}, {{"d"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), (Names{"a", "b", "d"}));
+    EXPECT_EQ(echoedNames(), (Names{"a", "b", "c", "d"}));
+    EXPECT_TRUE(exists("c.txt"));
+    EXPECT_EQ(log().find("notch: stopping"), std::string::npos) << log();
+}
+
+TEST_F(ParallelRunTest, KeepGoingEndsWhenNoTargetCanStart) {
+    addTarget("a", {"true"}, "missing");
+    addTarget("b", {"true"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}, {"a"}}}, keepGoing(2));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), Names{"a"});
+    EXPECT_EQ(echoedNames(), Names{"a"});
+}
+
+TEST_F(ParallelRunTest, KeepGoingWithoutAFailureSucceeds) {
+    addTarget("a", {"true"});
+    addTarget("b", {"true"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}, {"a"}}}, keepGoing(2));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_FALSE(result.interrupted_while_stopping);
+    EXPECT_EQ(log(), "");
+}
+
+TEST_F(ParallelRunTest, KeepGoingEndsWhenAFailureLineCannotBeWritten) {
+    out_buffer_.whenShown({"a | now"}, [this] { log_buffer_.breakDown(); });
+    addTarget("a", {"echo now; exit 1"});
+    addTarget("b", {"touch b.txt"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_FALSE(exists("b.txt"));
 }
 
 // What stops processes that go on needs signals: on Windows, sh.exe only takes part
@@ -599,6 +931,198 @@ TEST_F(ParallelRunTest, AGroupThatCannotBeSetUpFailsTheFirstStep) {
     EXPECT_EQ(log_buffer_.str().find("> a: touch a.txt\nnotch: target 'a' failed: cannot run step 1: "), 0U);
     EXPECT_TRUE(log().ends_with("\nnotch: stopping 'b'\n")) << log();
     EXPECT_FALSE(exists("a.txt"));
+}
+
+TEST_F(ParallelRunTest, AFailureNamesTheUnfinishedTargetsOfAllStartedStages) {
+    addTarget("done", {"touch done.txt"});
+    addTarget("a", {"touch a.txt; " + kIdle});
+    addTarget("b", {waitFor("done.txt") + "; " + waitFor("a.txt") + "; " + waitFor("c.txt") + "; sleep 0.5; exit 3"});
+    addTarget("c", {"touch c.txt; " + kIdle});
+    addTarget("later", {"touch later.txt"});
+
+    const ParallelResult result = runStages({{{"done", "a"}}, {{"b"}}, {{"c"}}, {{"later"}}}, withJobs(3));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_EQ(log(), "notch: target 'b' failed: step 1 exited with 3\nnotch: stopping 'a', 'c'\n");
+    EXPECT_FALSE(exists("later.txt"));
+}
+
+TEST_F(ParallelRunTest, WhatAStepLeftBehindRunsUntilTheLastStageEnded) {
+    addTarget("a", {leaveBehind("touch started.txt; " + waitFor("ask.txt") + "; touch answer.txt; " + kIdle, "started.txt")});
+    addTarget("b", {"touch ask.txt; " + waitFor("answer.txt") + "; kill -0 $(cat left.pid)"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}, {"a"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk) << log();
+    EXPECT_TRUE(isGone(read("left.pid")));
+}
+
+TEST_F(ParallelRunTest, CtrlCStopsAllStagesAndStartsNoOther) {
+    out_buffer_.whenShown({"a | ready", "b | ready"}, [] { raise(SIGINT); });
+    addTarget("a", {stopsOn("INT")});
+    addTarget("b", {stopsOn("INT")});
+    addTarget("c", {"touch c.txt"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}, {{"c"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitInterrupted);
+    EXPECT_EQ(log(), "notch: interrupted\n");
+    EXPECT_FALSE(exists("c.txt"));
+}
+
+TEST_F(ParallelRunTest, CtrlCAfterAFailureThatKeepGoingLetPassIsAnInterrupt) {
+    log_buffer_.whenShown({"notch: target 'a' failed"}, [] { raise(SIGINT); });
+    addTarget("a", {waitFor("ready.txt") + "; exit 1"});
+    addTarget("b", {stopsOn("INT")});
+    addTarget("c", {"touch c.txt"});
+
+    const ParallelResult result = runStages({{{"a", "b"}}, {{"c"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitInterrupted);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_FALSE(result.interrupted_while_stopping);
+    EXPECT_EQ(log(), "notch: target 'a' failed: step 1 exited with 1\nnotch: interrupted\n");
+    EXPECT_FALSE(exists("c.txt"));
+}
+
+TEST_F(ParallelRunTest, ASecondCtrlCWithKeepGoingKillsAtOnce) {
+    out_buffer_.whenShown({"a | ready", "b | ready"}, [] { raise(SIGINT); });
+    out_buffer_.whenShown({"b | stopping"}, [] { raise(SIGINT); });
+    addTarget("a", {kStubborn});
+    addTarget("b", {stopsOn("INT")});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, keepGoing(2));
+
+    EXPECT_EQ(result.exit_code, kExitInterrupted);
+    EXPECT_FALSE(result.interrupted_while_stopping);
+    EXPECT_EQ(log(), "notch: interrupted\n");
+}
+
+TEST_F(ParallelRunTest, AStepEndedByAnInterruptEndsARunThatKeepsGoing) {
+    addTarget("a", {"kill -INT $$"});
+    addTarget("b", {"touch b.txt"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitInterrupted);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_EQ(log(), "notch: interrupted\n");
+    EXPECT_FALSE(exists("b.txt"));
+}
+
+TEST_F(ParallelRunTest, KeepGoingOnlyReportsACtrlCWhileLeftoversAreStopped) {
+    out_buffer_.whenShown({"a | stopping"}, [] { raise(SIGINT); });
+    addTarget("a", {leaveBehind(kSilent + "trap 'echo stopping' TERM; touch started.txt; " + kIdle, "started.txt")});
+
+    const ParallelResult result = runStages({{{"a"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_TRUE(result.interrupted_while_stopping);
+    EXPECT_EQ(log(), "");
+    EXPECT_TRUE(isGone(read("left.pid")));
+}
+
+TEST_F(ParallelRunTest, KeepGoingStillGivesTheFailuresAfterACtrlCWhileLeftoversAreStopped) {
+    out_buffer_.whenShown({"a | stopping"}, [] { raise(SIGINT); });
+    addTarget("a", {leaveBehind(kSilent + "trap 'echo stopping' TERM; touch started.txt; " + kIdle, "started.txt")});
+    addTarget("b", {"exit 1"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), Names{"b"});
+    EXPECT_TRUE(result.interrupted_while_stopping);
+    EXPECT_EQ(log(), "notch: target 'b' failed: step 1 exited with 1\n");
+    EXPECT_TRUE(isGone(read("left.pid")));
+}
+
+TEST_F(ParallelRunTest, KeepGoingFailsWhenOutputCannotBeWrittenAfterACtrlCWhileLeftoversAreStopped) {
+    // The text without a newline is only written once everything has ended.
+    log_buffer_.whenShown({"a | stopping"}, [this] {
+        out_buffer_.breakDown();
+        raise(SIGINT);
+    });
+    addTarget("a", {leaveBehind("trap 'printf lost; sleep 0.3; echo stopping >&2' TERM; touch started.txt; " + kIdle, "started.txt")});
+
+    const ParallelResult result = runStages({{{"a"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_TRUE(result.interrupted_while_stopping);
+    EXPECT_EQ(linesOfNotch(), "");
+}
+
+TEST_F(ParallelRunTest, KeepGoingGivesNoFailuresWhenLastWordsCannotBeWritten) {
+    log_buffer_.whenShown({"a | stopping"}, [this] { out_buffer_.breakDown(); });
+    addTarget("a", {leaveBehind("trap 'echo stopping >&2; printf lost; exit' TERM; touch started.txt; " + kIdle, "started.txt")});
+    addTarget("b", {"exit 1"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_EQ(linesOfNotch(), "notch: target 'b' failed: step 1 exited with 1\n");
+}
+
+TEST_F(ParallelRunTest, OutputThatCannotBeWrittenEndsARunThatKeepsGoing) {
+    out_buffer_.whenShown({"b | lost"}, [this] { out_buffer_.breakDown(); });
+    addTarget("a", {"exit 1"});
+    addTarget("b", {"echo $$ > b.pid; echo lost; " + kIdle});
+    addTarget("c", {"touch c.txt"});
+
+    const ParallelResult result = runStages({{{"a"}}, {{"b"}}, {{"c"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_EQ(log(), "notch: target 'a' failed: step 1 exited with 1\n");
+    EXPECT_FALSE(exists("c.txt"));
+    EXPECT_TRUE(isGone(read("b.pid")));
+}
+
+TEST_F(ParallelRunTest, WhatAFailedTargetLeftBehindIsKilledAfterTheGracePeriod) {
+    addTarget("a", {leaveBehind(kStubborn, "stubborn.txt") + "; exit 1"});
+
+    const ParallelResult result = runStages({{{"a"}}}, keepGoing(1, 100ms));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), Names{"a"});
+    EXPECT_EQ(log(), "notch: target 'a' failed: step 1 exited with 1\nnotch: killed 'a': still running after 0 seconds\n");
+}
+
+TEST_F(ParallelRunTest, ARequestToEndEndsARunThatKeepsGoing) {
+    out_buffer_.whenShown({"b | ready"}, [] { raise(SIGTERM); });
+    addTarget("a", {"exit 1"});
+    addTarget("b", {"trap 'touch stopped.txt; exit 0' TERM; echo ready; " + kIdle});
+    addTarget("c", {"touch c.txt"});
+
+    EXPECT_EXIT(runStages({{{"a"}}, {{"b"}}, {{"c"}}}, keepGoing(1)), ::testing::KilledBySignal(SIGTERM), "");
+
+    EXPECT_TRUE(exists("stopped.txt"));
+    EXPECT_FALSE(exists("c.txt"));
+}
+
+TEST_F(ParallelRunTest, AGroupThatCannotBeSetUpEndsARunThatKeepsGoing) {
+    rlimit old_limit{};
+    ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &old_limit), 0);
+    addTarget("a", {"touch"});
+    addTarget("b", {"touch b.txt"});
+    addTarget("c", {"touch c.txt"});
+
+    // Without descriptors there can be no pipe.
+    rlimit no_descriptors = old_limit;
+    no_descriptors.rlim_cur = 0;
+    ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &no_descriptors), 0);
+    const ParallelResult result = runStages({{{"a", "b"}}, {{"c"}}}, keepGoing(2), "a", {"a.txt"});
+    ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &old_limit), 0);
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_TRUE(result.failed.empty());
+    const std::string echo = "> a: " + appendArguments(ShellKind::kSh, "touch", std::vector<std::string>{"a.txt"}) + "\n";
+    EXPECT_EQ(log_buffer_.str().find(echo + "notch: target 'a' failed: cannot run step 1: "), 0U) << log_buffer_.str();
+    EXPECT_TRUE(log().ends_with("\nnotch: stopping 'b'\n")) << log();
+    EXPECT_FALSE(exists("c.txt"));
 }
 
 #endif
