@@ -153,7 +153,7 @@ TEST(WorkspaceLoaderTest, DependenciesAcrossProjectsLoad) {
     const Workspace workspace = loadWorkspace(file);
 
     ASSERT_EQ(memberNames(workspace), (Strings{"app", "core", "net"}));
-    const std::vector<Dependency> &depends_on = workspace.projects.front().targets.at("build").depends_on;
+    const std::vector<TargetReference> &depends_on = workspace.projects.front().targets.at("build").depends_on;
     ASSERT_EQ(depends_on.size(), 3U);
     EXPECT_EQ(depends_on[0].project, "");
     EXPECT_EQ(depends_on[0].target, "generate");

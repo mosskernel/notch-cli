@@ -21,7 +21,7 @@ std::optional<OutsideDependency> visit(std::span<const Project> projects, const 
     if (!visited.insert(name).second) return std::nullopt;
 
     const Project &project = *projectNamed(projects, name.project);
-    for (const Dependency &entry : project.targets.at(name.target).depends_on) {
+    for (const TargetReference &entry : project.targets.at(name.target).depends_on) {
         const QualifiedName dependency{entry.project.empty() ? name.project : entry.project, entry.target};
         if (projectNamed(projects, dependency.project) == nullptr) return OutsideDependency{name, dependency};
 

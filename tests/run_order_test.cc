@@ -26,7 +26,7 @@ Project projectCalled(const std::string &project_name, const std::map<std::strin
         target.steps = {"echo " + name};
         for (const std::string &entry : depends_on) {
             const std::optional<QualifiedName> qualified = parseQualifiedName(entry);
-            target.depends_on.push_back(qualified ? Dependency{qualified->project, qualified->target} : Dependency{"", entry});
+            target.depends_on.push_back(qualified ? TargetReference{qualified->project, qualified->target} : TargetReference{"", entry});
         }
     }
 

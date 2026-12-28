@@ -57,9 +57,9 @@ Project loadTarget(const TempDir &temp, std::string_view target) {
 }
 
 // The names in depends_on, in order. Every entry must be in the same Project.
-std::vector<std::string> targetNames(const std::vector<Dependency> &depends_on) {
+std::vector<std::string> targetNames(const std::vector<TargetReference> &depends_on) {
     std::vector<std::string> names;
-    for (const Dependency &dependency : depends_on) {
+    for (const TargetReference &dependency : depends_on) {
         EXPECT_EQ(dependency.project, "");
         names.push_back(dependency.target);
     }
@@ -280,7 +280,7 @@ TEST(ProjectLoaderTest, LoadsAQualifiedDependencyWithoutCheckingThatItExists) {
 
     const Project project = loadTarget(temp, "[targets.build]\ncommand = \"x\"\ndepends_on = [\"core/test:unit\"]\n");
 
-    const std::vector<Dependency> &depends_on = project.targets.at("build").depends_on;
+    const std::vector<TargetReference> &depends_on = project.targets.at("build").depends_on;
     ASSERT_EQ(depends_on.size(), 1u);
     EXPECT_EQ(depends_on[0].project, "core");
     EXPECT_EQ(depends_on[0].target, "test:unit");
@@ -299,7 +299,7 @@ TEST(ProjectLoaderTest, EveryDependencyCarriesThePositionOfItsEntry) {
                                        "[targets.lint]\ncommand = \"x\"\n");
 
     std::vector<std::string> entries;
-    for (const Dependency &dependency : project.targets.at("build").depends_on) {
+    for (const TargetReference &dependency : project.targets.at("build").depends_on) {
         entries.push_back(std::to_string(dependency.line) + ":" + std::to_string(dependency.column) + ": " + dependency.project + "|" + dependency.target);
     }
     EXPECT_EQ(entries, (std::vector<std::string>{"7:15: |generate", "7:27: core|build", "8:5: net|build", "9:3: |lint"}));

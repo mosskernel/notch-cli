@@ -38,7 +38,7 @@ void throwIfAny(std::vector<Diagnostic> problems) {
 }
 
 // The problem of dependency, an entry in project's file.
-Diagnostic atDependency(const Project &project, const Dependency &dependency, std::string message) {
+Diagnostic atDependency(const Project &project, const TargetReference &dependency, std::string message) {
     return Diagnostic{project.file, dependency.line, dependency.column, std::move(message)};
 }
 
@@ -170,7 +170,7 @@ void checkReferences(const std::vector<Project> &projects) {
     for (const Project &project : projects) {
         std::vector<Diagnostic> in_project;
         for (const auto &[name, target] : project.targets) {
-            for (const Dependency &dependency : target.depends_on) {
+            for (const TargetReference &dependency : target.depends_on) {
                 if (dependency.project.empty()) continue;
 
                 const Project *other = projectNamed(projects, dependency.project);
@@ -192,7 +192,7 @@ void checkReferences(const std::vector<Project> &projects) {
 
 // The qualified name, as text, of the Target that dependency, an entry in
 // project's file, names.
-std::string dependencyName(const Project &project, const Dependency &dependency) {
+std::string dependencyName(const Project &project, const TargetReference &dependency) {
     return formatQualifiedName({dependency.project.empty() ? project.name : dependency.project, dependency.target});
 }
 
@@ -225,7 +225,7 @@ std::map<std::string, Cycle> dependencyCycles(const std::vector<Project> &projec
     for (const Project &project : projects) {
         for (const auto &[name, target] : project.targets) {
             std::vector<std::string> &edges = graph[formatQualifiedName({project.name, name})];
-            for (const Dependency &dependency : target.depends_on) {
+            for (const TargetReference &dependency : target.depends_on) {
                 edges.push_back(dependencyName(project, dependency));
             }
         }
@@ -254,7 +254,7 @@ void addDependencyCycles(const Project &project, const std::map<std::string, Cyc
         const auto cycle = cycles.find(formatQualifiedName({project.name, name}));
         if (cycle == cycles.end()) continue;
 
-        for (const Dependency &dependency : target.depends_on) {
+        for (const TargetReference &dependency : target.depends_on) {
             if (dependencyName(project, dependency) == cycle->second.second) {
                 problems.push_back(atDependency(project, dependency, "dependency cycle: " + cycle->second.path));
                 break;

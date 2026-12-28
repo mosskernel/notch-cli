@@ -231,13 +231,13 @@ std::map<std::string, std::string> readEnv(const toml::node &env, Problems &prob
 // since only those can be part of a cycle here. Reports a wrong type, and the
 // first problem of every entry: a self or repeated Dependency, a malformed
 // qualified name, one that names this Project, or an unknown Target.
-std::vector<Dependency> readDependsOn(const toml::node &depends_on, const std::string &project, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
+std::vector<TargetReference> readDependsOn(const toml::node &depends_on, const std::string &project, const std::string &target, const std::set<std::string> &declared, std::vector<std::string> &edges, Problems &problems) {
     if (!isArrayOfStrings(depends_on)) {
         problems.add(depends_on.source().begin, "depends_on must be an array of strings");
         return {};
     }
 
-    std::vector<Dependency> dependencies;
+    std::vector<TargetReference> dependencies;
     std::set<std::string> seen;
     for (const toml::node &node : *depends_on.as_array()) {
         const std::string &entry = node.as_string()->get();
@@ -257,12 +257,12 @@ std::vector<Dependency> readDependsOn(const toml::node &depends_on, const std::s
             } else if (name->project == project) {
                 problems.add(position, "depends_on names this project's own target '" + entry + "': write '" + name->target + "'");
             } else {
-                dependencies.push_back(Dependency{name->project, name->target, line, column});
+                dependencies.push_back(TargetReference{name->project, name->target, line, column});
             }
         } else if (!declared.contains(entry)) {
             problems.add(position, "depends_on names unknown target '" + entry + "'");
         } else {
-            dependencies.push_back(Dependency{"", entry, line, column});
+            dependencies.push_back(TargetReference{"", entry, line, column});
             edges.push_back(entry);
         }
     }

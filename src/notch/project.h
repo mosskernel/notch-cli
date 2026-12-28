@@ -21,7 +21,7 @@ constexpr std::string_view kDefaultTagPattern = "v{version}";
 // A Target that must run before the Target that lists it: one entry of
 // depends_on. line and column are the entry's position in the Project file,
 // counted as in Diagnostic; both are 0 when it wasn't loaded from a file.
-struct Dependency {
+struct TargetReference {
     std::string project;  // empty for the same Project, otherwise the name of another one
     std::string target;   // the Target's name in that Project
     int line = 0;
@@ -31,11 +31,11 @@ struct Dependency {
 // A named task that a Project defines.
 struct Target {
     std::string name;
-    std::string description;                 // empty when absent
-    std::vector<std::string> steps;          // at least one; `command` as a string becomes one Step
-    std::filesystem::path cwd;               // relative to the Project root, normalized; empty means the root
-    std::map<std::string, std::string> env;  // empty when absent
-    std::vector<Dependency> depends_on;      // in file order; see loadProject for what is checked
+    std::string description;                  // empty when absent
+    std::vector<std::string> steps;           // at least one; `command` as a string becomes one Step
+    std::filesystem::path cwd;                // relative to the Project root, normalized; empty means the root
+    std::map<std::string, std::string> env;   // empty when absent
+    std::vector<TargetReference> depends_on;  // in file order; see loadProject for what is checked
 };
 
 // A relationship of one Project with another one: one entry of project.bundles or
@@ -139,7 +139,7 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // An entry's key and value are checked separately, so one entry can have a
 // problem with each.
 //
-// In the result, a Dependency with an empty project names a Target of this
+// In the result, a TargetReference with an empty project names a Target of this
 // Project, and those Dependencies form no cycle. One with a project is only
 // known to hold two valid names and not to name this Project itself: whether
 // the other Project and its Target exist is for loadWorkspace to check. No two

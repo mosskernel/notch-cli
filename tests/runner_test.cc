@@ -44,9 +44,9 @@ protected:
     void addTarget(const std::string &name, const Names &steps, const Names &depends_on = {},
                    const std::filesystem::path &cwd = {},
                    const std::map<std::string, std::string> &env = {}) {
-        std::vector<Dependency> dependencies;
+        std::vector<TargetReference> dependencies;
         for (const std::string &dependency : depends_on) {
-            dependencies.push_back(Dependency{"", dependency});
+            dependencies.push_back(TargetReference{"", dependency});
         }
 
         project_.targets[name] = Target{name, "", steps, cwd, env, dependencies};
