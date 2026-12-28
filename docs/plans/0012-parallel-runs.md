@@ -175,7 +175,7 @@ the stopping line names the others of that stage. It ends the run with an empty 
     options in this task, so only test that valid ones are accepted and the Target runs.
 - **Verify:** `notch run build && notch run test -- -j 8 -R '^(CliTest|RunCommandTest|ProcessorCount)'`,
   with the regex adjusted to the suites' names; `notch run lint`
-- [ ] Done
+- [x] Done
 
 ### B. `runParallel` runs stages with Jobs, and can keep going
 
@@ -209,7 +209,7 @@ the stopping line names the others of that stage. It ends the run with an empty 
     remove, not with timing.
 - **Verify:** `notch run build && notch run test -- -j 8 -R '^ParallelRunTest'`, ten times in a row with
   `--repeat until-fail:10`; `notch run lint`
-- [ ] Done
+- [x] Done
 
 ### C. `runTargets` takes the options, skips and sums up
 
@@ -240,7 +240,7 @@ the stopping line names the others of that stage. It ends the run with an empty 
     Projects too, a skipped Parallel Target, and a failed `cwd`. Paths that need tasks B or D are tested
     in integration, so read them twice against the contract.
 - **Verify:** `notch run build && notch run test -- -j 8 -R '^Runner'`; `notch run lint`
-- [ ] Done
+- [x] Done
 
 ### D. `runStep` reports a Ctrl-C that notch got
 
@@ -275,7 +275,7 @@ the stopping line names the others of that stage. It ends the run with an empty 
   `ParallelOptions::jobs` in `src/notch/parallel_run.h`), and correct **Run order** and **Parallel
   Target** where they no longer hold with `-j`.
 - **Verify:** every symbol, link and command named exists; the example's lines match the spec
-- [ ] Done
+- [x] Done
 
 ## Integration
 
