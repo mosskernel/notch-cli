@@ -170,7 +170,7 @@ Header comments are full contracts here, so write them in full: later tasks code
 - **Verify:** `notch run lint && notch run test -- -j 8`: builds without warnings and all 1117 existing
   tests pass. `grep -rwn Dependency src tests --include=*.cc --include=*.h` finds the word only in comments
   and test names. Push, and CI is green on macOS and Windows too.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
@@ -359,4 +359,5 @@ Header comments are full contracts here, so write them in full: later tasks code
 
 ## Deviations
 
-None yet.
+- **Core:** `PrefixedOutput` got its private members `prefix_`, `stream_` and `held_back_` in the core, because
+  task E doesn't own the header.
