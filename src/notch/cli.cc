@@ -230,13 +230,20 @@ const Project *findMember(const Project &project, const Workspace &workspace, st
     return nullptr;
 }
 
+// Whether name, one that projects has, is a Parallel Target.
+bool isParallelTarget(const QualifiedName &name, std::span<const Project> projects) {
+    return !projectNamed(projects, name.project)->targets.at(name.target).parallel.empty();
+}
+
 // Loads the Workspace that dependency of project, the current one, needs. On
 // failure, prints why to err and returns std::nullopt.
 std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, const Project &project, std::ostream &err) {
     const std::optional<std::filesystem::path> file = findWorkspaceFile(project.root);
     if (!file) {
-        err << "notch: target '" << dependency.target.target << "' depends on '" << formatQualifiedName(dependency.dependency)
-            << "', but no " << kWorkspaceFileName << " was found in " << project.root.string() << " or its parents\n";
+        const std::string entry = "'" + formatQualifiedName(dependency.dependency) + "'";
+        const std::string relation = dependency.kind == EntryKind::kParallel ? "runs " + entry + " in parallel" : "depends on " + entry;
+        err << "notch: target '" << dependency.target.target << "' " << relation << ", but no " << kWorkspaceFileName
+            << " was found in " << project.root.string() << " or its parents\n";
         return std::nullopt;
     }
 
@@ -245,8 +252,8 @@ std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, c
 
 // Runs `notch run [--all] <target>... [-- <arg>...]`: checks args, loads the
 // current Project and the Workspace, each only when the run needs it, checks
-// the names against their Targets and the arguments against the Shell, then
-// runs the Targets and their Dependencies.
+// the names against their Targets and the arguments against the Target and the
+// Shell, then runs the Targets and their Dependencies.
 int runRun(const std::optional<std::filesystem::path> &file, std::span<const std::string_view> args,
            std::ostream &out, std::ostream &err) {
     const std::optional<RunRequest> request = parseRunRequest(args, err);
@@ -281,6 +288,12 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
     }
 
     if (!selection.problems.empty()) return kExitUsage;
+
+    // With Target arguments there is exactly one name, and so one Target.
+    if (!request->args.empty() && isParallelTarget(selection.targets.front(), projects)) {
+        err << "notch: arguments after '--' cannot be used with parallel target '" << request->names.front() << "'\n";
+        return kExitUsage;
+    }
 
     if (!workspace) {
         const std::optional<OutsideDependency> outside = findOutsideDependency(projects, selection.targets);
