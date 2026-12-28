@@ -637,17 +637,7 @@ void ProcessGroup::killAll() {
 }
 
 void ProcessGroup::endNotch() {
-    const int signal = impl_->end_signal;
-    const struct sigaction by_default = actionFor(SIG_DFL);
-    sigaction(signal, &by_default, nullptr);
-
-    sigset_t unblocked;
-    sigemptyset(&unblocked);
-    sigaddset(&unblocked, signal);
-    sigprocmask(SIG_UNBLOCK, &unblocked, nullptr);
-
-    raise(signal);
-    _exit(128 + signal);  // never reached: the signal ends notch
+    endBySignal(impl_->end_signal);
 }
 
 }  // namespace notch

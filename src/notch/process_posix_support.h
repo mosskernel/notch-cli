@@ -95,6 +95,10 @@ bool readChildError(int fd, ChildError &failure);
 // The exception for what the child reported.
 StepStartError startError(const ChildError &failure, const std::string &program, const std::string &cwd);
 
+// Ends notch by the default action of signal, also when that is blocked or ignored. If it
+// goes on anyway, ends it with the exit code a Shell gives for that signal.
+[[noreturn]] void endBySignal(int signal);
+
 // Waits for pid to end and returns its status, as waitpid gives it. Throws
 // StepStartError when it can't; what names the process in the message.
 int waitFor(pid_t pid, const std::string &what);
