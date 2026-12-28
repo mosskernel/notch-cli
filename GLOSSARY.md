@@ -51,7 +51,7 @@ A Target that must finish before another Target starts. A Target lists its Depen
 the Workspace.
 
 - **Avoid:** prerequisite, requirement, an entry of `parallel` (see [Parallel Target](#parallel-target)), a relationship between Projects (that is a [Bundle](#bundle) or a [Use](#use))
-- **In code:** `Dependency`, `Target::depends_on` in `src/notch/project.h`
+- **In code:** `TargetReference`, `Target::depends_on` in `src/notch/project.h`
 - **See also:** [Qualified name](#qualified-name), [Target](#target)
 
 ## Discovery
@@ -81,7 +81,8 @@ It lists them in `parallel` and has no Steps of its own. The Targets it lists ar
 not its Dependencies: they don't have to finish before it starts.
 
 - **Avoid:** group, composite target, concurrent target
-- **In code:** the `parallel` key of `notch.toml` (spec 0011, not built yet)
+- **In code:** the `parallel` key of `notch.toml`; `Target::parallel` in `src/notch/project.h`; `runParallel` in
+  `src/notch/parallel_run.h`; `ProcessGroup` in `src/notch/process.h`
 - **See also:** [Dependency](#dependency), [Run order](#run-order), [Target](#target)
 
 ## Project
@@ -141,8 +142,8 @@ Targets come in the order given on the command line, and every Target appears
 at most once. The Targets that a Parallel Target lists share its place in the order.
 
 - **Avoid:** schedule, plan (a plan is a build document), pipeline
-- **In code:** `runOrder` in `src/notch/runner.h`
-- **See also:** [Dependency](#dependency), [Target](#target)
+- **In code:** `runOrder`, `RunStage` in `src/notch/runner.h`
+- **See also:** [Dependency](#dependency), [Parallel Target](#parallel-target), [Target](#target)
 
 ## Shell
 

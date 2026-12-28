@@ -22,9 +22,9 @@ you can run.
 `notch run dev -- <arg>...` builds notch and runs it with those arguments. This
 needs notch 0.1.0 or later; `make dev-setup` updates an older one.
 
-Any target takes arguments this way: everything after `--` is added, unchanged, to
-the last step of the target. For example, `notch run test -- -R Version` runs only
-the tests whose name matches `Version`.
+Any target with a `command` takes arguments this way: everything after `--` is added,
+unchanged, to the last step of the target. For example, `notch run test -- -R Version`
+runs only the tests whose name matches `Version`.
 
 Building doesn't need notch itself. Plain CMake works too:
 
@@ -32,6 +32,36 @@ Building doesn't need notch itself. Plain CMake works too:
 cmake -S . -B build/plain
 cmake --build build/plain
 ```
+
+## Running targets at the same time
+
+A target with `parallel` instead of `command` runs the targets it lists at the same
+time, such as the servers you need while developing:
+
+```toml
+[targets.backend]
+command = "./build/server --port 8080"
+depends_on = ["build"]
+
+[targets.frontend]
+command = "npm run dev"
+cwd = "web"
+
+[targets.dev]
+parallel = ["backend", "frontend"]
+```
+
+`notch run dev` first runs `build`, then starts both. Each line of output gets the name
+of its target in front:
+
+```
+backend  | listening on :8080
+frontend | ready on http://localhost:5173
+```
+
+Ctrl-C stops everything, and so does a failure of one of them. A target with `parallel`
+takes no arguments after `--`. [Spec 0011](docs/specs/0011-parallel-targets.md) has the
+exact rules.
 
 ## Workspaces
 
