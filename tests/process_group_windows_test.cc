@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <ostream>
@@ -100,6 +101,11 @@ std::filesystem::path testExecutable() {
     file.resize(length);
 
     return std::filesystem::path(file);
+}
+
+std::string contentOf(const std::filesystem::path &file) {
+    std::ifstream stream(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
 }
 
 // Waits until condition holds, for at most kLong. Returns whether it does.
@@ -372,7 +378,13 @@ UINT driveWithoutConsole() {
     return seen.end_count == 1 && seen.killed.size() == 1 ? 0 : 1;
 }
 
-// Keeps what is written, and does an action once, when text has been flushed.
+// Where a driver that runs listed Targets leaves what they and notch wrote, since it has
+// no streams of its own.
+constexpr const char *kOutFile = "out.txt";
+constexpr const char *kLogFile = "log.txt";
+
+// Keeps what is written, also in kOutFile, and does an action once, when text has been
+// flushed.
 class ReactingBuffer : public std::stringbuf {
 public:
     ReactingBuffer(std::string text, std::function<void()> action)
@@ -380,6 +392,7 @@ public:
 
 protected:
     int sync() override {
+        std::ofstream(kOutFile, std::ios::binary) << str();
         if (action_ && str().find(text_) != std::string::npos) {
             std::exchange(action_, nullptr)();
         }
@@ -392,6 +405,9 @@ private:
     std::function<void()> action_;
 };
 
+// Long for a Step that stops, but over before runDriver gives up.
+constexpr seconds kDriverGrace(20);
+
 // Runs two Targets, with one Step each, which act as first and second, and does action
 // once text is in their output. Returns that output, or nothing when the run wasn't
 // interrupted or had to kill something after the grace period.
@@ -402,10 +418,10 @@ std::string outputOfInterruptedRun(const std::string &first, const std::string &
     const std::vector<ListedTarget> listed = {{"first", &targets[0], root}, {"second", &targets[1], root}};
     ReactingBuffer buffer(text, action);
     std::ostream out(&buffer);
-    std::ostringstream log;
+    std::ofstream log(kLogFile, std::ios::binary);
 
-    const int code = runParallel(listed, 6, childShell(), out, log, kLong);
-    if (code != kExitInterrupted || log.str().find("notch: killed") != std::string::npos) return {};
+    const int code = runParallel(listed, 6, childShell(), out, log, kDriverGrace);
+    if (code != kExitInterrupted || contentOf(kLogFile).find("notch: killed") != std::string::npos) return {};
 
     return buffer.str();
 }
@@ -436,7 +452,9 @@ UINT driveFurtherKeyPress() {
 UINT driveCtrlBreak() {
     const std::string output = outputOfInterruptedRun("slow", "sleep", "ready", [] {
         waitFor([] { return fileExists("first") && fileExists("second"); });
+        std::ofstream("pressing.txt").close();
         GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
+        std::ofstream("pressed.txt").close();
     });
 
     return output.find("bye") != std::string::npos ? 0 : 1;
@@ -567,6 +585,16 @@ protected:
 
     bool isGone(const std::string &name) const {
         return waitFor([&] { return !fileExists(dir_.path() / name); });
+    }
+
+    // What a driver that runs listed Targets left in its folder.
+    std::string whatItLeft() const {
+        std::string text = "files:";
+        for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(dir_.path())) {
+            text += " " + entry.path().filename().string();
+        }
+
+        return text + "\nstdout:\n" + contentOf(dir_.path() / kOutFile) + "\nstderr:\n" + contentOf(dir_.path() / kLogFile);
     }
 
     const TempDir dir_;
@@ -899,15 +927,15 @@ TEST_F(ProcessGroupWindowsTest, WithoutAConsoleTheGracePeriodDecides) {
 // A whole run of listed Targets, which gets the key itself.
 
 TEST_F(ProcessGroupWindowsTest, TheKeyPressThatEndedAStepIsNotAFurtherOne) {
-    EXPECT_EQ(runDriver("key-press-that-ended-a-step", dir_.path()), 0U);
+    EXPECT_EQ(runDriver("key-press-that-ended-a-step", dir_.path()), 0U) << whatItLeft();
 }
 
 TEST_F(ProcessGroupWindowsTest, AFurtherKeyPressKillsAtOnce) {
-    EXPECT_EQ(runDriver("further-key-press", dir_.path()), 0U);
+    EXPECT_EQ(runDriver("further-key-press", dir_.path()), 0U) << whatItLeft();
 }
 
 TEST_F(ProcessGroupWindowsTest, OneCtrlBreakLetsTheStepsStopByThemselves) {
-    EXPECT_EQ(runDriver("ctrl-break", dir_.path()), 0U);
+    EXPECT_EQ(runDriver("ctrl-break", dir_.path()), 0U) << whatItLeft();
 }
 
 // The Shells that notch really uses.
