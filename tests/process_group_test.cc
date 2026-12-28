@@ -377,7 +377,9 @@ TEST(ProcessGroupTest, OutputWrittenWhileStoppingIsGiven) {
     ProcessGroup group(kLongGrace);
     Seen seen;
 
-    group.start(findShell(), "trap 'echo bye; echo sorry >&2; exit 0' TERM; echo ready; while :; do sleep 0.01; done", dir.path(), {});
+    // The loop starts no sleep: the stop would end that too, and dash can report
+    // that on stderr.
+    group.start(findShell(), "trap 'echo bye; echo sorry >&2; exit 0' TERM; echo ready; while :; do :; done", dir.path(), {});
     takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
     group.askToStop(StopRequest::kEnd);
     takeRest(group, seen);
