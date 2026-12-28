@@ -219,7 +219,35 @@ are checked, with exit 2: `notch: arguments after '--' cannot be used with paral
 - **Known limitation:** a process that leaves its process group, such as a daemon, isn't
   stopped on Unix. Nor is anything when notch itself is killed with SIGKILL. Ctrl-Z
   suspends notch but not the processes it runs.
+- **Known limitation:** a Shell without job control makes what it starts with `&` ignore
+  SIGINT. After Ctrl-C such a process runs on until notch kills it after 5 seconds.
 - **notch's own `notch.toml`** can't use `parallel` until a release has it.
+
+Readings made while planning, where the text above leaves room:
+
+- **One problem per entry.** An entry of `parallel` gets the first problem that applies, in
+  the order of the table, as an entry of `depends_on` does. Cycles are reported separately.
+- **What must finish first** is found through `depends_on` and `parallel` of the Targets in
+  between. A path back through the Parallel Target itself is only reported as a cycle.
+- **`<entry>` and `<other>`** are written as the list writes them, and the Parallel Target
+  by its plain name, also across Projects.
+- **A Target counts as a Parallel Target** when it has the `parallel` key, also when its value
+  is wrong.
+- **The refusal of Target arguments** names the Target as the command line does, and comes
+  before a missing Workspace is reported.
+- **Prefixes are padded to the whole list**, also to an entry that already ran and isn't started.
+- **The stopping line** names the listed Targets that have not finished. What finished
+  Targets left in the background is stopped without a line, but does get the line about being
+  killed. That line comes at most once per Target, and not when a Ctrl-C causes the kill.
+- **A Step ended by an interrupt** that notch didn't get itself is handled as a Ctrl-C: the
+  others are asked with SIGINT and the exit code is 130.
+- **Ctrl-C while the leftovers of a successful list are stopped** kills at once, prints
+  `notch: interrupted` and exits 130.
+- **SIGTERM, SIGHUP or SIGQUIT while notch is already stopping** doesn't kill at once, but
+  notch still ends by that signal afterwards. No line announces it.
+- **Output that can't be written** is noticed at the next write, to stdout or stderr. notch
+  then stops everything without a line of its own.
+- **Ctrl-Break** on Windows does the same as Ctrl-C.
 
 ## Acceptance criteria
 
