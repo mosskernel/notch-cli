@@ -52,6 +52,14 @@ protected:
         project_.targets[name] = Target{name, "", steps, cwd, env, dependencies};
     }
 
+    // Adds a Parallel Target that lists the given Targets.
+    void addParallel(const std::string &name, const Names &listed, const Names &depends_on = {}) {
+        addTarget(name, {}, depends_on);
+        for (const std::string &target : listed) {
+            project_.targets[name].parallel.push_back(TargetReference{"", target});
+        }
+    }
+
     // Runs targets with the Target arguments args, keeping the log in log_.
     // Returns the exit code.
     int runNamed(const Names &targets, const Names &args = {}) {
@@ -258,6 +266,82 @@ TEST_F(RunnerTest, ALastStepThatFailsWithArgumentsLogsItsNumberAndCode) {
     EXPECT_EQ(log_.str(), "> t: true\n> t: sh -c 'exit 3' x\nnotch: target 't' failed: step 2 exited with 3\n");
 }
 
+TEST_F(RunnerTest, EveryDependencyEndsBeforeTheFirstListedTargetStarts) {
+    addTarget("own", {"echo own >> order.txt"});
+    addTarget("shared", {"echo shared >> order.txt"});
+    addTarget("for_b", {"echo for_b >> order.txt"});
+    addTarget("a", {"cp order.txt a.txt"}, {"shared"});
+    addTarget("b", {"cp order.txt b.txt"}, {"for_b", "shared"});
+    addParallel("dev", {"a", "b"}, {"own"});
+
+    const int code = runNamed({"dev"});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(read("a.txt"), "own\nshared\nfor_b\n");
+    EXPECT_EQ(read("b.txt"), "own\nshared\nfor_b\n");
+}
+
+TEST_F(RunnerTest, AFailingDependencyOfAListedTargetKeepsTheListFromStarting) {
+    addTarget("build", {"exit 2"});
+    addTarget("a", {"touch a.txt"});
+    addTarget("b", {"touch b.txt"}, {"build"});
+    addParallel("dev", {"a", "b"});
+
+    const int code = runNamed({"dev"});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(log_.str(), "> build: exit 2\nnotch: target 'build' failed: step 1 exited with 2\n");
+    EXPECT_FALSE(std::filesystem::exists(root_.path() / "a.txt"));
+}
+
+TEST_F(RunnerTest, ATargetThatDependsOnAParallelTargetRunsAfterItsWholeList) {
+    addTarget("a", {"sleep 0.2; echo ran >> order.txt"});
+    addTarget("b", {"echo ran >> order.txt"});
+    addParallel("both", {"a", "b"});
+    addTarget("after", {"echo after >> order.txt"}, {"both"});
+
+    const int code = runNamed({"after"});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(read("order.txt"), "ran\nran\nafter\n");
+}
+
+TEST_F(RunnerTest, AFailingParallelTargetStopsTheRun) {
+    addTarget("a", {"exit 3"});
+    addParallel("dev", {"a"});
+    addTarget("after", {"touch after.txt"});
+
+    const int code = runNamed({"dev", "after"});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(log_.str(), "> a: exit 3\nnotch: target 'a' failed: step 1 exited with 3\n");
+    EXPECT_FALSE(std::filesystem::exists(root_.path() / "after.txt"));
+}
+
+TEST_F(RunnerTest, AListedTargetThatAlreadyRanIsNotStartedAgainButCountsForThePadding) {
+    addTarget("backend", {"echo ran >> backend.txt"});
+    addTarget("web", {"cp backend.txt seen.txt; echo hello"});
+    addParallel("dev", {"backend", "web"});
+
+    const int code = runNamed({"backend", "dev"});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(read("backend.txt"), "ran\n");
+    EXPECT_EQ(read("seen.txt"), "ran\n");
+    EXPECT_EQ(out_.str(), "web     | hello\n");
+}
+
+TEST_F(RunnerTest, AParallelTargetWhoseWholeListAlreadyRanDoesNothing) {
+    addTarget("a", {"echo a >> order.txt"});
+    addParallel("dev", {"a"});
+    addTarget("after", {"echo after >> order.txt"});
+
+    const int code = runNamed({"a", "dev", "after"});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(read("order.txt"), "a\nafter\n");
+}
+
 // Runs Targets of two Projects, app and core, each rooted in a TempDir of its
 // own, naming them as a run that uses the Workspace does.
 class RunnerAcrossProjectsTest : public ::testing::Test {
@@ -377,6 +461,23 @@ TEST_F(RunnerAcrossProjectsTest, ArgumentsDoNotReachATargetWithTheSameNameInAnot
     EXPECT_EQ(readFile(app_root_.path() / "out.txt"), "app\n");
     EXPECT_EQ(readFile(core_root_.path() / "first.txt"), "first\n");
     EXPECT_EQ(readFile(core_root_.path() / "out.txt"), "core -v\n");
+}
+
+TEST_F(RunnerAcrossProjectsTest, ListedTargetsRunInTheirOwnFoldersWithQualifiedNames) {
+    addToApp({"serve", "", {"echo app > here.txt; echo hello"}, {}, {}, {}});
+    addToCore({"serve", "", {"echo core > here.txt; echo note >&2"}, {}, {}, {}});
+    addToApp({"dev", "", {}, {}, {}, {}, {{"", "serve"}, {"core", "serve"}}});
+
+    const int code = runNamed({{"app", "dev"}});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(readFile(app_root_.path() / "here.txt"), "app\n");
+    EXPECT_EQ(readFile(core_root_.path() / "here.txt"), "core\n");
+    EXPECT_EQ(out_.str(), "app/serve  | hello\n");
+    EXPECT_EQ(log_.str(),
+              "> app/serve: echo app > here.txt; echo hello\n"
+              "> core/serve: echo core > here.txt; echo note >&2\n"
+              "core/serve | note\n");
 }
 
 }  // namespace
