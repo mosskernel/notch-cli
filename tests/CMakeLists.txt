@@ -35,6 +35,7 @@ add_executable(notch_tests
     run_end_to_end_test.cc
     run_order_test.cc
     runner_test.cc
+    step_report_test.cc
     target_arguments_test.cc
     target_selection_test.cc
     version_command_test.cc

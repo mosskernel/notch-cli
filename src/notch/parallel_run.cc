@@ -50,18 +50,6 @@ struct StartedStep {
     PrefixedOutput err;
 };
 
-// Writes that the Targets called names are stopped, or nothing when there are none.
-void writeStoppingLine(std::ostream &log, std::span<const std::string> names) {
-    if (names.empty()) return;
-
-    log << "notch: stopping ";
-    for (std::size_t index = 0; index < names.size(); ++index) {
-        log << (index == 0 ? "'" : ", '") << names[index] << "'";
-    }
-    log << '\n'
-        << std::flush;
-}
-
 // One call of runParallel, once there is a group to run the Steps in.
 class ParallelRun {
 public:
@@ -204,7 +192,7 @@ private:
             }
         }
 
-        writeStoppingLine(log_, names);
+        notch::writeStopping(log_, names);
     }
 
     // Flushes both streams, and stops the run when one of them can't be written.
@@ -254,7 +242,7 @@ void writeSetUpFailure(std::span<const ListedTarget> targets, std::ostream &log,
     for (const ListedTarget &target : targets.subspan(1)) {
         others.push_back(target.shown_name);
     }
-    writeStoppingLine(log, others);
+    writeStopping(log, others);
 }
 
 }  // namespace

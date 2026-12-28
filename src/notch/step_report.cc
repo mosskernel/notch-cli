@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <ostream>
+#include <span>
+#include <string>
 #include <string_view>
 
 #include "notch/process.h"
@@ -12,6 +14,16 @@ namespace {
 // Starts the failure line of a Target.
 std::ostream &startFailureLine(std::ostream &log, std::string_view shown_name) {
     return log << "notch: target '" << shown_name << "' failed: ";
+}
+
+// Ends a line with names, which isn't empty: "'<a>', '<b>'".
+void writeNames(std::ostream &log, std::span<const std::string> names) {
+    const char *separator = "";
+    for (const std::string &name : names) {
+        log << separator << "'" << name << "'";
+        separator = ", ";
+    }
+    log << '\n';
 }
 
 }  // namespace
@@ -36,6 +48,21 @@ void writeFailure(std::ostream &log, std::string_view shown_name, std::size_t nu
 void writeInterrupted(std::ostream &log) {
     log << "notch: interrupted\n"
         << std::flush;
+}
+
+void writeStopping(std::ostream &log, std::span<const std::string> shown_names) {
+    if (shown_names.empty()) return;
+
+    writeNames(log << "notch: stopping ", shown_names);
+    log << std::flush;
+}
+
+void writeSummary(std::ostream &log, std::span<const std::string> failed, std::span<const std::string> skipped) {
+    writeNames(log << "notch: failed: ", failed);
+    if (!skipped.empty()) {
+        writeNames(log << "notch: skipped: ", skipped);
+    }
+    log << std::flush;
 }
 
 }  // namespace notch
