@@ -262,7 +262,7 @@ the stopping line names the others of that stage. It ends the run with an empty 
     without changing that file. Otherwise report it.
 - **Verify:** `notch run build && notch run test -- -j 8 -R '^Process'`; `notch run lint`. The Windows part
   only in CI: push the feature branch once the task is on it.
-- [ ] Done
+- [x] Done
 
 ### E. The README and the glossary explain both options
 
