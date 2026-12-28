@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <map>
@@ -28,29 +29,54 @@ extern char **environ;
 namespace notch {
 namespace {
 
-// Ignores SIGINT and SIGQUIT in notch for as long as it lives, then restores
-// the actions they had before.
-class IgnoreInterrupts {
+// Whether notch got a SIGINT since the last InterruptGuard was made.
+std::atomic<bool> got_interrupt{false};
+static_assert(std::atomic<bool>::is_always_lock_free, "the signal handler writes it");
+
+void noteInterrupt(int /*signal*/) {
+    got_interrupt = true;
+}
+
+// Keeps notch alive through SIGINT, which it notes, and SIGQUIT, which it ignores.
+// Restores the actions they had before when it stops or goes out of scope.
+class InterruptGuard {
 public:
-    IgnoreInterrupts() {
+    InterruptGuard() {
+        got_interrupt = false;
+
+        struct sigaction note{};
+        note.sa_handler = noteInterrupt;
+        note.sa_flags = SA_RESTART;
+        sigemptyset(&note.sa_mask);
+        sigaction(SIGINT, &note, &old_int_);
+
         struct sigaction ignore{};
         ignore.sa_handler = SIG_IGN;
         sigemptyset(&ignore.sa_mask);
-        sigaction(SIGINT, &ignore, &old_int_);
         sigaction(SIGQUIT, &ignore, &old_quit_);
     }
 
-    IgnoreInterrupts(const IgnoreInterrupts &) = delete;
-    IgnoreInterrupts &operator=(const IgnoreInterrupts &) = delete;
+    InterruptGuard(const InterruptGuard &) = delete;
+    InterruptGuard &operator=(const InterruptGuard &) = delete;
 
-    ~IgnoreInterrupts() {
-        sigaction(SIGINT, &old_int_, nullptr);
-        sigaction(SIGQUIT, &old_quit_, nullptr);
+    ~InterruptGuard() { stop(); }
+
+    // Restores the old actions, and returns whether notch got a SIGINT before that.
+    // Restoring comes first, so that no SIGINT is caught without being reported.
+    bool stop() {
+        if (!stopped_) {
+            stopped_ = true;
+            sigaction(SIGINT, &old_int_, nullptr);
+            sigaction(SIGQUIT, &old_quit_, nullptr);
+        }
+
+        return got_interrupt;
     }
 
 private:
     struct sigaction old_int_{};
     struct sigaction old_quit_{};
+    bool stopped_ = false;
 };
 
 // An empty stdin for a program. Throws StepStartError when it can't be opened.
@@ -62,7 +88,7 @@ FileDescriptor openEmptyInput() {
     return aboveStdio(FileDescriptor(fd), what);
 }
 
-// Undoes IgnoreInterrupts, so the Step receives both signals. Runs in the forked
+// Undoes InterruptGuard, so the Step receives both signals. Runs in the forked
 // child: only async-signal-safe calls here.
 void restoreInterrupts() {
     struct sigaction default_action{};
@@ -132,7 +158,7 @@ StepResult runStep(const Shell &shell, std::string_view step, const std::filesys
 
     Pipe report = makePipe();
 
-    const IgnoreInterrupts ignore_interrupts;
+    InterruptGuard interrupt_guard;
 
     const pid_t pid = fork();
     if (pid < 0) throw StepStartError("cannot start a process: " + errorText(errno));
@@ -150,7 +176,10 @@ StepResult runStep(const Shell &shell, std::string_view step, const std::filesys
 
     if (failed) throw startError(failure, arguments[0], folder);
 
-    return resultOf(status);
+    StepResult result = resultOf(status);
+    result.notch_interrupted = interrupt_guard.stop();
+
+    return result;
 }
 
 std::optional<std::filesystem::path> findOnPath(std::string_view name) {

@@ -195,6 +195,66 @@ TEST(ProcessTest, AStepKilledBySigintIsInterruptedAndNotchSurvives) {
 
     EXPECT_EQ(result.end, End::kInterrupted);
     EXPECT_EQ(result.code, 0);
+    EXPECT_FALSE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchGotIsReportedWhenTheStepSucceeds) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; exit 0", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchGotIsReportedWhenTheStepFails) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; exit 1", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 1);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchAndTheStepGotIsReportedAsBoth) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; kill -INT $$", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kInterrupted);
+    EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessTest, ACtrlCDuringAnEarlierStepIsNotReportedAgain) {
+    const TempDir dir;
+    runStep(findShell(), "kill -INT $PPID", dir.path(), {});
+
+    const StepResult result = runStep(findShell(), "exit 0", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, NotchWaitsForTheStepAfterACtrlC) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; sleep 0.2; echo done > out.txt; exit 3", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.code, 3);
+    EXPECT_EQ(readFile(dir.path() / "out.txt"), "done\n");
+}
+
+TEST(ProcessTest, ASigquitThatNotchGotIsNotACtrlC) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -QUIT $PPID", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 0);
 }
 
 TEST(ProcessTest, AStepThatExits130ByItselfIsAnOrdinaryExit) {
