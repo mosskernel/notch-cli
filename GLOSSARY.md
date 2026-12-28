@@ -65,6 +65,17 @@ holds `.git`), or at the filesystem root.
 - **In code:** `findProjectFile` in `src/notch/project.h`
 - **See also:** [Project file](#project-file), [Project root](#project-root)
 
+## Job
+
+One of the places in a run with `-j` where a Target can run. `-j 4` gives four. A
+Target, or a whole Parallel Target, takes a free Job when it starts and gives it back
+when it ends.
+
+- **Avoid:** worker, slot, thread, a Target itself (a Target runs in a Job)
+- **In code:** nothing yet; [spec 0012](docs/specs/0012-parallel-runs.md) adds `-j`. The "job" in
+  `src/notch/process_group_windows.cc` is a Windows job object, not this
+- **See also:** [Parallel Target](#parallel-target), [Run order](#run-order), [Target](#target)
+
 ## Member
 
 A Project that belongs to a Workspace, because the Workspace file lists its folder
@@ -140,10 +151,12 @@ The sequence of Targets that one `notch run` runs. Each named Target comes
 after its Dependencies, which come depth-first in `depends_on` order. The named
 Targets come in the order given on the command line, and every Target appears
 at most once. The Targets that a Parallel Target lists share its place in the order.
+With `-j`, Targets can run at the same time, and the Run order decides which of those
+that are ready goes first.
 
 - **Avoid:** schedule, plan (a plan is a build document), pipeline
 - **In code:** `runOrder`, `RunStage` in `src/notch/runner.h`
-- **See also:** [Dependency](#dependency), [Parallel Target](#parallel-target), [Target](#target)
+- **See also:** [Dependency](#dependency), [Job](#job), [Parallel Target](#parallel-target), [Target](#target)
 
 ## Shell
 
@@ -189,7 +202,7 @@ A named task that a Project defines, such as `build`, `test` or `test:unit`.
 It runs one or more Steps, and it can have a description, a working folder,
 environment variables and Dependencies. A Parallel Target runs other Targets instead.
 
-- **Avoid:** task, script, job
+- **Avoid:** task, script, job (a [Job](#job) is a place where a Target runs)
 - **In code:** `Target` in `src/notch/project.h`
 - **See also:** [Dependency](#dependency), [Parallel Target](#parallel-target), [Step](#step)
 

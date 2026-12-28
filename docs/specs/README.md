@@ -13,3 +13,4 @@
 | [0009 Relationships between Projects](0009-relationships-between-projects.md) | Implemented | Lets a developer declare which Projects a Project bundles or uses, so that a bundled Project's new Version raises its bundler and a used Project's new major Version gives a warning. |
 | [0010 Version output as JSON](0010-version-output-as-json.md) | Implemented | Lets CI read what `notch version` did, or would do, from one JSON document with `notch version --json`. |
 | [0011 Parallel Targets](0011-parallel-targets.md) | Implemented | Lets a developer start several Targets at the same time, such as a backend and a frontend, with one `notch run`. |
+| [0012 Parallel runs](0012-parallel-runs.md) | Accepted | Lets a developer run independent Targets at the same time with `notch run -j <n>`, and see every failure in one run with `--keep-going`. |
