@@ -2,7 +2,7 @@
 
 - **Spec:** [0012](../specs/0012-parallel-runs.md)
 - **Branch:** `feat/parallel-runs`
-- **Status:** Draft
+- **Status:** Approved
 
 ## Tree
 
