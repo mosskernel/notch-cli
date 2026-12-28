@@ -248,6 +248,17 @@ bool hasOnlyZombies(pid_t /*group*/) {
 }
 #endif
 
+// Whether error, which kill gave for a process group, means that nothing in it runs.
+// macOS gives EPERM when only zombies are left. Elsewhere that means processes that
+// notch may not signal, such as those of another user.
+bool meansGone(int error) {
+#ifdef __APPLE__
+    if (error == EPERM) return true;
+#endif
+
+    return error == ESRCH;
+}
+
 // A started Step. Its Shell's process id is also the id of its process group.
 struct Step {
     pid_t pid;
@@ -338,7 +349,12 @@ struct ProcessGroup::Impl {
     // anything in its process group is left to wait for. Only looks for zombies when
     // check_zombies is true.
     void settle(Step &step, bool check_zombies) const {
-        if (!step.ended || step.gone) return;
+        if (step.gone) return;
+
+        if (!step.ended) {
+            step.gone = phase == Phase::kKilled && isOutOfReach(step);
+            return;
+        }
 
         if (!step.reaped) {
             if (phase == Phase::kKilled) {
@@ -349,9 +365,8 @@ struct ProcessGroup::Impl {
         }
 
         // Killed processes aren't waited for: in a container maybe nobody reaps
-        // them, and then the group never gets empty. Failing with EPERM also means that
-        // nothing runs: macOS gives that for zombies.
-        step.gone = phase == Phase::kKilled || kill(-step.pid, 0) != 0 ||
+        // them, and then the group never gets empty.
+        step.gone = phase == Phase::kKilled || (kill(-step.pid, 0) != 0 && meansGone(errno)) ||
                     (check_zombies && hasOnlyZombies(step.pid));
     }
 
@@ -361,8 +376,13 @@ struct ProcessGroup::Impl {
         }
     }
 
+    // Whether notch may not signal the Shell of step, as when that became sudo.
+    static bool isOutOfReach(const Step &step) { return kill(step.pid, 0) != 0 && errno == EPERM; }
+
+    // Waits for the Shell of step, which ended or was killed. One that is out of reach
+    // may go on, so that is only reaped when it ended.
     static void reap(Step &step) {
-        while (waitpid(step.pid, nullptr, 0) < 0 && errno == EINTR) {
+        while (waitpid(step.pid, nullptr, isOutOfReach(step) ? WNOHANG : 0) < 0 && errno == EINTR) {
         }
         step.ended = true;
         step.reaped = true;
@@ -397,11 +417,12 @@ struct ProcessGroup::Impl {
 
         if (is_over) {
             for (StepId id = 0; id < steps.size(); ++id) {
-                if (!steps[id].gone) {
+                // This fails when all that is left is out of reach.
+                if (!steps[id].gone && kill(-steps[id].pid, SIGKILL) == 0) {
                     events.push_back(Killed{id});
                 }
             }
-            killAll();
+            phase = Phase::kKilled;
             settleAll(false);
         }
 

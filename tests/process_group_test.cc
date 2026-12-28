@@ -6,6 +6,10 @@
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/prctl.h>
+#include <sys/syscall.h>
+
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #endif
 
 #include <chrono>
@@ -742,6 +746,29 @@ void expectInFork(const std::function<bool()> &child) {
     EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
+// From here on, no process can be signalled by this one: kill fails with EPERM, as
+// it does for a process of another user. Returns false when that can't be arranged.
+bool forbidKill() {
+    sock_filter instructions[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_kill, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    const sock_fprog filter{sizeof(instructions) / sizeof(instructions[0]), instructions};
+
+    return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) == 0;
+}
+
+// Whether forbidKill works here, tried in a process of its own.
+bool canForbidKill() {
+    const int status = statusOfFork([] { _exit(forbidKill() && kill(getpid(), 0) != 0 && errno == EPERM ? 0 : 1); });
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+// A Step that goes on until the file go is there, for at most half a minute.
+const std::string kUntilGo = "n=0; while [ ! -e go ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done";
+
 TEST(ProcessGroupTest, EndedProcessesThatNobodyReapsAreNotWaitedFor) {
     const TempDir dir;
 
@@ -778,6 +805,90 @@ TEST(ProcessGroupTest, AProcessThatStillRunsIsKilledAlsoNextToEndedOnesThatNobod
 
         return seen.killed == std::vector<StepId>{0};
     });
+}
+
+TEST(ProcessGroupTest, AShellThatNotchMayNotSignalIsNotWaitedForAfterTheGracePeriod) {
+    if (!canForbidKill()) GTEST_SKIP() << "seccomp filters don't work here";
+    const TempDir dir;
+
+    expectInFork([&] {
+        ProcessGroup group(kShortGrace);
+        Seen seen;
+        group.start(findShell(), "echo ready; " + kUntilGo, dir.path(), {});
+        takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
+        if (!forbidKill()) return false;
+
+        const Clock::time_point asked = Clock::now();
+        group.askToStop(StopRequest::kEnd);
+        takeRest(group, seen);
+
+        return seen.killed.empty() && seen.ended.empty() && Clock::now() - asked >= kShortGrace;
+    });
+    dir.write("go", "");
+}
+
+TEST(ProcessGroupTest, KillAllDoesNotWaitForAShellThatNotchMayNotSignal) {
+    if (!canForbidKill()) GTEST_SKIP() << "seccomp filters don't work here";
+    const TempDir dir;
+
+    expectInFork([&] {
+        ProcessGroup group(kLongGrace);
+        Seen seen;
+        group.start(findShell(), "echo ready; " + kUntilGo, dir.path(), {});
+        takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
+        if (!forbidKill()) return false;
+
+        group.askToStop(StopRequest::kEnd);
+        group.killAll();
+        takeRest(group, seen);
+
+        return seen.killed.empty() && seen.ended.empty();
+    });
+    dir.write("go", "");
+}
+
+TEST(ProcessGroupTest, WhatNotchMayNotSignalGetsTheGracePeriodToEndByItself) {
+    if (!canForbidKill()) GTEST_SKIP() << "seccomp filters don't work here";
+    const TempDir dir;
+
+    // After forbidKill a group that is gone also gives EPERM. As an orphan that nobody
+    // reaps, the ended process can still be seen to have ended.
+    expectInFork([&] {
+        if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) return false;
+
+        ProcessGroup group(kLongGrace);
+        Seen seen;
+        group.start(findShell(), "(" + kUntilGo + "; echo last) & echo first", dir.path(), {});
+        takeUntilEnded(group, seen, 1);
+        if (!forbidKill()) return false;
+
+        const Clock::time_point asked = Clock::now();
+        group.askToStop(StopRequest::kEnd);
+        dir.write("go", "");
+        takeRest(group, seen);
+
+        return seen.killed.empty() && seen.out[0] == "first\nlast\n" && Clock::now() - asked < kLongGrace / 2;
+    });
+}
+
+TEST(ProcessGroupTest, WhatNotchMayNotSignalIsNotReportedAsKilled) {
+    if (!canForbidKill()) GTEST_SKIP() << "seccomp filters don't work here";
+    const TempDir dir;
+
+    expectInFork([&] {
+        ProcessGroup group(kShortGrace);
+        Seen seen;
+        group.start(findShell(), "(" + kUntilGo + ") & echo ready", dir.path(), {});
+        takeUntilEnded(group, seen, 1);
+        if (!forbidKill()) return false;
+
+        const Clock::time_point asked = Clock::now();
+        group.askToStop(StopRequest::kEnd);
+        takeRest(group, seen);
+
+        return seen.killed.empty() && Clock::now() - asked >= kShortGrace;
+    });
+    dir.write("go", "");
 }
 
 #endif
