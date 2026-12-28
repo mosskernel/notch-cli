@@ -63,14 +63,19 @@ int runTarget(const Project &project, const Target &target, const std::string &s
 }  // namespace
 
 int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
-               std::span<const std::string> args, NameStyle style, const Shell &shell, std::ostream &log) {
-    for (const QualifiedName &name : runOrder(projects, targets)) {
+               std::span<const std::string> args, NameStyle style, const Shell &shell,
+               std::ostream & /*out*/, std::ostream &log) {
+    for (const RunStage &stage : runOrder(projects, targets)) {
+        const QualifiedName &name = stage.target;
+        const Project &project = *projectNamed(projects, name.project);
+        const Target &target = project.targets.at(name.target);
+        if (target.steps.empty()) continue;
+
         const bool gets_args = !args.empty() && name == targets.front();
         const std::span<const std::string> target_args = gets_args ? args : std::span<const std::string>{};
 
-        const Project &project = *projectNamed(projects, name.project);
         const std::string shown_name = style == NameStyle::kQualified ? formatQualifiedName(name) : name.target;
-        const int code = runTarget(project, project.targets.at(name.target), shown_name, target_args, shell, log);
+        const int code = runTarget(project, target, shown_name, target_args, shell, log);
         if (code != kExitOk) return code;
     }
 

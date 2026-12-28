@@ -18,9 +18,9 @@ constexpr std::string_view kProjectFileName = "notch.toml";
 // The Tag pattern of a Project whose Project file doesn't set one.
 constexpr std::string_view kDefaultTagPattern = "v{version}";
 
-// A Target that must run before the Target that lists it: one entry of
-// depends_on. line and column are the entry's position in the Project file,
-// counted as in Diagnostic; both are 0 when it wasn't loaded from a file.
+// A Target as another Target names it: one entry of depends_on or parallel.
+// line and column are the entry's position in the Project file, counted as in
+// Diagnostic; both are 0 when it wasn't loaded from a file.
 struct TargetReference {
     std::string project;  // empty for the same Project, otherwise the name of another one
     std::string target;   // the Target's name in that Project
@@ -28,14 +28,18 @@ struct TargetReference {
     int column = 0;
 };
 
-// A named task that a Project defines.
+// A named task that a Project defines. In one that loadProject returned, exactly
+// one of steps and parallel has entries. One with parallel is a Parallel Target:
+// it runs the Targets listed there at the same time, once its own Dependencies
+// and theirs have finished, and its cwd and env are empty.
 struct Target {
     std::string name;
-    std::string description;                  // empty when absent
-    std::vector<std::string> steps;           // at least one; `command` as a string becomes one Step
-    std::filesystem::path cwd;                // relative to the Project root, normalized; empty means the root
-    std::map<std::string, std::string> env;   // empty when absent
-    std::vector<TargetReference> depends_on;  // in file order; see loadProject for what is checked
+    std::string description;                     // empty when absent
+    std::vector<std::string> steps;              // `command`, which as a string is one Step; empty for a Parallel Target
+    std::filesystem::path cwd;                   // relative to the Project root, normalized; empty means the root
+    std::map<std::string, std::string> env;      // empty when absent
+    std::vector<TargetReference> depends_on;     // in file order; see loadProject for what is checked
+    std::vector<TargetReference> parallel = {};  // the same; empty for a Target with Steps
 };
 
 // A relationship of one Project with another one: one entry of project.bundles or

@@ -305,7 +305,7 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
     // Nothing of notch's own may interleave with the Steps' output.
     out.flush();
     const NameStyle style = workspace ? NameStyle::kQualified : NameStyle::kPlain;
-    return runTargets(projects, selection.targets, request->args, style, *shell, err);
+    return runTargets(projects, selection.targets, request->args, style, *shell, out, err);
 }
 
 // Today's date for the Changelog, or nullopt after writing why it can't be

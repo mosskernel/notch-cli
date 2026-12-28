@@ -51,8 +51,8 @@ std::vector<QualifiedName> parsed(const Names &names) {
 // The Run order of targets across projects. Takes and returns qualified names.
 Names runOrderAcross(const std::vector<Project> &projects, const Names &targets) {
     Names order;
-    for (const QualifiedName &name : notch::runOrder(projects, parsed(targets))) {
-        order.push_back(formatQualifiedName(name));
+    for (const RunStage &stage : notch::runOrder(projects, parsed(targets))) {
+        order.push_back(formatQualifiedName(stage.target));
     }
 
     return order;
@@ -76,9 +76,9 @@ Names runOrder(const Project &project, const Names &targets) {
     }
 
     Names order;
-    for (const QualifiedName &name : notch::runOrder({&project, 1}, named)) {
-        EXPECT_EQ(name.project, project.name);
-        order.push_back(name.target);
+    for (const RunStage &stage : notch::runOrder({&project, 1}, named)) {
+        EXPECT_EQ(stage.target.project, project.name);
+        order.push_back(stage.target.target);
     }
 
     return order;
