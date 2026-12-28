@@ -521,12 +521,14 @@ TEST(ProcessGroupTest, AProcessThatLeftTheGroupIsNotWaitedFor) {
     ProcessGroup group(kLongGrace);
     Seen seen;
 
-    // With job control on, the Shell gives what it starts with & a process group of
-    // its own. That keeps stdout open.
-    group.start(findShell(), "set -m; sleep 60 & echo $!", dir.path(), {});
+    // With job control on, bash gives what it starts with & a process group of its
+    // own. That keeps stdout open. Not every sh can do this: some versions of dash
+    // turn job control off without a terminal.
+    group.start(findShell(), "exec bash -c 'set -m; sleep 60 & echo $!'", dir.path(), {});
     takeUntilEnded(group, seen, 1);
     const pid_t daemon = pidIn(seen.out[0]);
     ASSERT_GT(daemon, 1);
+    ASSERT_EQ(getpgid(daemon), daemon) << "it is still in the group of the Step";
     const Clock::time_point asked = Clock::now();
     group.askToStop(StopRequest::kEnd);
     takeRest(group, seen);
