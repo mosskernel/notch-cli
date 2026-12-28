@@ -829,6 +829,12 @@ protected:
                                                               << err();
     }
 
+    // Waits until something was written to the file, which may exist before that.
+    void waitForText(const std::string &name) const {
+        ASSERT_TRUE(eventually([&] { return !read(name).empty(); })) << name << '\n'
+                                                                     << err();
+    }
+
     // The line of sh that becomes notch with args.
     static std::string lineFor(const std::string &args) { return "exec " + kNotch + args + " > out.txt 2> err.txt < /dev/null"; }
 
@@ -1132,21 +1138,26 @@ TEST_F(ParallelEndToEndSignalTest, WithoutKeepGoingOnlyTheExitCodeOfAStepThatCat
     }
 }
 
-// The first Target of the runs below that get a SIGQUIT. Its Shell takes that with a
-// trap, since bash ignores it otherwise and dash ends by it.
+// The first Target of the runs below that get a SIGQUIT. A Shell only takes that with a
+// trap here: without one, bash ignores it and dash ends by it.
 struct QuitCase {
     std::string name;
-    std::string step;   // makes ready.txt once it can take the signal
+    std::string step;   // writes to ready.txt once it can take the signal
     Lines notices;      // without --keep-going
     int exit_code;      // without --keep-going
     bool step_goes_on;  // it makes survived.txt after the signal
 };
 
+// Becomes a program that isn't a Shell, writes ready.txt itself and then waits for ever,
+// so only the signal can end it. A trap that runs kill can't stand in for it: with the sh
+// of macOS, a program that a trap for the signal starts doesn't end by that signal.
+const std::string kEndByQuit = "mkfifo never; echo ready > text.txt; exec cat text.txt never > ready.txt";
+
 const std::vector<QuitCase> kQuitCases = {
-        {"ended by the signal", "trap \"exec /bin/kill -QUIT $$\" QUIT; touch ready.txt; " + kIdle, {"target 'a' failed: step 1 was killed by signal 3"}, kExitTargetFailed, false},
-        {"goes on", "asked=; trap \"asked=1\" QUIT; touch ready.txt; while [ -z \"$asked\" ]; do sleep 0.05; done; touch survived.txt", {}, kExitOk, true},
-        {"exits with 0", "trap \"exit 0\" QUIT; touch ready.txt; " + kIdle, {}, kExitOk, false},
-        {"exits with 1", "trap \"exit 1\" QUIT; touch ready.txt; " + kIdle, {"target 'a' failed: step 1 exited with 1"}, kExitTargetFailed, false},
+        {"ended by the signal", kEndByQuit, {"target 'a' failed: step 1 was killed by signal 3"}, kExitTargetFailed, false},
+        {"goes on", "asked=; trap \"asked=1\" QUIT; echo ready > ready.txt; while [ -z \"$asked\" ]; do sleep 0.05; done; touch survived.txt", {}, kExitOk, true},
+        {"exits with 0", "trap \"exit 0\" QUIT; echo ready > ready.txt; " + kIdle, {}, kExitOk, false},
+        {"exits with 1", "trap \"exit 1\" QUIT; echo ready > ready.txt; " + kIdle, {"target 'a' failed: step 1 exited with 1"}, kExitTargetFailed, false},
 };
 
 TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsBySigquitHoweverTheStepEnds) {
@@ -1154,7 +1165,7 @@ TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsBySigquitHoweverTheSt
         const std::string rest = "\ncommand = ['''" + tested.step + "''', \"touch second.txt\"]\n";
         writeProject("[targets.a]" + rest + target("b", "touch b.txt"));
         RunningNotch notch(lineFor("run --keep-going a b"), dir_.path(), RunningNotch::Group::kOwn);
-        waitForFile("ready.txt");
+        waitForText("ready.txt");
 
         notch.sendToGroup(SIGQUIT);
 
@@ -1172,7 +1183,7 @@ TEST_F(ParallelEndToEndSignalTest, WithoutKeepGoingNotchSurvivesASigquitAndOnlyT
     for (const QuitCase &tested : kQuitCases) {
         writeProject(target("a", tested.step) + target("b", "touch b.txt"));
         RunningNotch notch(lineFor("run a b"), dir_.path(), RunningNotch::Group::kOwn);
-        waitForFile("ready.txt");
+        waitForText("ready.txt");
 
         notch.sendToGroup(SIGQUIT);
 
