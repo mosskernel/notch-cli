@@ -1,6 +1,6 @@
 # 0012. Parallel runs
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-28
 
 ## Problem
@@ -211,11 +211,18 @@ exit code stays 1.
 - **Known limitation:** `auto` doesn't look at the CPU quota of a container.
 - **Known limitation:** two Targets that write the same files, and don't depend on each other,
   can now get in each other's way. notch can't see that.
+- **Known limitation:** on Unix, a run with `-j` keeps an entry in the process table for every Step
+  that ended, until the run ends, so that notch can't stop a process that isn't its own. A run
+  with more Steps than the process limit, such as a container's, fails to start the rest.
 - The known limitations of spec 0011 about stopping and output hold for every run with `-j`.
 - **Without `-j`, `--keep-going` ends at a Ctrl-C however the Step ends**, also when the Step
   catches it and exits with a code of its own, even 0. Ctrl-C goes to the Step then, and spec 0002
   calls such an end a success or an ordinary failure, after which `--keep-going` would start the
   next Target. So `runStep` reports the Ctrl-C. Runs without `--keep-going` keep spec 0002's rule.
+- **Without `-j`, `--keep-going` also ends at a SIGQUIT**, on Unix. notch waits for the Step to end,
+  and then ends by that signal without a line, however the Step ended. notch ignores SIGQUIT while a
+  Step runs, so without this the next Target would start. Runs without `--keep-going` keep spec
+  0002's rule here too.
 
 Readings made while planning, where the text above leaves room:
 
@@ -232,7 +239,11 @@ Readings made while planning, where the text above leaves room:
   this can also happen after a `parallel` list while other Targets still have to run. The run then
   isn't over, so it ends with 130.
 - **Output that can't be written** ends a run with `--keep-going` and without `-j` too, before the
-  next Target starts. Only what notch itself writes counts, since Steps write directly.
+  next Target starts. Only what notch itself writes counts, since Steps write directly. When it
+  breaks during the last Target and none failed, the exit code is 0, as without `--keep-going`.
+  With `-j`, and in a `parallel` list, it is 1.
+- **Output that can't be written after a Ctrl-C** that came while notch stops what was left behind
+  gives exit code 1 with `--keep-going`. Without it, it is 130, as in spec 0011.
 - **`auto` counts logical processors**, and only those that notch may run on, on Linux and Windows.
   On macOS, which has no such limit, it counts all.
 - **`<n>` may have leading zeros**: `-j 04` is `-j 4`.
