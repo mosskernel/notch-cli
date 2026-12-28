@@ -489,6 +489,17 @@ TEST_F(ParallelRunTest, AStepEndedByAnInterruptStopsTheOthersWithAnInterrupt) {
     EXPECT_EQ(log(), "notch: interrupted\n");
 }
 
+TEST_F(ParallelRunTest, TheFirstCtrlCAfterAStepEndedByAnotherInterruptKillsAtOnce) {
+    out_buffer_.whenShown({"a | asked"}, [] { raise(SIGINT); });
+    addTarget("a", {"trap 'echo asked' INT; touch ready.txt; " + kIdle});
+    addTarget("b", {waitFor("ready.txt") + "; kill -INT $$"});
+
+    const int code = runAll();
+
+    EXPECT_EQ(code, kExitInterrupted);
+    EXPECT_EQ(linesOfNotch(), "notch: interrupted\n");
+}
+
 TEST_F(ParallelRunTest, CtrlCStopsEverythingAlsoWhenTheProcessesExitWithZero) {
     out_buffer_.whenShown({"a | ready", "b | ready"}, [] { raise(SIGINT); });
     addTarget("a", {stopsOn("INT"), "touch second.txt"});

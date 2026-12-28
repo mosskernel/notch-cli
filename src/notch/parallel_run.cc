@@ -6,6 +6,7 @@
 #include <ostream>
 #include <span>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -17,6 +18,15 @@
 
 namespace notch {
 namespace {
+
+// Whether a key press that interrupts notch can also end a Step by itself. On Windows,
+// Ctrl-Break goes to every process on the console, in any order. On Unix the Steps
+// aren't in the process group that gets the key.
+#ifdef _WIN32
+constexpr bool kKeyReachesSteps = true;
+#else
+constexpr bool kKeyReachesSteps = false;
+#endif
 
 // Why a run stops: the first thing that ended it.
 enum class Cause {
@@ -105,6 +115,7 @@ private:
         const std::size_t target = step.target;
         if (ended.result.end == StepResult::End::kInterrupted) {
             stop(Cause::kInterrupted, StopRequest::kInterrupt);
+            key_press_handled_ = kKeyReachesSteps;
         } else if (ended.result.end != StepResult::End::kExited || ended.result.code != 0) {
             stop(Cause::kFailed, StopRequest::kEnd);
             writeFailure(log_, targets_[target].shown_name, progress_[target].steps_started, ended.result);
@@ -131,6 +142,7 @@ private:
             stop(Cause::kInterrupted, StopRequest::kInterrupt);
             return;
         }
+        if (std::exchange(key_press_handled_, false)) return;
 
         group_.killAll();
         if (cause_ == Cause::kSucceeded) {
@@ -228,6 +240,7 @@ private:
     std::vector<StartedStep> steps_;  // by StepId
     std::optional<Cause> cause_;      // empty until the run stops
     bool end_requested_ = false;
+    bool key_press_handled_ = false;  // the next Interrupted is for the key press that ended a Step
 };
 
 // Writes the lines for a group that can't be set up, as if the first Step of the

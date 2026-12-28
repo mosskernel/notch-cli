@@ -19,14 +19,20 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <ostream>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "notch/cli.h"
+#include "notch/parallel_run.h"
 #include "notch/process.h"
+#include "notch/project.h"
 #include "test_support.h"
 
 namespace notch {
@@ -202,6 +208,24 @@ BOOL WINAPI endPolitely(DWORD type) {
     ExitProcess(0);
 }
 
+// Stops after a while, long enough for a test to press a key meanwhile.
+BOOL WINAPI endSlowly(DWORD type) {
+    if (type != CTRL_BREAK_EVENT) return FALSE;
+
+    writeAll(STD_OUTPUT_HANDLE, "asked\n");
+    Sleep(3000);
+    writeAll(STD_OUTPUT_HANDLE, "bye\n");
+    ExitProcess(0);
+}
+
+// Says that it was asked to stop, but goes on.
+BOOL WINAPI goOn(DWORD type) {
+    if (type != CTRL_BREAK_EVENT) return FALSE;
+
+    writeAll(STD_OUTPUT_HANDLE, "asked\n");
+    return TRUE;
+}
+
 // Holds the file argument as long as this process lives, so that a test can see when
 // it is gone, then writes "ready" and waits to be stopped.
 void stay(const std::string &argument) {
@@ -348,6 +372,76 @@ UINT driveWithoutConsole() {
     return seen.end_count == 1 && seen.killed.size() == 1 ? 0 : 1;
 }
 
+// Keeps what is written, and does an action once, when text has been flushed.
+class ReactingBuffer : public std::stringbuf {
+public:
+    ReactingBuffer(std::string text, std::function<void()> action)
+        : text_(std::move(text)), action_(std::move(action)) {}
+
+protected:
+    int sync() override {
+        if (action_ && str().find(text_) != std::string::npos) {
+            std::exchange(action_, nullptr)();
+        }
+
+        return 0;
+    }
+
+private:
+    std::string text_;
+    std::function<void()> action_;
+};
+
+// Runs two Targets, with one Step each, which act as first and second, and does action
+// once text is in their output. Returns that output, or nothing when the run wasn't
+// interrupted or had to kill something after the grace period.
+std::string outputOfInterruptedRun(const std::string &first, const std::string &second,
+                                   const std::string &text, const std::function<void()> &action) {
+    const std::vector<Target> targets = {Target{"first", "", {"first"}, {}, as(first), {}}, Target{"second", "", {"second"}, {}, as(second), {}}};
+    const std::filesystem::path root = std::filesystem::current_path();
+    const std::vector<ListedTarget> listed = {{"first", &targets[0], root}, {"second", &targets[1], root}};
+    ReactingBuffer buffer(text, action);
+    std::ostream out(&buffer);
+    std::ostringstream log;
+
+    const int code = runParallel(listed, 6, childShell(), out, log, kLong);
+    if (code != kExitInterrupted || log.str().find("notch: killed") != std::string::npos) return {};
+
+    return buffer.str();
+}
+
+// Gets a Ctrl-C while the first Step stops because the second one was interrupted. It
+// stands for the Ctrl-Break that ended the second one, which reaches notch later.
+UINT driveKeyPressThatEndedAStep() {
+    const std::string output = outputOfInterruptedRun("slow", "interrupted", "asked", [] {
+        pressCtrlC();
+        Sleep(500);
+    });
+
+    return output.find("bye") != std::string::npos ? 0 : 1;
+}
+
+// Gets a further Ctrl-C after that one, without which the first Step goes on.
+UINT driveFurtherKeyPress() {
+    const std::string output = outputOfInterruptedRun("endless", "interrupted", "asked", [] {
+        pressCtrlC();
+        Sleep(500);
+        pressCtrlC();
+    });
+
+    return output.find("asked") != std::string::npos ? 0 : 1;
+}
+
+// Gets one real Ctrl-Break, which goes to every process on the console.
+UINT driveCtrlBreak() {
+    const std::string output = outputOfInterruptedRun("slow", "sleep", "ready", [] {
+        waitFor([] { return fileExists("first") && fileExists("second"); });
+        GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0);
+    });
+
+    return output.find("bye") != std::string::npos ? 0 : 1;
+}
+
 UINT drive(const std::string &driver) {
     // A process group of its own, as some test runners use, starts without Ctrl-C.
     SetConsoleCtrlHandler(nullptr, FALSE);
@@ -359,6 +453,9 @@ UINT drive(const std::string &driver) {
     if (driver == "end-notch") return driveSuddenEnd(true);
     if (driver == "killed") return driveSuddenEnd(false);
     if (driver == "without-console") return driveWithoutConsole();
+    if (driver == "key-press-that-ended-a-step") return driveKeyPressThatEndedAStep();
+    if (driver == "further-key-press") return driveFurtherKeyPress();
+    if (driver == "ctrl-break") return driveCtrlBreak();
 
     return 95;
 }
@@ -404,6 +501,16 @@ bool runAsChild() {
     } else if (program == "polite") {
         SetConsoleCtrlHandler(endPolitely, TRUE);
         stay(argument);
+    } else if (program == "slow") {
+        SetConsoleCtrlHandler(endSlowly, TRUE);
+        stay(argument);
+    } else if (program == "endless") {
+        SetConsoleCtrlHandler(goOn, TRUE);
+        stay(argument);
+    } else if (program == "interrupted") {
+        // Not before the first Step can handle the request to stop.
+        waitFor([] { return fileExists("first"); });
+        ExitProcess(kControlCExit);
     } else if (program == "leave") {
         // The grandchild keeps both pipes open.
         startGrandchild(argument);
@@ -787,6 +894,20 @@ TEST_F(ProcessGroupWindowsTest, NothingOutlivesANotchThatIsKilled) {
 
 TEST_F(ProcessGroupWindowsTest, WithoutAConsoleTheGracePeriodDecides) {
     EXPECT_EQ(runDriver("without-console", dir_.path(), DETACHED_PROCESS), 0U);
+}
+
+// A whole run of listed Targets, which gets the key itself.
+
+TEST_F(ProcessGroupWindowsTest, TheKeyPressThatEndedAStepIsNotAFurtherOne) {
+    EXPECT_EQ(runDriver("key-press-that-ended-a-step", dir_.path()), 0U);
+}
+
+TEST_F(ProcessGroupWindowsTest, AFurtherKeyPressKillsAtOnce) {
+    EXPECT_EQ(runDriver("further-key-press", dir_.path()), 0U);
+}
+
+TEST_F(ProcessGroupWindowsTest, OneCtrlBreakLetsTheStepsStopByThemselves) {
+    EXPECT_EQ(runDriver("ctrl-break", dir_.path()), 0U);
 }
 
 // The Shells that notch really uses.
