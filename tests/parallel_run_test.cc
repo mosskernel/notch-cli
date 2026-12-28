@@ -132,6 +132,19 @@ protected:
         return rest;
     }
 
+    // The lines of the log that notch itself wrote, without the echo lines.
+    std::string linesOfNotch() const {
+        std::istringstream lines(log());
+        std::string own;
+        for (std::string line; std::getline(lines, line);) {
+            if (line.starts_with("notch: ")) {
+                own += line + '\n';
+            }
+        }
+
+        return own;
+    }
+
     TempDir root_;
     std::deque<Target> targets_;
     WatchedBuffer out_buffer_;
@@ -486,6 +499,17 @@ TEST_F(ParallelRunTest, CtrlCStopsEverythingAlsoWhenTheProcessesExitWithZero) {
     EXPECT_EQ(code, kExitInterrupted);
     EXPECT_EQ(log(), "notch: interrupted\n");
     EXPECT_FALSE(exists("second.txt"));
+}
+
+TEST_F(ParallelRunTest, LastWordsThatCannotBeWrittenAfterCtrlCAreStillAnInterrupt) {
+    out_buffer_.whenShown({"a | ready"}, [] { raise(SIGINT); });
+    log_buffer_.whenShown({"a | stopping"}, [this] { out_buffer_.breakDown(); });
+    addTarget("a", {"trap 'echo stopping >&2; printf lost; exit' INT; echo ready; " + kIdle});
+
+    const int code = runAll();
+
+    EXPECT_EQ(code, kExitInterrupted);
+    EXPECT_EQ(linesOfNotch(), "notch: interrupted\n");
 }
 
 TEST_F(ParallelRunTest, ASecondCtrlCKillsAtOnce) {
