@@ -2,7 +2,7 @@
 
 - **Spec:** [0011](../specs/0011-parallel-targets.md)
 - **Branch:** `feat/parallel-targets`
-- **Status:** Approved
+- **Status:** In progress
 
 ## Tree
 
