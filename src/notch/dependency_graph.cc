@@ -242,4 +242,9 @@ std::vector<std::vector<std::string>> findDependencyCycles(
     return cycles;
 }
 
+std::vector<BlockedEntry> findBlockedEntries(const std::map<std::string, TargetEdges> & /*graph*/,
+                                             const std::string & /*parallel_target*/) {
+    return {};
+}
+
 }  // namespace notch

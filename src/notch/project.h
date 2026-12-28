@@ -125,7 +125,7 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
 // breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007,
-// 0008 or 0009.
+// 0008, 0009 or 0011.
 //
 // The problems with project.bundles and project.uses, which may be regular
 // tables, inline tables or dotted keys, are:
@@ -143,11 +143,38 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // An entry's key and value are checked separately, so one entry can have a
 // problem with each.
 //
+// The problems with a Target that has the parallel key are:
+// - "[targets.<name>] has both 'command' and 'parallel': use one of them", at the
+//   parallel key; the entries of parallel are still checked;
+// - "'<key>' cannot be used with 'parallel' in [targets.<name>]: set it on the
+//   targets it lists", at that key, for cwd and for env;
+// - "parallel must be an array of strings" or "parallel must not be empty", at the
+//   value;
+// - at an entry, the first of these that applies: "target '<name>' cannot run
+//   itself in parallel"; "parallel lists '<entry>' more than once"; "invalid
+//   parallel target '<entry>': expected <target> or <project>/<target>"; "parallel
+//   names this project's own target '<entry>': write '<target>'"; "parallel names
+//   unknown target '<entry>'", for a plain name; "parallel lists '<entry>', which
+//   has a 'parallel' list itself", for a Target with the parallel key, whatever
+//   its value; and "parallel lists '<entry>', but '<other>' depends on it", as
+//   findBlockedEntries finds them among this Project's own Targets.
+// "[targets.<name>] is missing required key 'command'" is only for a Target with
+// neither key. A Dependency may be a Parallel Target.
+//
+// A cycle, "dependency cycle: a -> b -> a", runs over the entries of depends_on
+// and parallel that name another, existing Target of this Project. It is at the
+// value of the key through which it leaves its first Target: depends_on when both
+// lead to the second one, otherwise parallel.
+//
 // In the result, a TargetReference with an empty project names a Target of this
-// Project, and those Dependencies form no cycle. One with a project is only
-// known to hold two valid names and not to name this Project itself: whether
-// the other Project and its Target exist is for loadWorkspace to check. No two
-// entries of one depends_on are the same.
+// Project, and those in depends_on and parallel together form no cycle. One with
+// a project is only known to hold two valid names and not to name this Project
+// itself. No two entries of one depends_on, or of one parallel, are the same. No
+// plain entry of parallel names a Parallel Target, or a Target that has to finish
+// before the list starts as far as this Project's own Targets show. For
+// loadWorkspace to check are: whether the other Project and its Target exist,
+// whether that Target is a Parallel Target, and entries that have to finish
+// first, and cycles, by way of another Project.
 //
 // Every entry of bundles and uses holds a valid Project name other than this
 // Project's, in only one of the two, and a valid Version or major Version. Whether

@@ -10,14 +10,15 @@ namespace notch {
 // Exit code for a successful run.
 constexpr int kExitOk = 0;
 
-// Exit code for `run` when a Step fails or cannot be started.
+// Exit code for `run` when a Step fails or cannot be started, or when the output
+// of a Parallel Target can't be written.
 constexpr int kExitTargetFailed = 1;
 
-// Exit code for a command line notch does not understand, a Target argument
-// the Shell can't pass on, or a name that selects no Target: a Target the
-// Project lacks, a malformed qualified name, or, with `run --all`, a Target that
-// no Member has. Also for a name, of `run` or `version`, whose Project the
-// Workspace lacks.
+// Exit code for a command line notch does not understand, a Target argument the
+// Shell can't pass on, Target arguments for a Parallel Target, or a name that
+// selects no Target: a Target the Project lacks, a malformed qualified name, or,
+// with `run --all`, a Target that no Member has. Also for a name, of `run` or
+// `version`, whose Project the Workspace lacks.
 constexpr int kExitUsage = 2;
 
 // Exit code for any Project file or Workspace file problem. That includes no
@@ -47,19 +48,21 @@ constexpr int kExitWrite = 6;
 // a new Version that already exists. Nothing was written.
 constexpr int kExitReleaseRefused = 7;
 
-// Exit code for `run` when a Step was ended by an interrupt (128 + SIGINT).
+// Exit code for `run` when a Step was ended by an interrupt, or when Ctrl-C
+// stopped a Parallel Target, however its processes ended (128 + SIGINT).
 constexpr int kExitInterrupted = 130;
 
 // Runs the notch command line.
 //
-// args holds the arguments without the program name. Normal output goes to
-// out and diagnostics to err. A subcommand that needs the Project loads the
-// file named by --file, or finds one by Discovery from
+// args holds the arguments without the program name. Normal output goes to out
+// and diagnostics to err. A subcommand that needs the Project loads the file
+// named by --file, or finds one by Discovery from
 // std::filesystem::current_path(). Returns the process exit code: kExitOk on
-// success, kExitUsage for a command line notch does not understand, a name
-// that selects no Target or Project, or a Target argument the Shell can't pass
-// on, and kExitProject when the Project file, or a Workspace file the command
-// needs, is missing, unreadable or invalid, or when Members share a Tag pattern.
+// success, kExitUsage for a command line notch does not understand, a name that
+// selects no Target or Project, a Target argument the Shell can't pass on, or
+// Target arguments for a Parallel Target, and kExitProject when the Project file,
+// or a Workspace file the command needs, is missing, unreadable or invalid, or
+// when Members share a Tag pattern.
 //
 // The run subcommand runs Targets and their Dependencies, passing the arguments
 // after the first `--` to the last Step of the one Target named before it. A
@@ -72,18 +75,27 @@ constexpr int kExitInterrupted = 130;
 // fails or cannot be started, and kExitInterrupted when a Step was ended by an
 // interrupt.
 //
+// A Parallel Target runs the Targets it lists at the same time. Their output goes
+// to out and err, line by line, with the Target's name in front. A failure, a
+// Ctrl-C or output that can't be written stops all of them, as runTargets in
+// runner.h describes, and on Unix so does SIGTERM, SIGHUP or SIGQUIT, after which
+// notch ends by that signal instead of returning. Target arguments for a Parallel
+// Target are refused once the names are checked, before anything runs: "notch:
+// arguments after '--' cannot be used with parallel target '<name>'", with the
+// name as given in args, and kExitUsage.
+//
 // The workspace subcommand takes no arguments and prints the Workspace.
 //
 // The Workspace is read only for the workspace subcommand, --all, a qualified
-// name, version with Project names, a run that reaches a Dependency in another
-// Project, or plain version when the current Project has an entry in
-// project.bundles or project.uses. Any other plain version never searches for it,
-// also when both tables are there but empty. Its file is searched from the current
-// Project's root. A command that uses no current Project (workspace, --all, only
-// qualified names, or version with Project names) doesn't load one, and searches
-// from the folder of the file named by --file, which need not exist, or else from
-// std::filesystem::current_path(). A current Project that is used with the
-// Workspace must be one of its Members.
+// name, version with Project names, a run that reaches an entry of depends_on or
+// parallel in another Project, or plain version when the current Project has an
+// entry in project.bundles or project.uses. Any other plain version never
+// searches for it, also when both tables are there but empty. Its file is
+// searched from the current Project's root. A command that uses no current
+// Project (workspace, --all, only qualified names, or version with Project names)
+// doesn't load one, and searches from the folder of the file named by --file,
+// which need not exist, or else from std::filesystem::current_path(). A current
+// Project that is used with the Workspace must be one of its Members.
 //
 // Plain version searches before it runs git. When it finds no Workspace file, it
 // prints "notch: warning: no notch-workspace.toml found in <root> or its parents;
