@@ -308,4 +308,18 @@ the stopping line names the others of that stage. It ends the run with an empty 
 
 ## Deviations
 
-None yet.
+Found during integration; no behaviour had to change:
+
+- **The comment of `prefixed_output.h`** still said that it serves only the Targets of a Parallel Target.
+  With `-j` it serves every Target.
+- **A test of spec 0011**, `WhatIgnoresCtrlCIsKilledAfter5Seconds`, could fail under load: bash goes on
+  after a Ctrl-C when the `sleep` it waits for just ended by itself, and notch then kills it after 5
+  seconds, with a line. Its Step now has a trap that ends it. The expectations are the same.
+- **`ScopedAffinity`** moved from `processor_count_test.cc` to the new `affinity_test_support.h`, so that
+  the end-to-end test of `-j auto` can use it.
+
+Left as it is, since the spec doesn't settle it:
+
+- **`--keep-going` without `-j`, when notch's own output breaks during the last Target with Steps** and no
+  Target failed: exit code 0, the same as without `--keep-going`. The spec only says that the run ends
+  before the next Target starts, and there is none. With `-j`, and in a `parallel` list, it is 1.

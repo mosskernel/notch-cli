@@ -239,85 +239,85 @@ Readings made while planning, where the text above leaves room:
 
 Command line:
 
-- [ ] `-j 1`, `-j 1024`, `--jobs 4` and `-j auto` are accepted, before, between and after names.
-- [ ] `-j 0`, `-j 1025`, `-j -1`, `-j +4`, `-j 4x`, `-j build`, `-j ''` and a number of 30 digits
+- [x] `-j 1`, `-j 1024`, `--jobs 4` and `-j auto` are accepted, before, between and after names.
+- [x] `-j 0`, `-j 1025`, `-j -1`, `-j +4`, `-j 4x`, `-j build`, `-j ''` and a number of 30 digits
       give the message with `got`, run nothing and exit 2.
-- [ ] `notch run build -j` and `notch run build -j -- x` give the message without `got`, exit 2.
-- [ ] `-j 2 --jobs 2` and `--keep-going --keep-going` give their messages and exit 2.
-- [ ] `-j4` is refused as an unknown option, as today.
-- [ ] These errors come also when there is no `notch.toml`.
-- [ ] After `--`, `-j` and `--keep-going` are Target arguments.
-- [ ] `notch --help` shows both options.
+- [x] `notch run build -j` and `notch run build -j -- x` give the message without `got`, exit 2.
+- [x] `-j 2 --jobs 2` and `--keep-going --keep-going` give their messages and exit 2.
+- [x] `-j4` is refused as an unknown option, as today.
+- [x] These errors come also when there is no `notch.toml`.
+- [x] After `--`, `-j` and `--keep-going` are Target arguments.
+- [x] `notch --help` shows both options.
 
 Order with `-j`:
 
-- [ ] Two independent Targets that each wait for a file the other creates succeed with `-j 2`,
+- [x] Two independent Targets that each wait for a file the other creates succeed with `-j 2`,
       as Dependencies of one Target, as two names, and as one name with `--all`.
-- [ ] With `-j 2` and four ready Targets, two run at once and never more. With `-j 1`, never more
+- [x] With `-j 2` and four ready Targets, two run at once and never more. With `-j 1`, never more
       than one runs, in Run order.
-- [ ] With `-j 8` and two Targets, both run and notch exits 0.
-- [ ] When a Job becomes free, the ready Target that is first in the Run order starts.
-- [ ] A Target starts only after all its Dependencies ended, also when one is in another Project.
-- [ ] With `a` depending on `b` and `c`, and both on `d`, `d` runs once, and `b` and `c` run
+- [x] With `-j 8` and two Targets, both run and notch exits 0.
+- [x] When a Job becomes free, the ready Target that is first in the Run order starts.
+- [x] A Target starts only after all its Dependencies ended, also when one is in another Project.
+- [x] With `a` depending on `b` and `c`, and both on `d`, `d` runs once, and `b` and `c` run
       together.
-- [ ] A Target with two Steps runs them in order and keeps its Job in between.
-- [ ] `notch run -j 2 test -- x` passes `x` to the last Step of `test` only.
+- [x] A Target with two Steps runs them in order and keeps its Job in between.
+- [x] `notch run -j 2 test -- x` passes `x` to the last Step of `test` only.
 
 Parallel Targets with `-j`:
 
-- [ ] A Parallel Target with three Targets that wait for each other succeeds with `-j 1`.
-- [ ] With `-j 2`, it runs next to one other Target, and a third waits.
-- [ ] It starts only when the Dependencies of all Targets it starts have succeeded.
-- [ ] What depends on it starts after all its Targets ended. What depends on one listed Target
+- [x] A Parallel Target with three Targets that wait for each other succeeds with `-j 1`.
+- [x] With `-j 2`, it runs next to one other Target, and a third waits.
+- [x] It starts only when the Dependencies of all Targets it starts have succeeded.
+- [x] What depends on it starts after all its Targets ended. What depends on one listed Target
       starts when that one ended, while the others still run.
-- [ ] A listed Target that is also named first on the command line runs once, and what depends
+- [x] A listed Target that is also named first on the command line runs once, and what depends
       on the Parallel Target waits for it.
 
 Output and input with `-j`:
 
-- [ ] Every line of a Step has its Target's name in front, padded to the longest in the Run
+- [x] Every line of a Step has its Target's name in front, padded to the longest in the Run
       order, on the stream it was written to, also with `-j 1` and a single Target.
-- [ ] In a run that uses the Workspace, all names are qualified.
-- [ ] A Step that reads stdin gets neither input nor its end while it runs.
+- [x] In a run that uses the Workspace, all names are qualified.
+- [x] A Step that reads stdin gets neither input nor its end while it runs.
 
 Failure without `--keep-going`:
 
-- [ ] With `-j 2`, when one Target fails, the other is stopped, no other starts, stderr has the
+- [x] With `-j 2`, when one Target fails, the other is stopped, no other starts, stderr has the
       failure line and a stopping line that names only the other, and notch exits 1.
 
 `--keep-going`, each with and without `-j`:
 
-- [ ] When a Target fails, what depends on it, directly or through another, doesn't run. An
+- [x] When a Target fails, what depends on it, directly or through another, doesn't run. An
       independent Target after it does. The summary names both groups and notch exits 1.
-- [ ] Two independent failures give two failure lines and one `failed` line with both.
-- [ ] Without skipped Targets there is no `skipped` line. Without failures there is no summary
+- [x] Two independent failures give two failure lines and one `failed` line with both.
+- [x] Without skipped Targets there is no `skipped` line. Without failures there is no summary
       and notch exits 0.
-- [ ] A Target whose `cwd` doesn't exist counts as failed, and the others run.
-- [ ] After a failed first Step, the second Step of that Target doesn't run.
-- [ ] When one listed Target fails, the others end normally, what depends on the Parallel
+- [x] A Target whose `cwd` doesn't exist counts as failed, and the others run.
+- [x] After a failed first Step, the second Step of that Target doesn't run.
+- [x] When one listed Target fails, the others end normally, what depends on the Parallel
       Target is skipped, and only the listed Target is named as failed.
-- [ ] When a Dependency of a listed Target fails, no Target of that list starts, and the
+- [x] When a Dependency of a listed Target fails, no Target of that list starts, and the
       `skipped` line names the Parallel Target only.
-- [ ] Ctrl-C after a failure ends the run without a summary, with exit code 130.
+- [x] Ctrl-C after a failure ends the run without a summary, with exit code 130.
 
 Without `-j`, `--keep-going` also:
 
-- [ ] Runs one Target at a time, without prefixes and with notch's own stdin.
-- [ ] Ends at a Ctrl-C with `notch: interrupted` and exit code 130, also when the Step catches it
+- [x] Runs one Target at a time, without prefixes and with notch's own stdin.
+- [x] Ends at a Ctrl-C with `notch: interrupted` and exit code 130, also when the Step catches it
       and exits with 0 or 1.
 
 Stopping with `-j`:
 
-- [ ] Ctrl-C stops every running Target, starts no other, prints `notch: interrupted` and exits
+- [x] Ctrl-C stops every running Target, starts no other, prints `notch: interrupted` and exits
       130. A second one kills at once.
-- [ ] A Target that ignores the request is killed after the grace period, with its line.
-- [ ] On Unix, SIGTERM to notch stops everything, and notch ends by SIGTERM.
-- [ ] A process that a Step left in the background still runs while a later Target does, and is
+- [x] A Target that ignores the request is killed after the grace period, with its line.
+- [x] On Unix, SIGTERM to notch stops everything, and notch ends by SIGTERM.
+- [x] A process that a Step left in the background still runs while a later Target does, and is
       gone after the run.
-- [ ] When stdout is closed early, nothing keeps running and notch exits 1, also with
+- [x] When stdout is closed early, nothing keeps running and notch exits 1, also with
       `--keep-going`.
 
 Existing behaviour:
 
-- [ ] Without `-j` and `--keep-going`, every acceptance criterion of specs 0002, 0006, 0007 and
+- [x] Without `-j` and `--keep-going`, every acceptance criterion of specs 0002, 0006, 0007 and
       0011 still holds.
