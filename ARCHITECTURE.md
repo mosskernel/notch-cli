@@ -251,7 +251,11 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
   the exit write them again once SIGPIPE is back.
 - **Ended Shells stay unreaped until the stop** on Unix, because their process id is also the id of the
   process group, which must not be reused and then signalled. So they show up as zombies, with `-j` one for every Step until
-  the run ends, and nothing in notch may call `waitpid(-1)`.
+  the run ends, which counts towards the system's process limit, and nothing in notch may call `waitpid(-1)`.
+- **The stdin of an ended Step stays open while a process reads it** on Unix, because what a Step left in the
+  background must not see it end. `ProcessGroup::start` closes the ones without a reader, so a run with `-j` can have
+  more Steps than the open-file limit. On Windows every Step
+  keeps its stdin, handles and output buffers until the run ends.
 - **Killed children aren't waited for.** A process of a Step can be there for a moment after `runParallel`
   returned, so a test that checks that nothing is left has to poll.
 - **`/bin/sh` differs**: dash on Ubuntu, bash on Arch and macOS. dash has no `set -m` without a terminal and may
