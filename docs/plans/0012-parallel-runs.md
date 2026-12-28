@@ -304,7 +304,7 @@ the stopping line names the others of that stage. It ends the run with an empty 
   - **Existing behaviour**: the tests of specs 0002, 0006, 0007 and 0011 pass without changed
     expectations: check `git diff develop -- tests`.
   - Windows and macOS: push the feature branch and watch CI.
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
