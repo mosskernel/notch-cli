@@ -4,6 +4,9 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 
 #include <chrono>
 #include <cstddef>
@@ -724,6 +727,60 @@ TEST(ProcessGroupTest, EndNotchEndsItByTheSignalOfTheLastRequest) {
     ASSERT_TRUE(WIFSIGNALED(status));
     EXPECT_EQ(WTERMSIG(status), SIGTERM);
 }
+
+#ifdef __linux__
+
+// Runs child in a fork as statusOfFork does, and ends it by SIGALRM when it takes
+// too long. Expects that child returns true.
+void expectInFork(const std::function<bool()> &child) {
+    const int status = statusOfFork([&] {
+        alarm(30);
+        _exit(child() ? 0 : 1);
+    });
+
+    EXPECT_TRUE(WIFEXITED(status)) << "ended by signal " << WTERMSIG(status);
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+TEST(ProcessGroupTest, EndedProcessesThatNobodyReapsAreNotWaitedFor) {
+    const TempDir dir;
+
+    // The fork gets the orphans of its Steps and doesn't wait for them, like a
+    // process 1 that doesn't in a container.
+    expectInFork([&] {
+        if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) return false;
+
+        ProcessGroup group(kLongGrace);
+        Seen seen;
+        group.start(findShell(), "sleep 60 & echo $!", dir.path(), {});
+        takeUntilEnded(group, seen, 1);
+        const Clock::time_point asked = Clock::now();
+        group.askToStop(StopRequest::kEnd);
+        takeRest(group, seen);
+
+        const bool is_zombie = kill(pidIn(seen.out[0]), 0) == 0;
+        return is_zombie && seen.killed.empty() && Clock::now() - asked < kLongGrace / 2;
+    });
+}
+
+TEST(ProcessGroupTest, AProcessThatStillRunsIsKilledAlsoNextToEndedOnesThatNobodyReaps) {
+    const TempDir dir;
+
+    expectInFork([&] {
+        if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) return false;
+
+        ProcessGroup group(kShortGrace);
+        Seen seen;
+        group.start(findShell(), "sleep 60 & trap '' TERM; sleep 60 & echo ready", dir.path(), {});
+        takeUntilEnded(group, seen, 1);
+        group.askToStop(StopRequest::kEnd);
+        takeRest(group, seen);
+
+        return seen.killed == std::vector<StepId>{0};
+    });
+}
+
+#endif
 
 TEST(ProcessGroupTest, StepsInheritNoDescriptorsOfTheGroup) {
     const TempDir dir;

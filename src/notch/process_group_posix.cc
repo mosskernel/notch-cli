@@ -14,11 +14,15 @@
 #include <cstddef>
 #include <deque>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -34,6 +38,10 @@ using Clock = std::chrono::steady_clock;
 // How often a group whose Shell ended is checked for processes that still run:
 // nothing tells notch when those end.
 constexpr std::chrono::milliseconds kProbeInterval{5};
+
+// How often such a group is searched for processes that ended but that nobody waited
+// for. That reads about every process of the system, so it is done less often.
+constexpr std::chrono::milliseconds kZombieCheckInterval{100};
 
 constexpr std::size_t kReadSize = 64 * 1024;
 
@@ -188,6 +196,58 @@ StepResult resultOf(const siginfo_t &info) {
     return {StepResult::End::kSignaled, info.si_status};
 }
 
+#ifdef __linux__
+// Whether process group group has processes that ended, and none that still runs.
+// Processes stay in their group until their parent waits for them, and in a container
+// maybe nobody does that for orphans. Returns false when /proc can't tell.
+bool hasOnlyZombies(pid_t group) {
+    namespace fs = std::filesystem;
+
+    // The ids in the /proc of another PID namespace mean other processes.
+    std::error_code error;
+    if (fs::read_symlink("/proc/self", error) != std::to_string(getpid())) return false;
+
+    bool found = false;
+    fs::directory_iterator entry("/proc", error);
+    for (; !error && entry != fs::directory_iterator(); entry.increment(error)) {
+        const std::string name = entry->path().filename().string();
+        if (name.find_first_not_of("0123456789") != std::string::npos) continue;
+
+        // "<pid> (<name>) <state> <parent> <group> ...", where the name may hold anything.
+        std::ifstream file(entry->path() / "stat", std::ios::binary);
+        const std::string stat{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        const std::size_t name_end = stat.rfind(')');
+        if (name_end == std::string::npos) continue;
+
+        std::istringstream fields(stat.substr(name_end + 1));
+        char state = '\0';
+        pid_t parent = 0;
+        pid_t process_group = 0;
+        fields >> state >> parent >> process_group;
+        if (!fields || process_group != group) continue;
+
+        // The number of threads is 14 fields further on. A process whose first thread
+        // ended looks like a zombie while its other threads run.
+        std::string skipped;
+        for (int i = 0; i < 14; ++i) {
+            fields >> skipped;
+        }
+        long threads = 0;
+        fields >> threads;
+        if ((state != 'Z' && state != 'X') || !fields || threads > 1) return false;
+
+        found = true;
+    }
+
+    return found && !error;
+}
+#else
+// Only done on Linux. On macOS kill itself fails for a group with only zombies.
+bool hasOnlyZombies(pid_t /*group*/) {
+    return false;
+}
+#endif
+
 // A started Step. Its Shell's process id is also the id of its process group.
 struct Step {
     pid_t pid;
@@ -275,8 +335,9 @@ struct ProcessGroup::Impl {
     }
 
     // During a stop: reaps the Shell of step once it ended, and notes whether
-    // anything in its process group is left to wait for.
-    void settle(Step &step) const {
+    // anything in its process group is left to wait for. Only looks for zombies when
+    // check_zombies is true.
+    void settle(Step &step, bool check_zombies) const {
         if (!step.ended || step.gone) return;
 
         if (!step.reaped) {
@@ -290,7 +351,14 @@ struct ProcessGroup::Impl {
         // Killed processes aren't waited for: in a container maybe nobody reaps
         // them, and then the group never gets empty. Failing with EPERM also means that
         // nothing runs: macOS gives that for zombies.
-        step.gone = phase == Phase::kKilled || kill(-step.pid, 0) != 0;
+        step.gone = phase == Phase::kKilled || kill(-step.pid, 0) != 0 ||
+                    (check_zombies && hasOnlyZombies(step.pid));
+    }
+
+    void settleAll(bool check_zombies) {
+        for (Step &step : steps) {
+            settle(step, check_zombies);
+        }
     }
 
     static void reap(Step &step) {
@@ -319,20 +387,22 @@ struct ProcessGroup::Impl {
     // Brings the stop further: kills what is left when the grace period is over, and
     // finishes when nothing is left.
     void continueStop() {
-        for (Step &step : steps) {
-            settle(step);
+        const Clock::time_point now = Clock::now();
+        const bool is_over = phase == Phase::kAsked && now >= deadline;
+        const bool check_zombies = is_over || now >= next_zombie_check;
+        if (check_zombies) {
+            next_zombie_check = now + kZombieCheckInterval;
         }
+        settleAll(check_zombies);
 
-        if (phase == Phase::kAsked && Clock::now() >= deadline) {
+        if (is_over) {
             for (StepId id = 0; id < steps.size(); ++id) {
                 if (!steps[id].gone) {
                     events.push_back(Killed{id});
                 }
             }
             killAll();
-            for (Step &step : steps) {
-                settle(step);
-            }
+            settleAll(false);
         }
 
         if (!std::all_of(steps.begin(), steps.end(), [](const Step &step) { return step.gone; })) return;
@@ -394,7 +464,8 @@ struct ProcessGroup::Impl {
     std::deque<Event> events;                // what else to report, oldest first
     Phase phase = Phase::kRunning;
     Clock::time_point deadline{};  // the end of the grace period, once asked
-    int end_signal = SIGTERM;      // the signal behind the last EndRequested
+    Clock::time_point next_zombie_check{};
+    int end_signal = SIGTERM;  // the signal behind the last EndRequested
 };
 
 ProcessGroup::ProcessGroup(std::chrono::milliseconds grace_period)
@@ -504,7 +575,9 @@ void ProcessGroup::askToStop(StopRequest request) {
     if (impl_->phase != Impl::Phase::kRunning) return;
 
     impl_->signalAll(request == StopRequest::kInterrupt ? SIGINT : SIGTERM);
-    impl_->deadline = Clock::now() + impl_->grace_period;
+    const Clock::time_point now = Clock::now();
+    impl_->deadline = now + impl_->grace_period;
+    impl_->next_zombie_check = now + kZombieCheckInterval;
     impl_->phase = Impl::Phase::kAsked;
 }
 
