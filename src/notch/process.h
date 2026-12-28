@@ -203,7 +203,9 @@ public:
     // comes first.
     //
     // A process that is out of reach isn't waited for, also when it still holds an
-    // output stream of its Step; what it writes afterwards is lost.
+    // output stream of its Step; what it writes afterwards is lost. A Shell that
+    // notch may not signal can still run when next returns std::nullopt, and then
+    // gives no Ended.
     std::optional<Event> next();
 
     // Asks every process of every Step to stop, also those that a Step which
