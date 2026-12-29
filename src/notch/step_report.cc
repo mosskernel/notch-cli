@@ -1,5 +1,6 @@
 #include "notch/step_report.h"
 
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <ostream>
@@ -67,6 +68,19 @@ void writeFailure(std::ostream &log, std::string_view shown_name, std::size_t nu
 
     startFailureLine(log, shown_name) << "step " << number << how << result.code << '\n'
                                       << std::flush;
+}
+
+// Stubs: they write nothing yet.
+void writeEndedWhileNeeded(std::ostream & /*log*/, std::string_view /*shown_name*/) {
+}
+
+void writeNotReady(std::ostream & /*log*/, std::string_view /*shown_name*/, std::chrono::seconds /*timeout*/) {
+}
+
+void writeCheckStartFailure(std::ostream & /*log*/, std::string_view /*shown_name*/, const StepStartError & /*error*/) {
+}
+
+void writeLastCheck(std::ostream & /*log*/, std::string_view /*shown_name*/, std::size_t /*name_width*/, const LastCheck & /*check*/) {
 }
 
 void writeInterrupted(std::ostream &log) {

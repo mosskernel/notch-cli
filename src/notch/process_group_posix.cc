@@ -596,7 +596,8 @@ ProcessGroup::StepId ProcessGroup::start(const Shell &shell, std::string_view st
     return impl_->steps.size() - 1;
 }
 
-std::optional<ProcessGroup::Event> ProcessGroup::next() {
+// A stub: it ignores the moment to wait until.
+std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono::steady_clock::time_point> /*until*/) {
     while (true) {
         if (!impl_->caught.empty()) {
             const int signal = impl_->caught.front();
@@ -620,6 +621,10 @@ std::optional<ProcessGroup::Event> ProcessGroup::next() {
             impl_->wait();
         }
     }
+}
+
+// A stub: it does nothing yet.
+void ProcessGroup::discard(StepId /*id*/) {
 }
 
 void ProcessGroup::askToStop(StopRequest request) {

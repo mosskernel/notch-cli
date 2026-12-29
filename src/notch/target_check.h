@@ -25,16 +25,27 @@ class TargetCheck {
 public:
     virtual ~TargetCheck() = default;
 
-    // To call when the turn of target comes: everything it depends on has succeeded,
-    // and its first Step hasn't been echoed or started. At most once for each Target in
-    // a run, and only for one with Steps. When it returns kUpToDate, it has written the
-    // up-to-date line, target counts as succeeded, and finish isn't called for it.
+    // To call when the turn of target comes: everything it depends on has succeeded, or
+    // is ready when it is a Service that the run needs, and its first Step hasn't been
+    // echoed or started. At most once for each Target in a run, and only for one with
+    // Steps. When it returns kUpToDate, it has written the up-to-date line, target counts
+    // as succeeded, and finish isn't called for it.
+    //
+    // A Service that target depends on and that the run needs is still between its own
+    // begin and finish.
     virtual TargetTurn begin(const Target &target) = 0;
 
     // To call exactly once for each begin that returned kRun, however target ends, also
     // when none of its Steps started. succeeded is true only when all its Steps ran, each
     // exited 0, and notch got no request to stop or end while they did, as far as the
-    // caller knows. Call it before begin for any Target that depends on target.
+    // caller knows. Call it before begin for any Target that depends on target, except
+    // for a Service that the run needs.
+    //
+    // For such a Service, succeeded is always false, also when it did all that was asked
+    // of it. Call it only once the Shell of its Step has ended and no other Step follows,
+    // or once everything has stopped. So for one that failed while its Shell went on, as
+    // by its time limit, this comes later than its failure line. This is what makes its
+    // outputs count as being written for as long as it runs.
     virtual void finish(const Target &target, bool succeeded) = 0;
 };
 

@@ -172,4 +172,14 @@ std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<cons
     return order;
 }
 
+// A stub: it finds none yet.
+std::set<QualifiedName> neededServices(std::span<const Project> /*projects*/, std::span<const RunStage> /*order*/) {
+    return {};
+}
+
+// A stub: it finds none yet.
+std::optional<EndlessService> findEndlessService(std::span<const Project> /*projects*/, std::span<const RunStage> /*order*/) {
+    return std::nullopt;
+}
+
 }  // namespace notch

@@ -638,7 +638,8 @@ ProcessGroup::StepId ProcessGroup::start(const Shell &shell, std::string_view st
     return id;
 }
 
-std::optional<ProcessGroup::Event> ProcessGroup::next() {
+// A stub: it ignores the moment to wait until.
+std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono::steady_clock::time_point> /*until*/) {
     while (!impl_->done) {
         impl_->enforceGracePeriod();
 
@@ -660,6 +661,10 @@ std::optional<ProcessGroup::Event> ProcessGroup::next() {
     }
 
     return std::nullopt;
+}
+
+// A stub: it does nothing yet.
+void ProcessGroup::discard(StepId /*id*/) {
 }
 
 void ProcessGroup::askToStop(StopRequest /*request*/) {

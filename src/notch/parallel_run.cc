@@ -193,6 +193,9 @@ private:
         }
     }
 
+    // A stub: next is never asked to wait until a moment yet.
+    void handle(const ProcessGroup::TimedOut & /*timed_out*/) {}
+
     // Starts the stages that are ready, in order, while a Job is free. Ends the run
     // when nothing runs after that, since then nothing can start any more either. Does
     // nothing once the run stops.

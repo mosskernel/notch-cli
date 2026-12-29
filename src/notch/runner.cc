@@ -33,11 +33,6 @@ struct StageToRun {
     ParallelStage work;
 };
 
-// How a run that names its Targets in style calls the Target name.
-std::string shownName(const QualifiedName &name, NameStyle style) {
-    return style == NameStyle::kQualified ? formatQualifiedName(name) : name.target;
-}
-
 // Looks up everything that running stage needs. args are for the Target with Steps
 // that is the stage's own.
 StageToRun stageToRun(std::span<const Project> projects, const RunStage &stage, std::span<const std::string> args, NameStyle style) {
@@ -284,6 +279,10 @@ int runInTurn(std::span<const StageToRun> stages, bool keep_going, TargetCheck &
 }
 
 }  // namespace
+
+std::string shownName(const QualifiedName &name, NameStyle style) {
+    return style == NameStyle::kQualified ? formatQualifiedName(name) : name.target;
+}
 
 int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
                std::span<const std::string> args, const RunOptions &options, NameStyle style,

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -18,15 +19,18 @@ namespace notch {
 // of a Workspace's, or just the current one. Their names are unique, and their
 // Targets keep the rules of spec 0011 for depends_on and parallel, as loadProject
 // and loadWorkspace make sure: together the entries form no cycle, no Parallel
-// Target lists another one, and nothing in a list has to finish before that list
-// starts. An entry with an empty project is in the Project of the Target that
-// has it.
+// Target lists another one, and nothing in a list, except a Service, has to finish
+// before that list starts. An entry with an empty project is in the Project of the
+// Target that has it.
 
 // How a run names its Targets in the lines it writes.
 enum class NameStyle {
     kPlain,      // "<target>": a run that doesn't use the Workspace
     kQualified,  // "<project>/<target>", for every Target: a run that does
 };
+
+// How a run that names its Targets in style calls the Target name. Checks nothing.
+std::string shownName(const QualifiedName &name, NameStyle style);
 
 // Which list of a Target an entry is in.
 enum class EntryKind {
@@ -62,8 +66,9 @@ struct RunStage {
     // left to do. Target::parallel tells the two apart.
     std::vector<QualifiedName> listed;
 
-    // The Targets that must have succeeded before this stage starts, each once. All
-    // have Steps and are in an earlier stage, as its target or in its listed.
+    // The Targets that must have succeeded before this stage starts, or be ready when they
+    // are Services that the run needs, each once. All have Steps and are in an earlier
+    // stage, as its target or in its listed.
     //
     // They come from the depends_on of target, and then from that of each Target in
     // listed, in order. An entry with Steps gives itself. An entry that is a Parallel
@@ -77,10 +82,10 @@ struct RunStage {
 };
 
 // The Run order for running targets, as stages. A run without Jobs runs them one
-// after another; with Jobs, stages whose waits_for have succeeded can run at the same
-// time, and the order decides which of them goes first. Each
-// Target's Dependencies come before the Target itself, depth-first in
-// depends_on order, and the named Targets come in the order given.
+// after another; with Jobs, stages whose waits_for have succeeded or are ready can
+// run at the same time, and the order decides which of them goes first. Each Target's
+// Dependencies come before the Target itself, depth-first in depends_on order, and the
+// named Targets come in the order given.
 //
 // A Parallel Target is one stage. Before it come its own Dependencies, then
 // those of each Target it lists, in list order, but not the listed Targets
@@ -110,11 +115,36 @@ std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<cons
 // which holds for every Target in the result of runOrder with the same projects.
 std::vector<QualifiedName> ownDependencies(std::span<const Project> projects, const QualifiedName &target);
 
+// The Services that a run of order needs: every Service that ownDependencies gives for a
+// Target in order, which is the target of a stage, also when that is a Parallel Target, or
+// a Target in a listed. What those Services depend on is in order too, so this has
+// the Services that they need themselves. A Service that is only named or listed isn't
+// needed. A run needs a Service when the result isn't empty.
+//
+// order is a result of runOrder with the same projects.
+std::set<QualifiedName> neededServices(std::span<const Project> projects, std::span<const RunStage> order);
+
+// A Service that would keep a run from ever reaching what comes after it.
+struct EndlessService {
+    QualifiedName service;  // runs until something stops it, in a place of its own
+    QualifiedName next;     // the target of the first stage after it with something to run
+};
+
+// Finds what makes a run of order without -j go on forever: the first stage whose own
+// target is a Service that neededServices doesn't have, and that has a later stage with
+// something to run. That is a stage of a Target with Steps, or of a Parallel Target whose
+// listed isn't empty, which is then named itself. Returns std::nullopt when there is none.
+// A Service in a listed never counts, nor does one that comes last.
+//
+// order is a result of runOrder with the same projects. The caller refuses the run, and
+// asks this only without -j: with it, such a Service only holds its Job.
+std::optional<EndlessService> findEndlessService(std::span<const Project> projects, std::span<const RunStage> order);
+
 // How runTargets runs, as the options of `notch run` ask.
 struct RunOptions {
     // How many stages may run at the same time, at least 1; empty for a run without
     // -j. Whether it is there, and not the number, decides how the run looks: 1 is
-    // not the same as empty.
+    // not the same as empty, except in a run that needs a Service.
     std::optional<std::size_t> jobs;
 
     // Whether to go on after a failure with every stage that doesn't depend on the
@@ -146,6 +176,14 @@ struct RunOptions {
 // UpToDateCheck alone. No problem with an Input or a stored Fingerprint makes a Target
 // fail.
 //
+// A run needs a Service when neededServices has one for its Run order. Such a run goes as
+// with options.jobs, and as with 1 when that is empty, for everything below: one call of
+// runParallel runs all stages, with prefixed output and a stdin without input for every
+// Target. Each Service that the run needs gets its ready check and time limit there, and
+// what depends on it starts once it is ready. All Services are stopped at the end of the
+// run. A Service that the run doesn't need is an ordinary Target, in every run. Without
+// options.jobs, the caller has made sure that findEndlessService finds nothing.
+//
 // Without options.jobs, the stages run one after another. The Steps of a Target that
 // isn't run from a list inherit notch's own stdin, stdout and stderr, so their output
 // goes to neither stream. The Targets that a Parallel Target lists run at the same
@@ -155,11 +193,12 @@ struct RunOptions {
 // they leave in the background is stopped before the next stage starts.
 //
 // With options.jobs, one call of runParallel runs all stages, at most that many at
-// the same time, each once everything in its waits_for has succeeded. Every Target
-// then has its output prefixed, padded to the longest name of all Targets with Steps
-// in the Run order, and a stdin without input, also when jobs is 1. What a Step leaves
-// in the background is stopped when the run ends. A Parallel Target with nothing left
-// to run takes no Job, and neither does a stage in which every Target is up to date.
+// the same time, each once everything in its waits_for has succeeded or is ready. Every
+// Target then has its output prefixed, padded to the longest name of all Targets with
+// Steps in the Run order, and a stdin without input, also when jobs is 1. What a Step
+// leaves in the background is stopped when the run ends. A Parallel Target with nothing
+// left to run takes no Job, and neither does a stage in which every Target is up to date.
+// Such a Parallel Target is passed to runParallel only when it needs a Service itself.
 //
 // Without options.keep_going, the first failure ends the run: nothing starts after it,
 // and what still runs is stopped.
@@ -167,6 +206,9 @@ struct RunOptions {
 // With options.keep_going, a failure stops nothing, also not in a parallel list. A
 // stage is skipped when something in its waits_for hasn't succeeded, because it failed
 // or was skipped itself; this holds for a Parallel Target with nothing left to run too.
+// In a run that needs a Service, a stage with Targets is skipped exactly when all of them
+// are in ParallelResult::skipped. That includes a Service that wasn't needed any more when
+// its turn came, and leaves out what had begun when a Service that it needs failed.
 // When a Target failed, the run ends with writeSummary of step_report.h, both lists in
 // Run order. The failed Targets are named themselves, also when a Parallel Target
 // listed them. A skipped stage is named by its target alone. A Parallel Target that

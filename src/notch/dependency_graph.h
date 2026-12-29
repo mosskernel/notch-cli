@@ -34,6 +34,7 @@ std::vector<std::vector<std::string>> findDependencyCycles(
 struct TargetEdges {
     std::vector<std::string> depends_on;
     std::vector<std::string> parallel;
+    bool is_service = false;  // the Target has a ready check, so what depends on it doesn't wait until it ends
 };
 
 // An entry of a Parallel Target's list that has to finish before the list starts.
@@ -53,6 +54,11 @@ struct BlockedEntry {
 // what it lists does. So the parallel list of parallel_target, or of an entry,
 // doesn't count by itself. The search never goes through parallel_target again: a
 // way back to it is a cycle, which findDependencyCycles reports.
+//
+// An entry whose edges have is_service is never blocked, since what depends on a Service
+// only waits until it is ready, and it can become that while the list runs. The edges of
+// a Service are followed like any other, so an entry that isn't a Service but that a
+// Service depends on is still blocked.
 //
 // Returns the blocked entries in list order, at most one per entry. When both
 // parallel_target and another entry depend on an entry, parallel_target is given;

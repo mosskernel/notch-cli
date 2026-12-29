@@ -1,6 +1,7 @@
 #ifndef NOTCH_PROJECT_H_
 #define NOTCH_PROJECT_H_
 
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -43,6 +44,9 @@ struct PathEntry {
 //
 // A Target with inputs can be up to date, and then doesn't run (spec 0013). One without
 // always runs.
+//
+// A Target with ready is a Service (spec 0014): others can depend on it while it keeps
+// running. It has steps, and its parallel and inputs are empty.
 struct Target {
     std::string name;
     std::string description;                     // empty when absent
@@ -54,6 +58,8 @@ struct Target {
     std::vector<PathEntry> inputs = {};          // the files it reads, as paths and patterns, in file order; empty when absent
     std::vector<std::string> inputs_env = {};    // names of variables in notch's environment, in file order; empty when absent
     std::vector<PathEntry> outputs = {};         // the files and folders it makes, as paths, in file order; empty when absent
+    std::string ready = {};                      // the ready check, one Shell command, not blank; empty when it isn't a Service
+    std::chrono::seconds ready_timeout{60};      // how long the last Step gets to become ready, 1 to 86400; means nothing without ready
 };
 
 // A relationship of one Project with another one: one entry of project.bundles or
@@ -139,7 +145,7 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
 // breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007,
-// 0008, 0009, 0011 or 0013.
+// 0008, 0009, 0011, 0013 or 0014.
 //
 // The problems with project.bundles and project.uses, which may be regular
 // tables, inline tables or dotted keys, are:
@@ -171,7 +177,8 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 //   unknown target '<entry>'", for a plain name; "parallel lists '<entry>', which
 //   has a 'parallel' list itself", for a Target with the parallel key, whatever
 //   its value; and "parallel lists '<entry>', but '<other>' depends on it", as
-//   findBlockedEntries finds them among this Project's own Targets.
+//   findBlockedEntries finds them among this Project's own Targets. That is never for
+//   an entry with the ready key.
 // "[targets.<name>] is missing required key 'command'" is only for a Target with
 // neither key. A Dependency may be a Parallel Target.
 //
@@ -197,8 +204,25 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // - "'<key>' cannot be used with 'parallel' in [targets.<name>]: set it on the targets
 //   it lists", at the key, for each of the three. Their values are still checked, but
 //   the problem that inputs_env needs inputs isn't given then.
-// Two entries are the same when their texts are, so "src" and "src/" may both be there.
-// "Absolute" and the separators are as for cwd. A '!' in outputs is part of the name.
+//
+// The problems with the ready and ready_timeout of a Target are:
+// - "ready must be a string", at the value;
+// - "ready must not be empty", at the value, when it is empty or only whitespace;
+// - "ready_timeout must be a whole number of seconds from 1 to 86400", at the value,
+//   when it isn't a TOML integer, so also for 60.0 and "60", or is out of range;
+// - "'ready_timeout' needs 'ready' in [targets.<name>]", at the key, when the Target has
+//   no ready key, whatever the value of ready_timeout;
+// - "'inputs' cannot be used with 'ready' in [targets.<name>]: a service is never up to
+//   date", at the inputs key, when the Target has both keys, whatever their values; the
+//   value of inputs is still checked;
+// - "'<key>' cannot be used with 'parallel' in [targets.<name>]: set it on the targets
+//   it lists", at the key, for each of the two. Their values are still checked, but the
+//   two problems before this one aren't given then.
+// A Target counts as a Service in every check here when it has the ready key, whatever
+// its value, so that one mistake doesn't give a second problem.
+//
+// For inputs, inputs_env and outputs, two entries are the same when their texts are, so
+// "src" and "src/" may both be there. "Absolute" and the separators are as for cwd. A '!' in outputs is part of the name.
 //
 // A cycle, "dependency cycle: a -> b -> a", runs over the entries of depends_on
 // and parallel that name another, existing Target of this Project. It is at the
@@ -209,9 +233,9 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // Project, and those in depends_on and parallel together form no cycle. One with
 // a project is only known to hold two valid names and not to name this Project
 // itself. No two entries of one depends_on, or of one parallel, are the same. No
-// plain entry of parallel names a Parallel Target, or a Target that has to finish
-// before the list starts as far as this Project's own Targets show. For
-// loadWorkspace to check are: whether the other Project and its Target exist,
+// plain entry of parallel names a Parallel Target, or a Target other than a Service
+// that has to finish before the list starts as far as this Project's own Targets show.
+// For loadWorkspace to check are: whether the other Project and its Target exist,
 // whether that Target is a Parallel Target, and entries that have to finish
 // first, and cycles, by way of another Project.
 //
@@ -219,6 +243,9 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // entry of a non-empty inputs doesn't exclude. A Target with a non-empty inputs_env has
 // inputs. Whether an entry that starts with ".." stays inside the Workspace is not
 // checked here, but by findOutsideEntries before a run.
+//
+// A Target with a non-empty ready has steps, no inputs, and a ready_timeout from 1 to
+// 86400 seconds, which is 60 when the key is absent.
 //
 // Every entry of bundles and uses holds a valid Project name other than this
 // Project's, in only one of the two, and a valid Version or major Version. Whether
