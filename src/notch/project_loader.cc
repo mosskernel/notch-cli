@@ -5,7 +5,9 @@
 // clang-format on
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <iterator>
 #include <map>
@@ -26,6 +28,9 @@
 
 namespace notch {
 namespace {
+
+// The highest ready_timeout, in seconds: a day.
+constexpr std::int64_t kMaxReadyTimeout = 86400;
 
 // The two tables of relationships in [project].
 enum class RelationshipKind {
@@ -327,6 +332,41 @@ void readInputsAndOutputs(const toml::table &table, const std::string &table_nam
     }
 }
 
+// Reads the ready and ready_timeout in table into target. Reports a bad value of each, a
+// ready_timeout without ready, and inputs next to ready. table_name is the header of table,
+// such as "[targets.mail]".
+void readService(const toml::table &table, const std::string &table_name, Target &target, Problems &problems) {
+    // Next to parallel, the keys themselves are the problem.
+    const bool is_parallel = table.contains("parallel");
+    const bool is_service = table.contains("ready");
+
+    if (const std::optional<std::string> ready = readString(table, "ready", problems)) {
+        if (isBlankStep(*ready)) {
+            problems.add(table.get("ready")->source().begin, "ready must not be empty");
+        }
+        target.ready = *ready;
+    }
+
+    const auto inputs = table.find("inputs");
+    if (is_service && !is_parallel && inputs != table.end()) {
+        problems.add(inputs->first.source().begin, "'inputs' cannot be used with 'ready' in " + table_name + ": a service is never up to date");
+    }
+
+    const auto timeout = table.find("ready_timeout");
+    if (timeout == table.end()) return;
+
+    if (!is_service && !is_parallel) {
+        problems.add(timeout->first.source().begin, "'ready_timeout' needs 'ready' in " + table_name);
+    }
+
+    const auto *seconds = timeout->second.as_integer();
+    if (seconds == nullptr || seconds->get() < 1 || seconds->get() > kMaxReadyTimeout) {
+        problems.add(timeout->second.source().begin, "ready_timeout must be a whole number of seconds from 1 to " + std::to_string(kMaxReadyTimeout));
+        return;
+    }
+    target.ready_timeout = std::chrono::seconds(seconds->get());
+}
+
 // The two lists of a Target that name other Targets.
 enum class ReferenceKind {
     kDependsOn,
@@ -389,13 +429,14 @@ std::vector<TargetReference> readReferences(const toml::node &list, ReferenceKin
 }
 
 // Reports what a Target with the parallel key can't have next to it: Steps, a cwd,
-// an env, Inputs or Outputs. table_name is its header, such as "[targets.dev]".
+// an env, Inputs, Outputs or a ready check. table_name is its header, such as
+// "[targets.dev]".
 void checkKeysNextToParallel(const toml::table &table, const std::string &table_name, Problems &problems) {
     if (table.contains("command")) {
         problems.add(table.find("parallel")->first.source().begin, table_name + " has both 'command' and 'parallel': use one of them");
     }
 
-    for (const std::string key : {"cwd", "env", "inputs", "inputs_env", "outputs"}) {
+    for (const std::string key : {"cwd", "env", "inputs", "inputs_env", "outputs", "ready", "ready_timeout"}) {
         const auto found = table.find(key);
         if (found != table.end()) {
             problems.add(found->first.source().begin, "'" + key + "' cannot be used with 'parallel' in " + table_name + ": set it on the targets it lists");
@@ -422,7 +463,8 @@ std::vector<std::string> ownNames(const std::vector<TargetReference> &references
 }
 
 // Reports every entry of a parallel list that is a Parallel Target itself or
-// that has to finish before the list starts. graph holds the Targets of project.
+// that has to finish before the list starts, which a Service never has to.
+// graph holds the Targets of project.
 void checkListedTargets(const Project &project, const std::set<std::string> &parallel_targets, const std::map<std::string, TargetEdges> &graph, Problems &problems) {
     for (const auto &[name, target] : project.targets) {
         const std::vector<TargetReference> entries = ownReferences(target.parallel);
@@ -504,7 +546,7 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
         }
 
         const std::string table_name = "[targets." + name + "]";
-        checkKnownKeys(*table, {"command", "description", "cwd", "env", "inputs", "inputs_env", "outputs", "depends_on", "parallel"}, table_name, problems);
+        checkKnownKeys(*table, {"command", "description", "cwd", "env", "inputs", "inputs_env", "outputs", "ready", "ready_timeout", "depends_on", "parallel"}, table_name, problems);
         if (table->contains("parallel")) {
             parallel_targets.insert(name);
             checkKeysNextToParallel(*table, table_name, problems);
@@ -525,6 +567,7 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
             target.env = readEnv(*env, problems);
         }
         readInputsAndOutputs(*table, table_name, project.root, target, problems);
+        readService(*table, table_name, target, problems);
 
         if (const toml::node *depends_on = table->get("depends_on")) {
             target.depends_on = readReferences(*depends_on, ReferenceKind::kDependsOn, project.name, name, declared, problems);
@@ -533,7 +576,7 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
             target.parallel = readReferences(*parallel, ReferenceKind::kParallel, project.name, name, declared, problems);
         }
 
-        graph[name] = TargetEdges{ownNames(target.depends_on), ownNames(target.parallel)};
+        graph[name] = TargetEdges{ownNames(target.depends_on), ownNames(target.parallel), table->contains("ready")};
         project.targets[name] = std::move(target);
     }
 

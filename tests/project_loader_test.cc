@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -1450,6 +1451,169 @@ TEST(ProjectLoaderTest, ChecksTheValuesOfInputsAndOutputsAlsoWithParallel) {
                       "8:1: 'outputs' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
                       "8:12: invalid output '.': it holds the whole project",
               }));
+}
+
+// Services
+
+TEST(ProjectLoaderTest, LoadsAServiceWithTheDefaultTimeLimit) {
+    const TempDir temp;
+
+    const Target target = loadBuild(temp, "ready = \" test -f a \"\n");
+
+    EXPECT_EQ(target.ready, " test -f a ");
+    EXPECT_EQ(target.ready_timeout, std::chrono::seconds(60));
+    EXPECT_EQ(target.steps, std::vector<std::string>{"x"});
+}
+
+TEST(ProjectLoaderTest, ATargetWithoutReadyIsNoService) {
+    const TempDir temp;
+
+    EXPECT_EQ(loadBuild(temp, "").ready, "");
+}
+
+TEST(ProjectLoaderTest, AcceptsTheFirstAndLastReadyTimeout) {
+    const TempDir temp;
+
+    EXPECT_EQ(loadBuild(temp, "ready = \"x\"\nready_timeout = 1\n").ready_timeout, std::chrono::seconds(1));
+    EXPECT_EQ(loadBuild(temp, "ready = \"x\"\nready_timeout = 86400\n").ready_timeout, std::chrono::seconds(86400));
+}
+
+TEST(ProjectLoaderTest, RejectsAReadyTimeoutThatIsNoWholeNumberInRange) {
+    const TempDir temp;
+
+    for (const std::string value : {"0", "86401", "-1", "9223372036854775807", "1.5", "60.0", "\"60\"", "true", "[60]"}) {
+        EXPECT_EQ(buildProblems(temp, "ready = \"x\"\nready_timeout = " + value + "\n"),
+                  std::vector<std::string>{"8:17: ready_timeout must be a whole number of seconds from 1 to 86400"})
+                << value;
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsAReadyThatIsNotAString) {
+    const TempDir temp;
+
+    for (const std::string value : {"1", "true", "[\"x\"]", "{ url = \"x\" }"}) {
+        EXPECT_EQ(buildProblems(temp, "ready = " + value + "\n"), std::vector<std::string>{"7:9: ready must be a string"}) << value;
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsABlankReady) {
+    const TempDir temp;
+
+    for (const std::string value : {"\"\"", "\"  \"", "\"\\t\\n\""}) {
+        EXPECT_EQ(buildProblems(temp, "ready = " + value + "\n"), std::vector<std::string>{"7:9: ready must not be empty"}) << value;
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsReadyTimeoutWithoutReadyAtTheKey) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, " ready_timeout = 5\n"), std::vector<std::string>{"7:2: 'ready_timeout' needs 'ready' in [targets.build]"});
+    EXPECT_EQ(buildProblems(temp, " ready_timeout = 0\n"),
+              (std::vector<std::string>{
+                      "7:2: 'ready_timeout' needs 'ready' in [targets.build]",
+                      "7:18: ready_timeout must be a whole number of seconds from 1 to 86400",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsInputsWithReadyAtTheInputsKey) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "ready = \"x\"\n inputs = [\"src\"]\ninputs_env = [\"A\"]\n"),
+              std::vector<std::string>{"8:2: 'inputs' cannot be used with 'ready' in [targets.build]: a service is never up to date"});
+    EXPECT_EQ(buildProblems(temp, "inputs = []\nready = \"x\"\n"),
+              (std::vector<std::string>{
+                      "7:1: 'inputs' cannot be used with 'ready' in [targets.build]: a service is never up to date",
+                      "7:10: inputs must not be empty",
+              }));
+}
+
+TEST(ProjectLoaderTest, AServiceMayHaveOutputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(pathLines(loadBuild(temp, "ready = \"x\"\noutputs = [\"dist\"]\n").outputs), std::vector<std::string>{"8:12: dist"});
+}
+
+TEST(ProjectLoaderTest, AServiceNeedsACommand) {
+    const TempDir temp;
+
+    EXPECT_EQ(targetProblems(temp, "[targets.mail]\nready = \"x\"\n"), std::vector<std::string>{"5:1: [targets.mail] is missing required key 'command'"});
+}
+
+TEST(ProjectLoaderTest, RejectsReadyAndReadyTimeoutWithParallelAtTheirKeys) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\n ready = \"x\"\nready_timeout = 5\n"),
+              (std::vector<std::string>{
+                      "7:2: 'ready' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "8:1: 'ready_timeout' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+              }));
+}
+
+TEST(ProjectLoaderTest, KeysOfAServiceNextToParallelOnlyGetTheParallelProblem) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\nready_timeout = 5\n"),
+              std::vector<std::string>{"7:1: 'ready_timeout' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists"});
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\ninputs = [\"src\"]\nready = \"x\"\n"),
+              (std::vector<std::string>{
+                      "7:1: 'inputs' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "8:1: 'ready' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+              }));
+}
+
+TEST(ProjectLoaderTest, ChecksTheValuesOfAServiceAlsoWithParallel) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\nready = \"\"\nready_timeout = 0\n"),
+              (std::vector<std::string>{
+                      "7:1: 'ready' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "7:9: ready must not be empty",
+                      "8:1: 'ready_timeout' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "8:17: ready_timeout must be a whole number of seconds from 1 to 86400",
+              }));
+}
+
+TEST(ProjectLoaderTest, AnEntryThatIsDependedOnMayBeAService) {
+    const TempDir temp;
+
+    const Project project = loadTarget(temp,
+                                       "[targets.dev]\ndepends_on = [\"mail\"]\nparallel = [\"bundler\", \"server\", \"mail\"]\n"
+                                       "[targets.bundler]\ncommand = \"x\"\nready = \"x\"\n"
+                                       "[targets.mail]\ncommand = \"x\"\nready = \"x\"\n"
+                                       "[targets.server]\ncommand = \"x\"\ndepends_on = [\"bundler\"]\n");
+
+    EXPECT_EQ(targetNames(project.targets.at("dev").parallel), (std::vector<std::string>{"bundler", "server", "mail"}));
+}
+
+TEST(ProjectLoaderTest, RejectsAnEntryThatAServiceDependsOnUnlessItIsAService) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp,
+                          "parallel = [\"a\", \"mail\"]\n"
+                          "[targets.mail]\ncommand = \"x\"\nready = \"x\"\ndepends_on = [\"a\"]\n"),
+              std::vector<std::string>{"6:13: parallel lists 'a', but 'mail' depends on it"});
+}
+
+TEST(ProjectLoaderTest, ATargetWithAWrongReadyValueCountsAsAService) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp,
+                          "depends_on = [\"empty\", \"number\"]\nparallel = [\"empty\", \"number\"]\n"
+                          "[targets.empty]\ncommand = \"x\"\nready = \"\"\nready_timeout = 5\n"
+                          "[targets.number]\ncommand = \"x\"\nready = 1\nready_timeout = 5\n"),
+              (std::vector<std::string>{
+                      "10:9: ready must not be empty",
+                      "14:9: ready must be a string",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsACycleThroughAService) {
+    const TempDir temp;
+
+    EXPECT_EQ(targetProblems(temp,
+                             "[targets.mail]\ncommand = \"x\"\nready = \"x\"\ndepends_on = [\"seed\"]\n"
+                             "[targets.seed]\ncommand = \"x\"\ndepends_on = [\"mail\"]\n"),
+              std::vector<std::string>{"8:14: dependency cycle: mail -> seed -> mail"});
 }
 
 // Collecting every problem

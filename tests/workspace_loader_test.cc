@@ -641,6 +641,62 @@ TEST(WorkspaceLoaderTest, AnOwnEntryThatIsBlockedOnlyByWayOfAnotherProjectIsRepo
                                 }));
 }
 
+TEST(WorkspaceLoaderTest, AnEntryThatIsDependedOnAcrossProjectsMayBeAService) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "depends_on = [\"core/mail\"]\n"
+                 "parallel = [\"core/mail\", \"bundler\", \"core/server\"]\n"
+                 "[targets.bundler]\n"
+                 "command = \"make\"\n"
+                 "ready = \"true\"\n");
+    writeProject(temp, "core", "core",
+                 "[targets.mail]\n"
+                 "command = \"make\"\n"
+                 "ready = \"true\"\n"
+                 "[targets.server]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/bundler\"]\n");
+
+    const Workspace workspace = loadWorkspace(file);
+
+    EXPECT_EQ(memberNames(workspace), (Strings{"app", "core"}));
+}
+
+TEST(WorkspaceLoaderTest, AnEntryThatAServiceInAnotherProjectDependsOnIsReported) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"build\", \"core/mail\"]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n");
+    writeProject(temp, "core", "core",
+                 "[targets.mail]\n"
+                 "command = \"make\"\n"
+                 "ready = \"true\"\n"
+                 "depends_on = [\"app/build\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:6:13: parallel lists 'build', but 'core/mail' depends on it"}));
+}
+
+TEST(WorkspaceLoaderTest, ACycleThroughAServiceIsReported) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.seed]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"core/mail\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.mail]\n"
+                 "command = \"make\"\n"
+                 "ready = \"true\"\n"
+                 "depends_on = [\"app/seed\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:7:15: dependency cycle: app/seed -> core/mail -> app/seed"}));
+}
+
 TEST(WorkspaceLoaderTest, AnEntryThatIsAParallelTargetAndMustFinishFirstGetsOneProblem) {
     const TempDir temp;
     writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");

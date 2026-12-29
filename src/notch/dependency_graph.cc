@@ -281,7 +281,10 @@ std::vector<BlockedEntry> findBlockedEntries(const std::map<std::string, TargetE
     const auto block = [&](const std::string &name, std::optional<std::size_t> dependent) {
         const std::set<std::string> dependencies = dependenciesOf(name, graph, parallel_target);
         for (std::size_t entry = 0; entry < list.size(); ++entry) {
-            if (!blocked_by_entry[entry] && list[entry] != name && dependencies.contains(list[entry])) {
+            if (blocked_by_entry[entry] || list[entry] == name) continue;
+
+            // Every Dependency is a key of graph.
+            if (dependencies.contains(list[entry]) && !graph.at(list[entry]).is_service) {
                 blocked_by_entry[entry] = BlockedEntry{entry, dependent};
             }
         }

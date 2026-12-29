@@ -260,6 +260,26 @@ TEST(DependencyGraphTest, UnknownNamesAndTheParallelTargetItselfAreIgnoredButCou
     EXPECT_EQ(blockedInDev(graph), Blocked{"a by b"});
 }
 
+TEST(DependencyGraphTest, AServiceIsNeverBlocked) {
+    const TargetGraph by_dev = {{"dev", {{"a"}, {"a", "b"}}}, {"a", {{}, {}, true}}, {"b", {}}};
+    const TargetGraph by_entry = {{"dev", {{}, {"a", "b"}}}, {"a", {{}, {}, true}}, {"b", {{"a"}, {}}}};
+    const TargetGraph through_another = {{"dev", {{}, {"a", "b"}}}, {"a", {{}, {}, true}}, {"b", {{"x"}, {}}}, {"x", {{"a"}, {}}}};
+
+    EXPECT_EQ(blockedInDev(by_dev), Blocked{});
+    EXPECT_EQ(blockedInDev(by_entry), Blocked{});
+    EXPECT_EQ(blockedInDev(through_another), Blocked{});
+}
+
+TEST(DependencyGraphTest, AnEntryThatAServiceDependsOnIsBlocked) {
+    const TargetGraph by_listed_service = {{"dev", {{}, {"a", "service"}}}, {"service", {{"a"}, {}, true}}, {"a", {}}};
+    const TargetGraph through_service = {{"dev", {{}, {"a", "service", "b"}}}, {"b", {{"service"}, {}}}, {"service", {{"a"}, {}, true}}, {"a", {}}};
+    const TargetGraph through_unlisted_service = {{"dev", {{"service"}, {"a"}}}, {"service", {{"a"}, {}, true}}, {"a", {}}};
+
+    EXPECT_EQ(blockedInDev(by_listed_service), Blocked{"a by service"});
+    EXPECT_EQ(blockedInDev(through_service), Blocked{"a by service"});
+    EXPECT_EQ(blockedInDev(through_unlisted_service), Blocked{"a by dev"});
+}
+
 TEST(DependencyGraphTest, ALongChainToAnEntryDoesNotOverflowTheStack) {
     constexpr int kLength = 200000;
     TargetGraph graph = {{"dev", {{targetName(0)}, {targetName(kLength - 1)}}}};

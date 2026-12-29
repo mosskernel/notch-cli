@@ -225,7 +225,7 @@ std::map<std::string, TargetEdges> targetGraph(const std::vector<Project> &proje
     std::map<std::string, TargetEdges> graph;
     for (const Project &project : projects) {
         for (const auto &[name, target] : project.targets) {
-            graph[formatQualifiedName({project.name, name})] = TargetEdges{referencedNames(project, target.depends_on), referencedNames(project, target.parallel)};
+            graph[formatQualifiedName({project.name, name})] = TargetEdges{referencedNames(project, target.depends_on), referencedNames(project, target.parallel), !target.ready.empty()};
         }
     }
 
