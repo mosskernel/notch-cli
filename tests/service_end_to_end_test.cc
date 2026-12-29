@@ -311,6 +311,30 @@ std::string usesService(const std::string &name) {
     return "[ -f " + name + ".passed ] && kill -0 $(cat " + name + ".pid)";
 }
 
+// A command for a ready check of which only the first run does step, which exits. Each later
+// one goes on without output until it is stopped, so at the time limit the first is the last
+// that has something to show. The process id of the latest is in check.pid.
+std::string onlyFirstCheck(const std::string &step) {
+    return "echo $$ > check.pid; [ ! -f checked.txt ] || exec sleep 60; touch checked.txt; " + step;
+}
+
+// Whether output is that of the seed example when mail isn't ready in time. A check that was
+// about to exit at that moment is shown as still running, with what it wrote.
+bool isSeedExampleNotReadyInTime(const std::string &output) {
+    const auto shows = [&](const std::string &how_the_check_ended) {
+        // A Shell may add that its program was terminated.
+        return output.starts_with(
+                "> mail: node dist/main.js\n"
+                "notch: target 'mail' failed: not ready after 2 seconds\n"
+                "notch: the last ready check of 'mail' " +
+                how_the_check_ended +
+                "\n"
+                "mail | curl: (7) Failed to connect to 127.0.0.1 port 3001\n");
+    };
+
+    return shows("exited with 7") || shows("was still running");
+}
+
 // The Steps and checks of these tests write their process ids in *.pid files. After
 // each test, none of those may be left, however notch ended.
 class RunningServiceEndToEndTest : public ServiceEndToEndTest {
@@ -390,12 +414,18 @@ TEST_F(RunningServiceEndToEndTest, TheSeedExampleShowsTheLastCheckWhenItIsNotRea
     const int code = runLine(kWithTools + kNotch + "run seed > out.txt 2>&1");
 
     EXPECT_EQ(code, kExitTargetFailed);
-    EXPECT_TRUE(out().starts_with(
-            "> mail: node dist/main.js\n"
-            "notch: target 'mail' failed: not ready after 2 seconds\n"
-            "notch: the last ready check of 'mail' exited with 7\n"
-            "mail | curl: (7) Failed to connect to 127.0.0.1 port 3001\n"))
-            << out();
+    EXPECT_TRUE(isSeedExampleNotReadyInTime(out())) << out();
+
+    // The comparison takes both ways in which the check can be shown, and no other.
+    const auto withCheck = [](const std::string &how_it_ended) {
+        return "> mail: node dist/main.js\n"
+               "notch: target 'mail' failed: not ready after 2 seconds\n"
+               "notch: the last ready check of 'mail' " +
+               how_it_ended + "\nmail | curl: (7) Failed to connect to 127.0.0.1 port 3001\n";
+    };
+    EXPECT_TRUE(isSeedExampleNotReadyInTime(withCheck("exited with 7")));
+    EXPECT_TRUE(isSeedExampleNotReadyInTime(withCheck("was still running")));
+    EXPECT_FALSE(isSeedExampleNotReadyInTime(withCheck("exited with 9")));
 }
 
 TEST_F(RunningServiceEndToEndTest, TheReadmeExampleOfARefusalHasTheTwoWaysOutThatItNames) {
@@ -555,7 +585,7 @@ TEST_F(RunningServiceEndToEndTest, AServiceInAnotherProjectHasQualifiedNamesInEv
     EXPECT_EQ(linesAfter(err(), "> "), (Lines{"api/serve: " + step, "app/seed: [ -f ../api/serve.passed ] && echo added"}));
     EXPECT_EQ(notices(), Lines{});
 
-    dir_.write("api/notch.toml", projectFile("api", target("serve", step, ready("echo no; exit 7") + "ready_timeout = 2\n")));
+    dir_.write("api/notch.toml", projectFile("api", target("serve", step, ready(onlyFirstCheck("echo no; exit 7")) + "ready_timeout = 2\n")));
 
     EXPECT_EQ(runBinary("run --keep-going seed", "app"), kExitTargetFailed);
     EXPECT_EQ(notices(), (Lines{
@@ -565,6 +595,7 @@ TEST_F(RunningServiceEndToEndTest, AServiceInAnotherProjectHasQualifiedNamesInEv
                                  "skipped: 'app/seed'",
                          }));
     EXPECT_EQ(linesAfter(err(), "api/serve | no").size(), 1U) << err();
+    EXPECT_NE(read("api/check.pid"), "");
 }
 
 // Running
@@ -664,7 +695,7 @@ TEST_F(RunningServiceEndToEndTest, AServiceThatCrashesWhenNothingNeedsItAnyMoreC
 
 TEST_F(RunningServiceEndToEndTest, AServiceThatIsNeverReadyFailsAfterItsTimeLimitWithItsLastCheck) {
     writeProject(
-            target("mail", serve("mail"), ready("echo why >&2; echo no; exit 7") + "ready_timeout = 2\n") +
+            target("mail", serve("mail"), ready(onlyFirstCheck("echo why >&2; echo no; exit 7")) + "ready_timeout = 2\n") +
             target("seed", "touch seed.txt", needs("\"mail\"")) + target("other", "echo $$ > other.pid; " + kIdle));
     const auto start = std::chrono::steady_clock::now();
 
@@ -681,6 +712,7 @@ TEST_F(RunningServiceEndToEndTest, AServiceThatIsNeverReadyFailsAfterItsTimeLimi
             << err();
     EXPECT_EQ(out(), "");
     EXPECT_FALSE(exists("seed.txt"));
+    EXPECT_NE(read("check.pid"), "");
 }
 
 TEST_F(RunningServiceEndToEndTest, ACheckKilledByASignalIsShownAsSuch) {

@@ -104,6 +104,13 @@ std::string whenThere(const std::string &file) {
     return "test -f " + file;
 }
 
+// A command for a ready check of which only the first run does step, which exits. Each later
+// one goes on without output until it is stopped, so at the time limit the first is the last
+// that has something to show. The process id of the latest is in check.pid.
+std::string onlyFirstCheck(const std::string &step) {
+    return "echo $$ > check.pid; [ ! -f checked.txt ] || exec sleep 60; touch checked.txt; " + step;
+}
+
 // A Step that fails unless the process whose id is in file runs.
 std::string isRunning(const std::string &file) {
     return "kill -0 $(cat " + file + ")";
@@ -358,7 +365,7 @@ TEST_F(ParallelRunServicesTest, AServiceThatCrashesWhenNothingNeedsItAnyMoreIsIg
 
 TEST_F(ParallelRunServicesTest, AServiceThatIsNotReadyInTimeFailsWithItsLastCheckBeforeTheStoppingLine) {
     addTarget("long-other", {kIdle});
-    addService("mail", {serve("mail")}, "echo no; printf why >&2; exit 7", 1s);
+    addService("mail", {serve("mail")}, onlyFirstCheck("echo no; printf why >&2; exit 7"), 1s);
     addTarget("seed", {"touch seed.txt"});
     letNeed("seed", {"mail"});
 
@@ -374,6 +381,7 @@ TEST_F(ParallelRunServicesTest, AServiceThatIsNotReadyInTimeFailsWithItsLastChec
     EXPECT_EQ(out(), "");
     EXPECT_FALSE(exists("seed.txt"));
     EXPECT_TRUE(isGone(read("mail.pid")));
+    EXPECT_TRUE(isGone(read("check.pid")));
 }
 
 TEST_F(ParallelRunServicesTest, AHangingCheckDoesNotExtendTheTimeLimitAndIsKilled) {
