@@ -222,6 +222,25 @@ bool handlesGoBackTo(ProcessGroup &group, Seen &seen, DWORD before) {
     });
 }
 
+// How many pipes there are for the output of this process's Steps, by the names that
+// ProcessGroup gives them. A pipe is there until both of its ends are closed.
+std::size_t openOutputPipes() {
+    const std::wstring prefix = L"notch-" + std::to_wstring(GetCurrentProcessId()) + L"-";
+    WIN32_FIND_DATAW pipe{};
+    const HANDLE search = FindFirstFileW(L"\\\\.\\pipe\\*", &pipe);
+    if (search == INVALID_HANDLE_VALUE) return 0;
+
+    std::size_t count = 0;
+    do {
+        if (std::wstring_view(pipe.cFileName).starts_with(prefix)) {
+            ++count;
+        }
+    } while (FindNextFileW(search, &pipe) != FALSE);
+
+    FindClose(search);
+    return count;
+}
+
 // How many Steps runFreedSteps starts.
 constexpr std::size_t kFreedSteps = 12;
 
@@ -374,6 +393,11 @@ void stayUntilReleased(const std::string &argument) {
 
 // Starts the grandchild without this process's streams, and waits until it is there.
 void startGrandchildWithoutStreams(const std::string &argument) {
+    // Windows gives a console program copies of these, also when it inherits no handles.
+    for (const DWORD stream : {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE}) {
+        SetStdHandle(stream, nullptr);
+    }
+
     const HANDLE process = startSelf(variable(kGrandchildVariable), argument, 0, false);
     if (process == nullptr || !waitFor([&] { return fileExists(toWide(argument)); })) {
         ExitProcess(88);
@@ -1434,10 +1458,17 @@ TEST_F(ProcessGroupWindowsTest, WhatAnEndedShellLeftBehindOutlives100LaterSteps)
     ProcessGroup group(kLong);
     Seen seen;
     const ProcessGroup::StepId writing = group.start(childShell(), "writing", dir_.path(), as("leave", "polite"));
-    // Only its job tells that something of this one is left, since its pipes are closed.
+    // Only its job tells that something of this one is left, once its pipes are closed.
     group.start(childShell(), "silent", dir_.path(), as("leave-without-streams", "until-released"));
     seeUntilOutput(group, seen, writing, "ready");
     seeUntilEnded(group, seen, 2);
+
+    // Those of "writing" stay.
+    ASSERT_TRUE(waitFor([&] {
+        seeUntilTimedOut(group, seen, Clock::now());
+        return openOutputPipes() == 2U;
+    })) << openOutputPipes()
+        << " pipes";
 
     for (int round = 0; round < 10; ++round) {
         for (int index = 0; index < 10; ++index) {
