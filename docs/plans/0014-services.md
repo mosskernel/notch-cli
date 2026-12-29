@@ -117,7 +117,7 @@ files, only to make everything compile. Those then belong to the task that owns 
 always waits, the new functions write or return nothing.
 
 - **Verify:** `notch run build`, `notch run test -- -j 8` and `notch run lint` pass, with no existing test changed.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
@@ -298,4 +298,19 @@ Use a build folder of your own when tasks share a checkout.
 
 ## Deviations
 
-None yet.
+Where these differ from the text above, these and the header comments count.
+
+- **Core, `waits_for`:** a Service in `waits_for` that isn't needed any more doesn't hold up the stage. By the
+  plan's rule such a stage could wait forever for a Service that never starts.
+- **Core, needs of a stage:** a stage stops needing its `needs` when each of its ordinary Targets has ended and none
+  of its Services is needed, and one without Targets once its turn came. By the plan's "hasn't ended", a stage with
+  only Services could keep the run from ending.
+- **Core, a check that can't start:** with `--keep-going`, the Service runs on until the end of the run, like one that
+  wasn't ready in time.
+- **Core, mixed stages:** a Service that isn't needed any more doesn't start, also in a list with ordinary Targets.
+- **A** also owns the comment of `workspace.h` on list entries that may not be depended on: Services are the exception.
+- **C** adds a `TimedOut` branch where `process_group_test.cc` ends its chain of events in a plain `else`.
+- **D** may change the private part of `ReadyCheck` in `ready_check.h`.
+- **G** replaces the rule for skipped stages in the summary: in a run that needs a Service, a stage with Targets is
+  skipped exactly when all of them are in `ParallelResult::skipped`. The old rule would also name a Target that ran
+  fine before its Service crashed.
