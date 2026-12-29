@@ -16,6 +16,9 @@ project(notch VERSION ${CMAKE_MATCH_2} LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# From 3.28 on, CMake scans every C++20 file for module imports before it compiles it. Nothing
+# here uses modules, so that only makes the build slower.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(NOTCH_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
