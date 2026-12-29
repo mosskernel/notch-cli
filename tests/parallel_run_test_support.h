@@ -110,10 +110,13 @@ private:
     std::ostream &log_;
 };
 
-// The names of the Targets in a stage, and of those that it waits for.
+// The names of the Targets in a stage, of those that it waits for, and of the Services
+// that the stage itself needs. It also waits for every Service that it or one of its
+// Targets needs, so those need not be in waits_for.
 struct StageNames {
     std::vector<std::string> targets;
     std::vector<std::string> waits_for = {};
+    std::vector<std::string> needs = {};
 };
 
 using Names = std::vector<std::string>;
@@ -147,6 +150,18 @@ protected:
         targets_.push_back(Target{name, "", steps, cwd, env, {}});
     }
 
+    // Adds a Service with one Step or more. It only gets a ready check in a run when
+    // something there needs it.
+    void addService(const std::string &name, const std::vector<std::string> &steps, const std::string &ready,
+                    std::chrono::seconds ready_timeout = std::chrono::seconds(60)) {
+        addTarget(name, steps);
+        targets_.back().ready = ready;
+        targets_.back().ready_timeout = ready_timeout;
+    }
+
+    // Lets the Target called name need services in runStages.
+    void letNeed(const std::string &name, const std::vector<std::string> &services) { needs_[name] = services; }
+
     // Runs every Target that was added, and returns the exit code.
     int runAll(std::chrono::milliseconds grace_period = kLongGrace) {
         ParallelStage stage;
@@ -174,18 +189,35 @@ protected:
     // Like runStages, with check.
     ParallelResult runStagesWith(TargetCheck &check, const std::vector<StageNames> &names, const ParallelOptions &options,
                                  const std::string &args_target = "", const std::vector<std::string> &args = {}) {
+        std::set<std::string> needed;
+        for (const StageNames &stage_names : names) {
+            needed.insert(stage_names.needs.begin(), stage_names.needs.end());
+            for (const std::string &name : stage_names.targets) {
+                needed.insert(needs_[name].begin(), needs_[name].end());
+            }
+        }
+
         std::vector<ParallelStage> stages;
         std::size_t width = 0;
         for (const StageNames &stage_names : names) {
             ParallelStage &stage = stages.emplace_back();
             for (const std::string &name : stage_names.targets) {
                 stage.targets.push_back({name, targetNamed(name), root_.path()});
+                stage.targets.back().is_needed_service = needed.contains(name);
+                for (const std::string &service : needs_[name]) {
+                    stage.targets.back().needs.push_back(targetNamed(service));
+                    stage.waits_for.push_back(targetNamed(service));
+                }
                 if (name == args_target) {
                     stage.targets.back().args = args;
                 }
                 width = std::max(width, name.size());
             }
             for (const std::string &name : stage_names.waits_for) {
+                stage.waits_for.push_back(targetNamed(name));
+            }
+            for (const std::string &name : stage_names.needs) {
+                stage.needs.push_back(targetNamed(name));
                 stage.waits_for.push_back(targetNamed(name));
             }
         }
@@ -260,6 +292,7 @@ protected:
 
     TempDir root_;
     std::deque<Target> targets_;
+    std::map<std::string, std::vector<std::string>> needs_;  // by the name of what needs them
     WatchedBuffer out_buffer_;
     WatchedBuffer log_buffer_;
     std::ostream out_{&out_buffer_};
