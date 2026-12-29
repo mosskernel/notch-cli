@@ -45,7 +45,7 @@ constexpr std::string_view kUsage =
         "\n"
         "Subcommands:\n"
         "  project             print the Project as notch understands it\n"
-        "  run [--all] [-j|--jobs <n>] [--keep-going] <target>... [-- <arg>...]\n"
+        "  run [--all] [-j|--jobs <n>] [--keep-going] [--force] <target>... [-- <arg>...]\n"
         "                      run targets and their dependencies;\n"
         "                      <project>/<target> names a target in another project;\n"
         "                      --all runs them in every project of the workspace;\n"
@@ -53,7 +53,8 @@ constexpr std::string_view kUsage =
         "                      --jobs runs up to <n> of them at the same time,\n"
         "                      or one per processor core with 'auto';\n"
         "                      --keep-going goes on after a failure with every\n"
-        "                      target that doesn't depend on the failed one\n"
+        "                      target that doesn't depend on the failed one;\n"
+        "                      --force also runs targets that are up to date\n"
         "  workspace           print the Workspace as notch understands it\n"
         "  version [--all] [--dry-run] [--json] [--release] [<project>...]\n"
         "                      bump the Version from Conventional Commits;\n"
@@ -243,6 +244,13 @@ std::optional<RunRequest> parseRunRequest(std::span<const std::string_view> args
             continue;
         }
 
+        if (arg == "--force") {
+            if (request.options.force) return fail("--force given more than once");
+
+            request.options.force = true;
+            continue;
+        }
+
         if (arg.starts_with('-')) return fail("run takes only target names before '--', got '" + std::string(arg) + "'");
 
         request.names.push_back(arg);
@@ -300,7 +308,7 @@ std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, c
     return loadWorkspaceFile(*file, err);
 }
 
-// Runs `notch run [--all] [-j|--jobs <n>] [--keep-going] <target>... [-- <arg>...]`:
+// Runs `notch run [--all] [-j|--jobs <n>] [--keep-going] [--force] <target>... [-- <arg>...]`:
 // checks args, loads the current Project and the Workspace, each only when the run
 // needs it, checks the names against their Targets and the arguments against the
 // Target and the Shell, then runs the Targets and their Dependencies.

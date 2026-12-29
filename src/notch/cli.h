@@ -89,7 +89,7 @@ constexpr int kExitInterrupted = 130;
 // name as given in args, and kExitUsage.
 //
 // run also takes these options, anywhere before the first `--` and in any order with
-// --all and the names. Target arguments work with both. runTargets in runner.h
+// --all and the names. Target arguments work with all of them. runTargets in runner.h
 // describes what they do.
 // - -j <n> or --jobs <n> runs up to <n> Targets at the same time, where a Parallel
 //   Target counts as one, each once its Dependencies have succeeded. The output of
@@ -100,6 +100,7 @@ constexpr int kExitInterrupted = 130;
 // - --keep-going goes on after a failure with every Target that doesn't depend on the
 //   failed one, and ends with a summary of what failed and what was skipped. The exit
 //   code is then kExitTargetFailed.
+// - --force also runs Targets that are up to date.
 //
 // These are errors, each followed by the usage, with kExitUsage. They are found from
 // left to right, in one pass with a repeated --all and unknown options, before the
@@ -111,6 +112,10 @@ constexpr int kExitInterrupted = 130;
 // - "notch: --jobs needs a number from 1 to 1024 or 'auto', got '<value>'", for any
 //   other value.
 // - "notch: --keep-going given more than once".
+// - "notch: --force given more than once".
+//
+// A Target that is up to date doesn't run again: err gets "> <name>: up to date", and
+// it has succeeded.
 //
 // The workspace subcommand takes no arguments and prints the Workspace.
 //
