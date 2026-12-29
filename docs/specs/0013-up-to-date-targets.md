@@ -353,7 +353,7 @@ Storage:
 - [x] An empty, cut off or random stored Fingerprint, and a deleted `.notch/`, make the Target run
       without a message.
 - [x] When `.notch` can't be written, the run gives the warning and exits 0.
-- [ ] A Target named `test:unit`, and one named `con`, are up to date the second time, also on Windows.
+- [x] A Target named `test:unit`, and one named `con`, are up to date the second time, also on Windows.
 
 `--force` and other options:
 
