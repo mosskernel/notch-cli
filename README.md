@@ -89,6 +89,82 @@ With `-j`, only `depends_on` gives an order: `notch run -j 4 clean build` may ru
 once. When the order matters, use `notch run clean && notch run -j 4 build`.
 [Spec 0012](docs/specs/0012-parallel-runs.md) has the exact rules.
 
+### Waiting for a server
+
+A target can depend on one that keeps running, such as a server. Give the server a `ready`
+command that succeeds once it can be used, which makes it a service:
+
+```toml
+[targets.mail]
+command = "node dist/main.js"
+ready = "curl -fsS http://127.0.0.1:3001/health"
+
+[targets.seed]
+command = "tsx src/dev/seed.ts"
+depends_on = ["mail"]
+```
+
+`notch run seed` starts `mail`, repeats its `ready` command until that succeeds, and then
+runs `seed`. At the end of the run, notch stops `mail`:
+
+```
+$ notch run seed
+> mail: node dist/main.js
+mail | listening on :3001
+> seed: tsx src/dev/seed.ts
+seed | 40 rows added
+```
+
+In a run that waits for a service, every line a target prints gets its name in front, and no
+target can read from the terminal. `notch run mail` just runs the server, connected to the
+terminal and without the `ready` command, because nothing waits for it.
+
+A target in a `parallel` list may depend on another one in that list when that is a service.
+Here `server` starts once the bundle is there, and Ctrl-C stops both:
+
+```toml
+[targets.bundler]
+command = ["rm -rf dist", "node esbuild.config.cjs --watch"]
+ready = "test -f dist/server.js"
+
+[targets.server]
+command = "node --watch-path=dist dist/server.js"
+depends_on = ["bundler"]
+
+[targets.dev]
+parallel = ["bundler", "server"]
+```
+
+**`ready` can succeed too soon**, because it can't tell who made the file or who answers:
+
+- An old file from an earlier run counts too. Remove it in an earlier step, as `bundler` does:
+  notch starts checking only when the last step starts.
+- So does an old server that still uses the port. Stop it before you start the run.
+
+A service has 60 seconds to get ready, counted from the start of its last step. Set
+`ready_timeout`, in seconds, next to `ready` to change that. When the time is up, the run
+fails and shows what the last check printed:
+
+```
+notch: target 'mail' failed: not ready after 60 seconds
+notch: the last ready check of 'mail' exited with 7
+mail | curl: (7) Failed to connect to 127.0.0.1 port 3001
+```
+
+A service that ends while another target still needs it has failed too, even with exit code 0.
+
+Without `-j`, notch refuses a run in which a service that nothing depends on would keep the
+next target waiting forever. With a `test` that doesn't depend on `mail`:
+
+```
+$ notch run mail test
+notch: service 'mail' keeps running, so 'test' would never start: use -j, or list both in 'parallel'
+```
+
+Both ways out run them at the same time: `notch run -j 2 mail test`, or a target with
+`parallel = ["mail", "test"]`. Neither waits until `mail` is ready. If `test` needs that, add
+`mail` to its `depends_on` instead. [Spec 0014](docs/specs/0014-services.md) has the exact rules.
+
 ## Running only what changed
 
 A target that declares what it reads doesn't run again while none of that has changed:
