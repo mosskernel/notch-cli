@@ -16,3 +16,4 @@
 | [0012 Parallel runs](0012-parallel-runs.md) | Implemented | Lets a developer run independent Targets at the same time with `notch run -j <n>`, and see every failure in one run with `--keep-going`. |
 | [0013 Up-to-date Targets](0013-up-to-date-targets.md) | Implemented | Lets a developer declare what a Target reads and makes, so that `notch run` doesn't run it again while nothing changed. |
 | [0014 Services](0014-services.md) | Implemented | Lets a developer make a Target depend on a running server or watcher, which notch starts, waits for until it is ready, and stops when the run ends. |
+| [0015 Windows and CI improvements](0015-windows-and-ci-improvements.md) | Implemented | Gives contributors faster and steadier CI, with builds and tests on all cores, and keeps the memory of long runs on Windows from growing with every Step. |

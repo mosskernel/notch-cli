@@ -394,15 +394,26 @@ struct RunningStep {
     RunningStep(Handle step_job, Handle step_process, DWORD step_process_id, Handle step_input, Handle out, Handle err)
         : job(std::move(step_job)), process(std::move(step_process)), process_id(step_process_id), input(std::move(step_input)), readers{StreamReader(std::move(out)), StreamReader(std::move(err))} {}
 
-    // Whether any process of the Step still runs.
-    bool isRunning() const {
+    // How many processes of the Step still run, or std::nullopt when Windows can't tell.
+    std::optional<DWORD> processCount() const {
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
         if (QueryInformationJobObject(job.get(), JobObjectBasicAccountingInformation, &accounting,
                                       static_cast<DWORD>(sizeof(accounting)), nullptr) == FALSE) {
-            return false;
+            return std::nullopt;
         }
 
-        return accounting.ActiveProcesses > 0;
+        return accounting.ActiveProcesses;
+    }
+
+    // Whether any process of the Step still runs. When Windows can't tell, none does:
+    // waiting for one could take forever.
+    bool isRunning() const { return processCount().value_or(0) > 0; }
+
+    // Whether nothing of the Step is left: its Shell ended, both streams were read to
+    // their end, and no process runs. When Windows can't tell, one may, and closing the
+    // job would kill it. Asks Windows last, since this is called for every event.
+    bool isFinished() const {
+        return end_given && !readers[0].isOpen() && !readers[1].isOpen() && processCount() == 0U;
     }
 
     // Whether the Shell ended, but its Ended is still to come: its packet, or the last of
@@ -472,6 +483,10 @@ struct ProcessGroup::Impl {
     // Frees the discarded Steps that Windows is done with.
     void freeDiscarded();
 
+    // Frees the other Steps of which nothing is left, once next gave all their events. A
+    // Step that left a process behind is kept until that ends, or until the group goes.
+    void freeFinished();
+
     // How long next, which was asked to wait until a moment, may wait for a packet.
     DWORD waitTime(std::optional<Clock::time_point> until) const;
 
@@ -479,7 +494,7 @@ struct ProcessGroup::Impl {
     Handle port;
     BinaryMode out_mode;
     BinaryMode err_mode;
-    std::vector<std::unique_ptr<RunningStep>> steps;           // by StepId; nullptr once discarded
+    std::vector<std::unique_ptr<RunningStep>> steps;           // by StepId; nullptr once freed or discarded
     std::map<StepId, std::unique_ptr<RunningStep>> discarded;  // killed, but not free yet
     std::deque<Event> events;
     std::optional<Look> look;  // the one under way
@@ -647,6 +662,19 @@ void ProcessGroup::Impl::freeDiscarded() {
     });
 }
 
+void ProcessGroup::Impl::freeFinished() {
+    for (StepId id = 0; id < steps.size(); ++id) {
+        if (steps[id] == nullptr) continue;
+
+        const bool has_events = std::any_of(events.begin(), events.end(), [id](const Event &event) { return stepOf(event) == id; });
+        if (has_events || !steps[id]->isFinished()) continue;
+
+        // No packet can still come for it: the one of its Shell came before its Ended, and
+        // a closed stream has no read under way. Its place stays, so its id isn't used again.
+        steps[id].reset();
+    }
+}
+
 DWORD ProcessGroup::Impl::waitTime(std::optional<Clock::time_point> until) const {
     const Clock::time_point now = Clock::now();
     std::optional<std::chrono::milliseconds> time;
@@ -786,6 +814,7 @@ std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono:
     while (!impl_->done) {
         impl_->enforceGracePeriod();
         impl_->freeDiscarded();
+        impl_->freeFinished();
 
         if (!impl_->events.empty()) {
             Event event = std::move(impl_->events.front());

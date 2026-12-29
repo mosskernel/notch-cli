@@ -82,7 +82,9 @@ target_compile_definitions(notch_tests PRIVATE PRINT_ARGUMENTS_BINARY="$<TARGET_
 add_dependencies(notch_tests print_arguments)
 
 include(GoogleTest)
-gtest_discover_tests(notch_tests)
+# After the build, the test program gets this many seconds to list its tests. The default
+# of 5 was once too short on a slow CI machine.
+gtest_discover_tests(notch_tests DISCOVERY_TIMEOUT 60)
 
 # Not on Windows, where bash may be WSL's; the CI jobs run the script there.
 if(NOT WIN32)

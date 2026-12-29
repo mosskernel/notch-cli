@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.29)
 
 # notch.toml is the only place the Version is written: notch version bumps it.
 # CMake has no TOML parser, so this looks for the one line version = "<Version>".
@@ -16,6 +16,9 @@ project(notch VERSION ${CMAKE_MATCH_2} LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# From 3.28 on, CMake scans every C++20 file for module imports before it compiles it. Nothing
+# here uses modules, so that only makes the build slower.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(NOTCH_BUILD_TESTS "Build the tests" ${PROJECT_IS_TOP_LEVEL})
@@ -32,6 +35,11 @@ if(MSVC)
 else()
     target_compile_options(notch_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion $<$<BOOL:${NOTCH_WARNINGS_AS_ERRORS}>:-Werror>)
 endif()
+
+# Visual Studio compiles the files of one CMake target one at a time without /MP, and almost
+# all files are in notch_core and notch_tests. It stands before the first FetchContent, so
+# that GoogleTest is compiled with it too.
+add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/MP>")
 
 include(FetchContent)
 

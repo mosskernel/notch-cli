@@ -7,7 +7,7 @@ whatever its language, and versions releases automatically from
 
 ## Getting started
 
-You need CMake 3.25 or later, Ninja, a C++20 compiler, and clang-format 23.
+You need CMake 3.29 or later, Ninja, a C++20 compiler, and clang-format 23.
 
 ```sh
 make dev-setup

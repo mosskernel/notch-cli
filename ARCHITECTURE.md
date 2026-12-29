@@ -16,8 +16,8 @@ header. Terms are defined in [`GLOSSARY.md`](GLOSSARY.md).
 |------------------|---------------------------------------------------------------|
 | Set up a clone   | `make dev-setup`                                              |
 | Build            | `notch run build`                                             |
-| Test             | `notch run test`                                              |
-| Test in parallel | `notch run test -- -j 8`                                      |
+| Test, all cores  | `notch run test`                                              |
+| Test one by one  | `notch run test -- -j 1`                                      |
 | Some tests       | `notch run test -- -R <regex>`                                |
 | Lint / format    | `notch run lint` / `notch run format`                         |
 | Run your build   | `notch run dev -- <arg>...`                                   |
@@ -332,8 +332,12 @@ a Service can also fail after what waited for it began. [Spec 0014](docs/specs/0
   the run ends, which counts towards the system's process limit, and nothing in notch may call `waitpid(-1)`.
 - **The stdin of an ended Step stays open while a process reads it** on Unix, because what a Step left in the
   background must not see it end. `ProcessGroup::start` closes the ones without a reader, so a run with `-j` can have
-  more Steps than the open-file limit. On Windows every Step
-  keeps its stdin, handles and output buffers until the run ends.
+  more Steps than the open-file limit. On Windows, notch frees the stdin, handles and output
+  buffers of an ended Step once none of its processes is left, so only a Step that left a process behind keeps them,
+  until that process ends or the run does.
+- **Tests run at the same time**, as many as there are cores, each in a process of its own. A test that can't share the
+  machine with others has to be marked to run alone in [`tests/CMakeLists.txt`](tests/CMakeLists.txt), with the reason
+  next to it. Passing with `-j 1` doesn't show that a test can run next to others.
 - **Killed children aren't waited for.** A process of a Step can be there for a moment after `runParallel`
   returned, so a test that checks that nothing is left has to poll.
 - **`/bin/sh` differs**: dash on Ubuntu, bash on Arch and macOS. dash has no `set -m` without a terminal and may
