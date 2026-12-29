@@ -291,93 +291,93 @@ Readings made while planning, where the text above leaves room:
 
 Up to date:
 
-- [ ] A second run of a Target with `inputs` writes `> <name>: up to date`, runs no Step and exits 0.
-- [ ] Changing the contents of an Input, adding, removing or renaming one makes the Target run.
-- [ ] Giving an Input a new time or new permissions, or copying the whole Project with `.notch/` to
+- [x] A second run of a Target with `inputs` writes `> <name>: up to date`, runs no Step and exits 0.
+- [x] Changing the contents of an Input, adding, removing or renaming one makes the Target run.
+- [x] Giving an Input a new time or new permissions, or copying the whole Project with `.notch/` to
       another folder, doesn't.
-- [ ] Changing a Step, `cwd`, a value in `env` or the Target arguments makes it run. Changing
+- [x] Changing a Step, `cwd`, a value in `env` or the Target arguments makes it run. Changing
       `description` doesn't.
-- [ ] A variable in `inputs_env` that gets another value, is set to empty after being unset, or
+- [x] A variable in `inputs_env` that gets another value, is set to empty after being unset, or
       is unset makes it run. One that isn't listed doesn't.
-- [ ] When an Output is missing, it runs. When an Output is an empty folder, it doesn't.
-- [ ] A Target without `inputs` runs every time, and creates no `.notch/`.
-- [ ] After a failed Step, a Step that can't start, or Ctrl-C, the next run runs the Target, also when
+- [x] When an Output is missing, it runs. When an Output is an empty folder, it doesn't.
+- [x] A Target without `inputs` runs every time, and creates no `.notch/`.
+- [x] After a failed Step, a Step that can't start, or Ctrl-C, the next run runs the Target, also when
       its Inputs are again those of an earlier success.
-- [ ] An Input that a Step changes while the Target runs makes the next run run it.
-- [ ] After `notch run test -- x`, `notch run test -- x` is up to date and `notch run test` runs.
+- [x] An Input that a Step changes while the Target runs makes the next run run it.
+- [x] After `notch run test -- x`, `notch run test -- x` is up to date and `notch run test` runs.
 
 Dependencies:
 
-- [ ] A changed Input of a Dependency makes the Dependency and what depends on it run, also through
+- [x] A changed Input of a Dependency makes the Dependency and what depends on it run, also through
       another Target and in another Project.
-- [ ] When a Dependency runs only because its Output was missing, what depends on it is up to date.
-- [ ] A Target whose Dependency has no `inputs` runs every time, also when that is indirect.
-- [ ] A Target that depends on a Parallel Target runs when an Input of a listed Target changed, and
+- [x] When a Dependency runs only because its Output was missing, what depends on it is up to date.
+- [x] A Target whose Dependency has no `inputs` runs every time, also when that is indirect.
+- [x] A Target that depends on a Parallel Target runs when an Input of a listed Target changed, and
       is up to date when nothing did.
-- [ ] An Input that a Dependency makes is compared after that Dependency ran.
-- [ ] A Target that ran by name is up to date as a Dependency, in a `parallel` list and with `-j`.
+- [x] An Input that a Dependency makes is compared after that Dependency ran.
+- [x] A Target that ran by name is up to date as a Dependency, in a `parallel` list and with `-j`.
 
 Patterns:
 
-- [ ] `src/*` matches `src/a` and not `src/b/c`; `src/**`, `src` and `src/` match both; `src/**/c`
+- [x] `src/*` matches `src/a` and not `src/b/c`; `src/**`, `src` and `src/` match both; `src/**/c`
       matches `src/c` and `src/b/c`; `*.ts` doesn't match `src/a.ts`.
-- [ ] `*` and `**` match `.env` and a git-ignored file. Files in `.git` and `.notch` never count.
-- [ ] `!` excludes both before and after the entry that includes. A folder without read permission
+- [x] `*` and `**` match `.env` and a git-ignored file. Files in `.git` and `.notch` never count.
+- [x] `!` excludes both before and after the entry that includes. A folder without read permission
       that is excluded gives no warning.
-- [ ] A changed file in the Target's own Outputs that also matches `inputs` doesn't make it run.
-- [ ] A changed file behind a symlink to a file makes it run. A symlink that points to its own parent
+- [x] A changed file in the Target's own Outputs that also matches `inputs` doesn't make it run.
+- [x] A changed file behind a symlink to a file makes it run. A symlink that points to its own parent
       folder doesn't hang notch.
-- [ ] An entry without a match gives its warning, and the Target runs every time. An exclusion
+- [x] An entry without a match gives its warning, and the Target runs every time. An exclusion
       without a match gives none.
-- [ ] An Input without read permission gives its warning, and the Target runs.
+- [x] An Input without read permission gives its warning, and the Target runs.
 
 Outside the Project:
 
-- [ ] A changed file matched by `../../libs/contracts/src/**` makes the Target run.
-- [ ] An Input or Output directly in the Workspace root is accepted. One above it, or any with `..`
+- [x] A changed file matched by `../../libs/contracts/src/**` makes the Target run.
+- [x] An Input or Output directly in the Workspace root is accepted. One above it, or any with `..`
       without a Workspace file, gives its message with position, runs nothing and exits 3.
-- [ ] A broken Workspace file doesn't matter to a run that only searches for it.
-- [ ] `notch project`, and a run without such a Target, work without a Workspace file.
+- [x] A broken Workspace file doesn't matter to a run that only searches for it.
+- [x] `notch project`, and a run without such a Target, work without a Workspace file.
 
 Shared Outputs:
 
-- [ ] After `build`, `build:prod` with the same Output, and `build` again, the last one runs. The same
+- [x] After `build`, `build:prod` with the same Output, and `build` again, the last one runs. The same
       holds when one Output lies inside the other, when `build:prod` has no `inputs`, and
       when it fails.
-- [ ] After both ran at once with `-j 2`, at most one is up to date.
-- [ ] `dist` and `dist2` don't overlap.
+- [x] After both ran at once with `-j 2`, at most one is up to date.
+- [x] `dist` and `dist2` don't overlap.
 
 Storage:
 
-- [ ] After a first success in a git repository, `git status` shows nothing new.
-- [ ] An empty, cut off or random stored Fingerprint, and a deleted `.notch/`, make the Target run
+- [x] After a first success in a git repository, `git status` shows nothing new.
+- [x] An empty, cut off or random stored Fingerprint, and a deleted `.notch/`, make the Target run
       without a message.
-- [ ] When `.notch` can't be written, the run gives the warning and exits 0.
+- [x] When `.notch` can't be written, the run gives the warning and exits 0.
 - [ ] A Target named `test:unit`, and one named `con`, are up to date the second time, also on Windows.
 
 `--force` and other options:
 
-- [ ] `--force` runs the named Targets and their Dependencies. The next run without it is up to date.
-- [ ] `--force --force` gives its message and exits 2. After `--`, `--force` is a Target argument.
-- [ ] `notch --help` shows `--force`.
-- [ ] With `-j 1` and `-j 4`, a run in which everything is up to date writes a line for each Target, in
+- [x] `--force` runs the named Targets and their Dependencies. The next run without it is up to date.
+- [x] `--force --force` gives its message and exits 2. After `--`, `--force` is a Target argument.
+- [x] `notch --help` shows `--force`.
+- [x] With `-j 1` and `-j 4`, a run in which everything is up to date writes a line for each Target, in
       Run order, and exits 0. One in which some are runs the others in the right order.
-- [ ] In a `parallel` list, up-to-date Targets don't start and the others do.
-- [ ] With `--keep-going`, an up-to-date Target isn't in the summary, and what depends on it isn't skipped.
-- [ ] In a run that uses the Workspace, all new lines have qualified names.
+- [x] In a `parallel` list, up-to-date Targets don't start and the others do.
+- [x] With `--keep-going`, an up-to-date Target isn't in the summary, and what depends on it isn't skipped.
+- [x] In a run that uses the Workspace, all new lines have qualified names.
 
 Project file:
 
-- [ ] Every problem in the table of the file format gives its message at its position, exit code 3.
-- [ ] `outputs = []`, `inputs_env = []` next to `inputs`, and `outputs` without `inputs` are accepted.
+- [x] Every problem in the table of the file format gives its message at its position, exit code 3.
+- [x] `outputs = []`, `inputs_env = []` next to `inputs`, and `outputs` without `inputs` are accepted.
 
 Hash and documentation:
 
-- [ ] The SHA-256 of the published test vectors is right, also for the empty input, for 55, 56, 63, 64
+- [x] The SHA-256 of the published test vectors is right, also for the empty input, for 55, 56, 63, 64
       and 65 bytes, and for one input given in pieces of different sizes.
-- [ ] The README explains the keys and `--force`, and warns about forgotten Inputs.
+- [x] The README explains the keys and `--force`, and warns about forgotten Inputs.
 
 Existing behaviour:
 
-- [ ] Without the new keys and `--force`, every acceptance criterion of specs 0002, 0006, 0007, 0011
+- [x] Without the new keys and `--force`, every acceptance criterion of specs 0002, 0006, 0007, 0011
       and 0012 still holds.
