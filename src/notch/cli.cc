@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "notch/files.h"
+#include "notch/outside_entries.h"
 #include "notch/process.h"
 #include "notch/processor_count.h"
 #include "notch/project.h"
@@ -310,8 +311,9 @@ std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, c
 
 // Runs `notch run [--all] [-j|--jobs <n>] [--keep-going] [--force] <target>... [-- <arg>...]`:
 // checks args, loads the current Project and the Workspace, each only when the run
-// needs it, checks the names against their Targets and the arguments against the
-// Target and the Shell, then runs the Targets and their Dependencies.
+// needs it, checks the names against their Targets, the Inputs and Outputs outside
+// their Project, and the arguments against the Target and the Shell, then runs the
+// Targets and their Dependencies.
 int runRun(const std::optional<std::filesystem::path> &file, std::span<const std::string_view> args,
            std::ostream &out, std::ostream &err) {
     const std::optional<RunRequest> request = parseRunRequest(args, err);
@@ -361,6 +363,12 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
 
             projects = workspace->projects;
         }
+    }
+
+    const std::vector<Diagnostic> outside_entries = findOutsideEntries(projects, selection.targets);
+    if (!outside_entries.empty()) {
+        printDiagnostics(outside_entries, err);
+        return kExitProject;
     }
 
     const std::optional<Shell> shell = shellFor(err);

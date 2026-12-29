@@ -26,8 +26,9 @@ constexpr int kExitUsage = 2;
 // Exit code for any Project file or Workspace file problem. That includes no
 // Project file found, no Workspace file found when the command needs one, an
 // invalid Member, a current Project that is not a Member of the Workspace it is
-// used with, and, for `version` with --all or names, two Members in one
-// repository with the same Tag pattern.
+// used with, for `run`, an Input or Output outside its Project without a Workspace
+// file or outside the Workspace root, and, for `version` with --all or names, two
+// Members in one repository with the same Tag pattern.
 constexpr int kExitProject = 3;
 
 // Exit code for `version` when no commit since the Version tag and no bundled
@@ -65,8 +66,9 @@ constexpr int kExitInterrupted = 130;
 // success, kExitUsage for a command line notch does not understand, a name that
 // selects no Target or Project, a Target argument the Shell can't pass on, or
 // Target arguments for a Parallel Target, and kExitProject when the Project file,
-// or a Workspace file the command needs, is missing, unreadable or invalid, or
-// when Members share a Tag pattern.
+// or a Workspace file the command needs, is missing, unreadable or invalid, when an
+// Input or Output is outside its Project where it can't be, or when Members share a Tag
+// pattern.
 //
 // The run subcommand runs Targets and their Dependencies, passing the arguments
 // after the first `--` to the last Step of the one Target named before it. A
@@ -115,7 +117,10 @@ constexpr int kExitInterrupted = 130;
 // - "notch: --force given more than once".
 //
 // A Target that is up to date doesn't run again: err gets "> <name>: up to date", and
-// it has succeeded.
+// it has succeeded. Before anything runs, also with --force, and after the names are
+// checked and any Workspace is loaded, run prints the problems that findOutsideEntries
+// in outside_entries.h finds in the inputs and outputs of the Targets in the Run order
+// to err, and returns kExitProject.
 //
 // The workspace subcommand takes no arguments and prints the Workspace.
 //
@@ -129,6 +134,8 @@ constexpr int kExitInterrupted = 130;
 // doesn't load one, and searches from the folder of the file named by --file,
 // which need not exist, or else from std::filesystem::current_path(). A current
 // Project that is used with the Workspace must be one of its Members.
+// For an entry of inputs or outputs that starts with "..", run searches from the root of
+// the Project that has it and doesn't read the file, so a broken one doesn't matter.
 //
 // Plain version searches before it runs git. When it finds no Workspace file, it
 // prints "notch: warning: no notch-workspace.toml found in <root> or its parents;
