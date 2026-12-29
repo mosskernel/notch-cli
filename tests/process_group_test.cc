@@ -542,7 +542,9 @@ TEST(ProcessGroupTest, ASecondRequestToStopDoesNothing) {
     ProcessGroup group(kLongGrace);
     Seen seen;
 
-    group.start(findShell(), "trap 'echo int' INT; trap 'echo term; exit 0' TERM; echo ready; until [ -e go ]; do sleep 0.01; done; sleep 0.1; echo done",
+    // Starts no program while the SIGINT can come: bash 3.2, the sh of macOS, loses one that
+    // comes just as a program it waited for ended, and then never runs the trap.
+    group.start(findShell(), "trap 'echo int' INT; trap 'echo term; exit 0' TERM; echo ready; until [ -e go ]; do :; done; sleep 0.1; echo done",
                 dir.path(), {});
     takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
     group.askToStop(StopRequest::kInterrupt);
