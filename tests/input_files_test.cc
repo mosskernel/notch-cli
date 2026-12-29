@@ -424,6 +424,16 @@ TEST_F(InputFilesTest, AnExclusionLeavesOutASymlinkToAFolder) {
     expectNames({"**"}, {"real/a"}, {"link"});
 }
 
+TEST_F(InputFilesTest, AnExclusionMatchesTheTextOfAPathBehindASymlink) {
+    addFiles({"real/a", "real/b"});
+    if (!link("real", "link", true)) GTEST_SKIP() << "cannot create a symlink";
+
+    // As an entry that includes, "*/a" doesn't enter link.
+    expectNames({"link", "!*/a"}, {"link/b"});
+    expectFound({"link/a", "!*/a"}, {}, {"link/a"});
+    expectNames({"link", "!real/a"}, {"link/a", "link/b"});
+}
+
 TEST_F(InputFilesTest, ABrokenSymlinkCountsAsThePathItHolds) {
     if (!link("gone/x", "link")) GTEST_SKIP() << "cannot create a symlink";
 
