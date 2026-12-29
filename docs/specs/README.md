@@ -15,3 +15,4 @@
 | [0011 Parallel Targets](0011-parallel-targets.md) | Implemented | Lets a developer start several Targets at the same time, such as a backend and a frontend, with one `notch run`. |
 | [0012 Parallel runs](0012-parallel-runs.md) | Implemented | Lets a developer run independent Targets at the same time with `notch run -j <n>`, and see every failure in one run with `--keep-going`. |
 | [0013 Up-to-date Targets](0013-up-to-date-targets.md) | Implemented | Lets a developer declare what a Target reads and makes, so that `notch run` doesn't run it again while nothing changed. |
+| [0014 Services](0014-services.md) | Accepted | Lets a developer make a Target depend on a running server or watcher, which notch starts, waits for until it is ready, and stops when the run ends. |
