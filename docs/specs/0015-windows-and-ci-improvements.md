@@ -138,36 +138,36 @@ Readings made while planning, where the text above leaves room:
 
 Building and testing:
 
-- [ ] `notch run test` runs several tests at the same time on Linux, macOS and Windows.
-- [ ] `notch run test -- -j 1` runs one test at a time.
-- [ ] The Windows build compiles several files of `notch_tests` at the same time.
-- [ ] A compiler warning still fails `notch run build` on all three systems.
-- [ ] CTest lists at least as many tests on each system as before: 1984 on Ubuntu, 1973 on macOS and
+- [x] `notch run test` runs several tests at the same time on Linux, macOS and Windows.
+- [x] `notch run test -- -j 1` runs one test at a time.
+- [x] The Windows build compiles several files of `notch_tests` at the same time.
+- [x] A compiler warning still fails `notch run build` on all three systems.
+- [x] CTest lists at least as many tests on each system as before: 1984 on Ubuntu, 1973 on macOS and
       1757 on Windows.
-- [ ] Every test that is marked to run alone has its reason next to it.
-- [ ] `TheSeedExampleShowsTheLastCheckWhenItIsNotReadyInTime` passes both when the last check had
+- [x] Every test that is marked to run alone has its reason next to it.
+- [x] `TheSeedExampleShowsTheLastCheckWhenItIsNotReadyInTime` passes both when the last check had
       ended and when it was still running, and fails for any other text.
-- [ ] `CMakeLists.txt` and `README.md` both ask for CMake 3.29 or later.
-- [ ] The generated test setup has a limit of 60 seconds for listing the tests.
+- [x] `CMakeLists.txt` and `README.md` both ask for CMake 3.29 or later.
+- [x] The generated test setup has a limit of 60 seconds for listing the tests.
 
 CI:
 
 - [ ] A push to a branch with an open pull request starts one CI run, and the pull request shows its result.
-- [ ] A push to a branch without a pull request starts one CI run.
-- [ ] In one CI run, every job passes, and `notch run test` is clearly faster than in run
+- [x] A push to a branch without a pull request starts one CI run.
+- [x] In one CI run, every job passes, and `notch run test` is clearly faster than in run
       52589487996, where it took 12m56s on Windows and 7m13s on macOS.
 
 Finished Steps on Windows:
 
-- [ ] After 110 short Steps, one after another in one group, notch has no more open handles than
+- [x] After 110 short Steps, one after another in one group, notch has no more open handles than
       after 10, apart from a small fixed margin.
-- [ ] The same holds when Steps run at the same time, and when they fail.
-- [ ] A Step's output is complete and comes before its `Ended`, also when it writes more than its
+- [x] The same holds when Steps run at the same time, and when they fail.
+- [x] A Step's output is complete and comes before its `Ended`, also when it writes more than its
       pipe holds just before it ends.
-- [ ] A process that an ended Step left behind still runs while 100 later Steps start and end, its
+- [x] A process that an ended Step left behind still runs while 100 later Steps start and end, its
       output is still given, and it is gone after the run.
-- [ ] Once such a process ends by itself, its Step is freed as well.
-- [ ] After Steps were freed, Ctrl-C, a second Ctrl-C and the grace period still work as before for
+- [x] Once such a process ends by itself, its Step is freed as well.
+- [x] After Steps were freed, Ctrl-C, a second Ctrl-C and the grace period still work as before for
       those that run.
-- [ ] `discard` of a freed Step does nothing.
-- [ ] The existing `ProcessGroup` tests pass unchanged on all three systems.
+- [x] `discard` of a freed Step does nothing.
+- [x] The existing `ProcessGroup` tests pass unchanged on all three systems.
