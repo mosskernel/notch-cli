@@ -265,8 +265,14 @@ behave as today: no Target is ever up to date.
   - **Existing behaviour:** the full suite. Apart from the new parameter of `runParallel`, no existing test
     was changed to pass.
   - **All platforms:** push the feature branch and watch CI with `gh run watch`: Linux, macOS and Windows green.
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
-None yet.
+- **B, exclusions behind a symlink:** entries with `!` are matched on the text of the path, as Outputs are.
+  So `!*/a` also excludes `link/a` when `inputs` lists `link`, a symlink to a folder, although `*/a` as an
+  Input wouldn't find it. The spec doesn't say this yet.
+- **G, integration:** besides the parameter of `runParallel`, one existing test changed: the one for the
+  text of `notch run --help`, which now has `--force`.
+- **Integration:** the helper that sends signals to notch moved from `tests/parallel_end_to_end_test.cc` to
+  `tests/running_notch_test_support.h`.
