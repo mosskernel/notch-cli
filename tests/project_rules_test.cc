@@ -253,5 +253,58 @@ TEST(ProjectRulesTest, NormalizeCwdRejectsAPathAboveTheRoot) {
     }
 }
 
+TEST(ProjectRulesTest, EntryPathAcceptsRelativePaths) {
+    for (const std::string_view path : {"src", "src/", "src//a", "./src", ".", "a/./b", "src/**/*.ts", "!a", "..a/b..", "a/.../b"}) {
+        EXPECT_TRUE(isValidEntryPath(path)) << path;
+    }
+}
+
+TEST(ProjectRulesTest, EntryPathAcceptsDotDotAtTheStart) {
+    for (const std::string_view path : {"..", "../", "../../a", "./../a", ".././../a", "..//../a"}) {
+        EXPECT_TRUE(isValidEntryPath(path)) << path;
+    }
+}
+
+TEST(ProjectRulesTest, EntryPathRejectsTheEmptyPath) {
+    EXPECT_FALSE(isValidEntryPath(""));
+}
+
+TEST(ProjectRulesTest, EntryPathRejectsAnAbsolutePath) {
+    EXPECT_FALSE(isValidEntryPath("/"));
+    EXPECT_FALSE(isValidEntryPath("/abs"));
+}
+
+TEST(ProjectRulesTest, EntryPathRejectsDotDotAfterAnotherPart) {
+    for (const std::string_view path : {"a/..", "a/../b", "../a/..", "./a/./../b", "*/.."}) {
+        EXPECT_FALSE(isValidEntryPath(path)) << path;
+    }
+}
+
+TEST(ProjectRulesTest, DoubleStarsMayBeWholeParts) {
+    for (const std::string_view pattern : {"**", "**/a", "a/**", "a/**/", "a/**/**/b", "*/*.ts", "a*b*c", "src"}) {
+        EXPECT_TRUE(hasOnlyWholeDoubleStars(pattern)) << pattern;
+    }
+}
+
+TEST(ProjectRulesTest, DoubleStarsMayNotBeNextToOtherCharacters) {
+    for (const std::string_view pattern : {"src**", "**.ts", "a/b**c/d", "***", "****", "**/a**"}) {
+        EXPECT_FALSE(hasOnlyWholeDoubleStars(pattern)) << pattern;
+    }
+}
+
+#ifdef _WIN32
+TEST(ProjectRulesTest, EntryPathRejectsADriveLetterOnWindows) {
+    EXPECT_FALSE(isValidEntryPath("C:/a"));
+    EXPECT_FALSE(isValidEntryPath("C:a"));
+    EXPECT_FALSE(isValidEntryPath("\\a"));
+}
+
+TEST(ProjectRulesTest, BackslashesSeparatePartsOnWindows) {
+    EXPECT_FALSE(isValidEntryPath("a\\..\\b"));
+    EXPECT_TRUE(isValidEntryPath("..\\a"));
+    EXPECT_TRUE(hasOnlyWholeDoubleStars("a\\**\\b"));
+}
+#endif
+
 }  // namespace
 }  // namespace notch
