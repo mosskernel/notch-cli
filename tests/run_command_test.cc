@@ -585,7 +585,9 @@ constexpr std::string_view kServicesFile =
 std::vector<std::string> markersIn(const std::filesystem::path &root) {
     std::vector<std::string> markers;
     for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(root)) {
-        if (entry.path().extension() == ".txt") markers.push_back(entry.path().filename().string());
+        if (entry.path().extension() == ".txt") {
+            markers.push_back(entry.path().filename().string());
+        }
     }
     std::ranges::sort(markers);
 
