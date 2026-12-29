@@ -33,7 +33,7 @@ The tasks share no symbols, only the build and CI that all of them are verified 
   one run for the push, all three systems build, and how long the build of `notch_tests` takes on Windows (it was 143 seconds
   in run 52589487996). Tests that fail there only because others run at the same time don't block the core: list them
   in the report, for task C.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
