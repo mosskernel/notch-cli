@@ -1,6 +1,6 @@
 # 0015. Windows and CI improvements
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-29
 
 ## Problem
