@@ -108,6 +108,24 @@ order, its exit code or how it stops.
 - **CMake 3.29 becomes the minimum, up from 3.25.** It is the first in which CTest takes `--parallel`
   without a number. Only who builds notch is affected, not who uses it.
 
+Readings made while planning, where the text above leaves room:
+
+- **Visual Studio compiles in parallel by `/MP`**, set for MSVC in `CMakeLists.txt`, so also for packages. Ninja,
+  which the Step of `build` uses elsewhere, already takes every core. The Step doesn't pass `--parallel` to CMake: it
+  isn't needed, and with `CMAKE_GENERATOR="Unix Makefiles"` it would start every compiler at once.
+- **A test is marked to run alone on evidence**: it failed next to other tests in CI, or needs something that only one
+  test at a time can have. When there is none, nothing is marked.
+- **Three more tests have the race of the last ready check**, since their checks write something before they exit:
+  `AServiceThatIsNeverReadyFailsAfterItsTimeLimitWithItsLastCheck` and
+  `AServiceInAnotherProjectHasQualifiedNamesInEveryLine` in `service_end_to_end_test.cc`, and
+  `AServiceThatIsNotReadyInTimeFailsWithItsLastCheckBeforeTheStoppingLine` in `parallel_run_services_test.cc`. Only their
+  first check writes and exits; a later one hangs without output, so notch shows the first. They go on comparing the
+  exact text.
+- **An output stream was read to its end** once its end was seen and all its output was given. So a Step is never freed
+  while an event of it still waits, and `discard` can still drop that event.
+- **While a group stops, a job that Windows can't tell about counts as empty**, as it does now. The Step is kept, but
+  notch doesn't wait for it, since that could take forever.
+
 ## Acceptance criteria
 
 Building and testing:
