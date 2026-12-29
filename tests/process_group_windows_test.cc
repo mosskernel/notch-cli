@@ -391,6 +391,14 @@ void stayUntilReleased(const std::string &argument) {
     }
 }
 
+// Writes its process id as a line, holds the file argument until the file "release" is
+// there, and then writes "late".
+void writeOnceReleased(const std::string &argument) {
+    writeAll(STD_OUTPUT_HANDLE, std::to_string(GetCurrentProcessId()) + "\n");
+    stayUntilReleased(argument);
+    writeAll(STD_OUTPUT_HANDLE, "late");
+}
+
 // Starts the grandchild without this process's streams, and waits until it is there.
 void startGrandchildWithoutStreams(const std::string &argument) {
     // Windows gives a console program copies of these, also when it inherits no handles.
@@ -775,6 +783,8 @@ bool runAsChild() {
         startGrandchildWithoutStreams(argument);
     } else if (program == "until-released") {
         stayUntilReleased(argument);
+    } else if (program == "late") {
+        writeOnceReleased(argument);
     } else if (program == "drive") {
         ExitProcess(drive(argument));
     } else {
@@ -1488,6 +1498,27 @@ TEST_F(ProcessGroupWindowsTest, WhatAnEndedShellLeftBehindOutlives100LaterSteps)
     EXPECT_TRUE(seen.killed.empty());
     EXPECT_TRUE(isGone("writing"));
     EXPECT_TRUE(isGone("silent"));
+}
+
+TEST_F(ProcessGroupWindowsTest, LastOutputOfWhatAnEndedShellLeftBehindIsGivenAfterThatIsGone) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    const ProcessGroup::StepId id = group.start(childShell(), "left", dir_.path(), as("leave", "late"));
+    seeUntilEnded(group, seen, 1);
+    const std::size_t size_at_end = seen.out[id].size();
+
+    // Its process id came before anything that the Shell wrote.
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(std::stoul(seen.out[id])));
+    ASSERT_NE(process, nullptr);
+    dir_.write("release", "");
+    const DWORD waited = WaitForSingleObject(process, static_cast<DWORD>(milliseconds(kLong).count()));
+    CloseHandle(process);
+    ASSERT_EQ(waited, WAIT_OBJECT_0);
+
+    // The job is empty when next is called again, and only the pipe still has something.
+    seeUntilTimedOut(group, seen, Clock::now());
+
+    EXPECT_EQ(seen.out[id].substr(size_at_end), "late");
 }
 
 TEST_F(ProcessGroupWindowsTest, StepsAreFreedOnceWhatTheyLeftBehindEnds) {
