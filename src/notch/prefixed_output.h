@@ -1,8 +1,9 @@
 #ifndef NOTCH_PREFIXED_OUTPUT_H_
 #define NOTCH_PREFIXED_OUTPUT_H_
 
-// Internal to notch_core: how the output of Targets that run at the same time is
-// shown: those that a Parallel Target lists, and every Target of a run with -j.
+// Internal to notch_core: how output that goes through notch is shown: that of the
+// Targets that a Parallel Target lists, of every Target in a run with -j or that needs a
+// Service, and of the last ready check of a Service that wasn't ready in time.
 
 #include <cstddef>
 #include <ostream>
@@ -15,8 +16,8 @@ namespace notch {
 // its newline.
 constexpr std::size_t kMaxLineSize = 64 * 1024;
 
-// Turns the bytes of one Step's stdout or stderr into prefixed lines: "<name>",
-// spaces up to name_width, " | ", the text and a newline.
+// Turns the bytes of the stdout or stderr of one Step or ready check into prefixed
+// lines: "<name>", spaces up to name_width, " | ", the text and a newline.
 //
 // The text is kept byte for byte, NUL bytes and a '\r' before the newline
 // included. An empty line is just the prefix, which then ends in a space. A line is

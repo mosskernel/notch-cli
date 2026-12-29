@@ -312,8 +312,9 @@ std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, c
 // Runs `notch run [--all] [-j|--jobs <n>] [--keep-going] [--force] <target>... [-- <arg>...]`:
 // checks args, loads the current Project and the Workspace, each only when the run
 // needs it, checks the names against their Targets, the Inputs and Outputs outside
-// their Project, and the arguments against the Target and the Shell, then runs the
-// Targets and their Dependencies.
+// their Project, without -j the Run order for a Service that would keep it from going
+// on, and the arguments against the Target and the Shell, then runs the Targets and
+// their Dependencies.
 int runRun(const std::optional<std::filesystem::path> &file, std::span<const std::string_view> args,
            std::ostream &out, std::ostream &err) {
     const std::optional<RunRequest> request = parseRunRequest(args, err);
@@ -371,6 +372,16 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
         return kExitProject;
     }
 
+    const NameStyle style = workspace ? NameStyle::kQualified : NameStyle::kPlain;
+    if (!request->options.jobs) {
+        const std::optional<EndlessService> endless = findEndlessService(projects, runOrder(projects, selection.targets));
+        if (endless) {
+            err << "notch: service '" << shownName(endless->service, style) << "' keeps running, so '" << shownName(endless->next, style)
+                << "' would never start: use -j, or list both in 'parallel'\n";
+            return kExitUsage;
+        }
+    }
+
     const std::optional<Shell> shell = shellFor(err);
     if (!shell) return kExitTargetFailed;
 
@@ -383,7 +394,6 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
 
     // Nothing of notch's own may interleave with the Steps' output.
     out.flush();
-    const NameStyle style = workspace ? NameStyle::kQualified : NameStyle::kPlain;
     return runTargets(projects, selection.targets, request->args, request->options, style, *shell, out, err);
 }
 

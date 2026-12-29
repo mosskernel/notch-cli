@@ -17,11 +17,11 @@ constexpr std::string_view kWorkspaceFileName = "notch-workspace.toml";
 // A group of Projects, its Members, as declared in its Workspace file. In one
 // that loadWorkspace returned, every entry of a Target's depends_on and parallel
 // names an existing Target, and together they form no cycle, also across
-// Projects. No entry of parallel names a Parallel Target, or a Target that the
-// Parallel Target or another entry of the list depends on, directly or through
-// other Targets. Every entry of a Member's bundles and uses names another Member,
-// and no Members bundle each other, directly or through a chain. Members may use
-// each other.
+// Projects. No entry of parallel names a Parallel Target, or a Target other than a
+// Service that the Parallel Target or another entry of the list depends on, directly
+// or through other Targets. Every entry of a Member's bundles and uses names another
+// Member, and no Members bundle each other, directly or through a chain. Members may
+// use each other.
 struct Workspace {
     std::filesystem::path file;     // absolute, normalized path of the Workspace file
     std::filesystem::path root;     // file.parent_path()
@@ -86,9 +86,9 @@ std::optional<std::filesystem::path> findWorkspaceFile(const std::filesystem::pa
 //    itself", for an entry in another Project; and "parallel lists '<entry>', but
 //    '<other>' depends on it", as findBlockedEntries finds them over the
 //    qualified names of all Members, so also for a plain entry that is only
-//    blocked by way of another Project. <entry> and <other> are written as the
-//    list writes them, and <other> is the plain name of the Parallel Target when
-//    that is what depends on the entry.
+//    blocked by way of another Project, but never for a Service. <entry>
+//    and <other> are written as the list writes them, and <other> is the plain name
+//    of the Parallel Target when that is what depends on the entry.
 //    Also cycles across Projects, over depends_on and parallel: "dependency
 //    cycle: app/build -> core/build -> app/build", each starting with its first
 //    qualified name, compared as text, byte by byte (which is not QualifiedName's

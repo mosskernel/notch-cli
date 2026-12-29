@@ -52,6 +52,7 @@ struct Seen {
     std::vector<StepId> killed;
     int interrupted = 0;
     int end_requested = 0;
+    int timed_out = 0;
 
     void add(const ProcessGroup::Event &event) {
         if (const auto *output = std::get_if<ProcessGroup::Output>(&event)) {
@@ -64,6 +65,8 @@ struct Seen {
             killed.push_back(kill->id);
         } else if (std::holds_alternative<ProcessGroup::Interrupted>(event)) {
             ++interrupted;
+        } else if (std::holds_alternative<ProcessGroup::TimedOut>(event)) {
+            ++timed_out;
         } else {
             ++end_requested;
         }
@@ -93,6 +96,40 @@ void takeRest(ProcessGroup &group, Seen &seen) {
     while (const std::optional<ProcessGroup::Event> event = group.next()) {
         seen.add(*event);
     }
+}
+
+// Takes the events that are there without waiting, up to and including TimedOut. Fails
+// the test when they stop before that.
+void takeWhatIsThere(ProcessGroup &group, Seen &seen) {
+    const int before = seen.timed_out;
+    while (seen.timed_out == before) {
+        const std::optional<ProcessGroup::Event> event = group.next(Clock::time_point::min());
+        if (!event) {
+            ADD_FAILURE() << "next gave no more events";
+            return;
+        }
+
+        seen.add(*event);
+    }
+}
+
+// Waits until a Step has made the file path.
+void waitForFile(const std::filesystem::path &path) {
+    const Clock::time_point deadline = Clock::now() + kLongGrace;
+    while (!std::filesystem::exists(path)) {
+        if (Clock::now() > deadline) {
+            ADD_FAILURE() << path << " didn't appear";
+            return;
+        }
+
+        std::this_thread::sleep_for(2ms);
+    }
+}
+
+// Whether the test process has a child that ended and that nobody waited for.
+bool hasZombieChild() {
+    siginfo_t info{};
+    return waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid != 0;
 }
 
 // Waits until there is no process pid any more, which isn't a child of the test
@@ -505,7 +542,9 @@ TEST(ProcessGroupTest, ASecondRequestToStopDoesNothing) {
     ProcessGroup group(kLongGrace);
     Seen seen;
 
-    group.start(findShell(), "trap 'echo int' INT; trap 'echo term; exit 0' TERM; echo ready; until [ -e go ]; do sleep 0.01; done; sleep 0.1; echo done",
+    // Starts no program while the SIGINT can come: bash 3.2, the sh of macOS, loses one that
+    // comes just as a program it waited for ended, and then never runs the trap.
+    group.start(findShell(), "trap 'echo int' INT; trap 'echo term; exit 0' TERM; echo ready; until [ -e go ]; do :; done; sleep 0.1; echo done",
                 dir.path(), {});
     takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
     group.askToStop(StopRequest::kInterrupt);
@@ -599,6 +638,275 @@ TEST(ProcessGroupTest, AProcessThatLeftTheGroupIsNotWaitedFor) {
     EXPECT_LT(Clock::now() - asked, kLongGrace / 2);
     EXPECT_TRUE(still_runs);
     EXPECT_TRUE(seen.killed.empty());
+}
+
+TEST(ProcessGroupTest, NextGivesTimedOutOnceTheMomentHasPassed) {
+    ProcessGroup group(kLongGrace);
+
+    const Clock::time_point until = Clock::now() + 50ms;
+    const std::optional<ProcessGroup::Event> event = group.next(until);
+
+    ASSERT_TRUE(event.has_value());
+    EXPECT_TRUE(std::holds_alternative<ProcessGroup::TimedOut>(*event));
+    EXPECT_GE(Clock::now(), until);
+}
+
+TEST(ProcessGroupTest, WhatHappensBeforeTheMomentIsGivenWithoutWaitingForIt) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    const Clock::time_point until = Clock::now() + kLongGrace;
+    group.start(findShell(), "echo text; exit 3", dir.path(), {});
+    while (seen.ended.empty() && seen.timed_out == 0) {
+        seen.add(group.next(until).value());
+    }
+
+    EXPECT_EQ(seen.timed_out, 0);
+    EXPECT_EQ(seen.out_at_end[0], "text\n");
+    EXPECT_LT(Clock::now(), until);
+}
+
+TEST(ProcessGroupTest, AMomentInThePastGivesEverythingThatIsThereBeforeTimedOut) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    group.start(findShell(), "echo one; echo problem >&2; touch first; until [ -e go ]; do sleep 0.01; done; echo two; touch second; exec sleep 60",
+                dir.path(), {});
+    waitForFile(dir.path() / "first");
+    kill(getpid(), SIGINT);
+    takeWhatIsThere(group, seen);
+
+    EXPECT_EQ(seen.out[0], "one\n");
+    EXPECT_EQ(seen.err[0], "problem\n");
+    EXPECT_EQ(seen.interrupted, 1);
+
+    dir.write("go", "");
+    waitForFile(dir.path() / "second");
+    takeWhatIsThere(group, seen);
+
+    EXPECT_EQ(seen.out[0], "one\ntwo\n");
+}
+
+TEST(ProcessGroupTest, AMomentInThePastLooksAgainAfterACallWithAnotherMoment) {
+    ProcessGroup group(kLongGrace);
+
+    for (const std::optional<Clock::time_point> earlier : {std::optional<Clock::time_point>(), std::optional(Clock::now() + kLongGrace)}) {
+        kill(getpid(), SIGINT);
+        const std::optional<ProcessGroup::Event> first = group.next(earlier);
+        kill(getpid(), SIGINT);
+        const std::optional<ProcessGroup::Event> second = group.next(Clock::time_point::min());
+
+        EXPECT_TRUE(first && std::holds_alternative<ProcessGroup::Interrupted>(*first));
+        EXPECT_TRUE(second && std::holds_alternative<ProcessGroup::Interrupted>(*second));
+    }
+}
+
+TEST(ProcessGroupTest, AStepThatNeverStopsWritingDoesNotHoldTimedOutUp) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    group.start(findShell(), "exec cat /dev/zero", dir.path(), {});
+    takeUntil(group, seen, [&] { return !seen.out[0].empty(); });
+    const Clock::time_point until = Clock::now() + 50ms;
+    int events_after = 0;
+    while (seen.timed_out == 0 && events_after < 100) {
+        const bool has_passed = Clock::now() >= until;
+        seen.add(group.next(until).value());
+        if (has_passed) {
+            ++events_after;
+        }
+    }
+
+    EXPECT_EQ(seen.timed_out, 1);
+    EXPECT_LE(events_after, 5);
+}
+
+TEST(ProcessGroupTest, ACtrlCEndsTheWaitForAMoment) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+
+    const Clock::time_point until = Clock::now() + kLongGrace;
+    group.start(findShell(), "sleep 0.05; kill -INT $PPID; exec sleep 60", dir.path(), {});
+    const std::optional<ProcessGroup::Event> event = group.next(until);
+
+    ASSERT_TRUE(event.has_value());
+    EXPECT_TRUE(std::holds_alternative<ProcessGroup::Interrupted>(*event));
+    EXPECT_LT(Clock::now(), until);
+}
+
+TEST(ProcessGroupTest, TimedOutIsGivenDuringAStopAndNotAfterIt) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    group.start(findShell(), "trap '' TERM; echo ready; until [ -e go ]; do sleep 0.01; done", dir.path(), {});
+    takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
+    group.askToStop(StopRequest::kEnd);
+    takeWhatIsThere(group, seen);
+    dir.write("go", "");
+    takeRest(group, seen);
+
+    EXPECT_EQ(seen.timed_out, 1);
+    EXPECT_EQ(seen.ended[0].size(), 1u);
+    EXPECT_EQ(group.next(Clock::time_point::min()), std::nullopt);
+}
+
+TEST(ProcessGroupTest, TheGracePeriodEndsAlsoWhileNextWaitsForALaterMoment) {
+    const TempDir dir;
+    ProcessGroup group(kShortGrace);
+    Seen seen;
+
+    group.start(findShell(), "trap '' TERM; echo ready; while :; do sleep 0.01; done", dir.path(), {});
+    takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
+    const Clock::time_point until = Clock::now() + kLongGrace;
+    group.askToStop(StopRequest::kEnd);
+    while (const std::optional<ProcessGroup::Event> event = group.next(until)) {
+        seen.add(*event);
+    }
+
+    EXPECT_EQ(seen.killed, std::vector<StepId>{0});
+    EXPECT_EQ(seen.timed_out, 0);
+}
+
+TEST(ProcessGroupTest, DiscardKillsARunningStepAndItsChildrenAndGivesNoEventsForIt) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    const StepId discarded = group.start(findShell(), "trap '' TERM; sleep 60 & echo $$ $!; wait", dir.path(), {});
+    takeUntil(group, seen, [&] { return hasLine(seen.out[discarded]); });
+    const std::string pids = seen.out[discarded];
+    const pid_t shell = pidIn(pids);
+    const pid_t child = pidIn(pids.substr(pids.find(' ')));
+    group.discard(discarded);
+    const bool shell_is_gone = kill(shell, 0) != 0 && errno == ESRCH;
+    const StepId next = group.start(findShell(), "echo next", dir.path(), {});
+    takeUntilEnded(group, seen, 1);
+    group.askToStop(StopRequest::kEnd);
+    takeRest(group, seen);
+
+    EXPECT_TRUE(shell_is_gone);
+    EXPECT_TRUE(endsSoon(child));
+    EXPECT_EQ(next, 1u);
+    EXPECT_EQ(seen.out[next], "next\n");
+    EXPECT_EQ(seen.ended.count(discarded), 0u);
+    EXPECT_TRUE(seen.killed.empty());
+}
+
+TEST(ProcessGroupTest, DiscardDropsTheEventsOfThatStepOnly) {
+    const TempDir dir;
+    const std::string step = "echo out; echo err >&2; touch $NAME; exec sleep 60";
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    group.start(findShell(), step, dir.path(), {{"NAME", "a"}});
+    group.start(findShell(), step, dir.path(), {{"NAME", "b"}});
+    waitForFile(dir.path() / "a");
+    waitForFile(dir.path() / "b");
+    seen.add(group.next().value());
+    ASSERT_EQ(seen.out[0], "out\n");
+    group.discard(0);
+    group.askToStop(StopRequest::kEnd);
+    takeRest(group, seen);
+
+    EXPECT_EQ(seen.err.count(0), 0u);
+    EXPECT_EQ(seen.ended.count(0), 0u);
+    EXPECT_EQ(seen.out[1], "out\n");
+    EXPECT_EQ(seen.err[1], "err\n");
+    EXPECT_EQ(seen.ended[1].size(), 1u);
+}
+
+TEST(ProcessGroupTest, DiscardKillsWhatAnEndedShellLeftBehindWhileAnotherStepRunsOn) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    group.start(findShell(), "echo ready; until [ -e go ]; do sleep 0.01; done; echo on", dir.path(), {});
+    group.start(findShell(), "trap '' TERM; sleep 60 & echo $!", dir.path(), {});
+    takeUntil(group, seen, [&] { return hasLine(seen.out[0]) && seen.ended.count(1) == 1; });
+    group.discard(1);
+    const bool child_ended = endsSoon(pidIn(seen.out[1]));
+    dir.write("go", "");
+    takeUntilEnded(group, seen, 2);
+    group.askToStop(StopRequest::kEnd);
+    takeRest(group, seen);
+
+    EXPECT_TRUE(child_ended);
+    EXPECT_EQ(seen.out[0], "ready\non\n");
+    EXPECT_EQ(seen.ended[0][0].code, 0);
+    EXPECT_EQ(seen.ended[1].size(), 1u);
+    EXPECT_TRUE(seen.killed.empty());
+}
+
+TEST(ProcessGroupTest, ASecondDiscardDoesNothing) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    group.start(findShell(), "exec sleep 60", dir.path(), {});
+    group.discard(0);
+    group.discard(0);
+    group.start(findShell(), "echo fine", dir.path(), {});
+    group.discard(0);
+    takeUntilEnded(group, seen, 1);
+    group.askToStop(StopRequest::kEnd);
+    takeRest(group, seen);
+    group.discard(0);
+
+    EXPECT_EQ(seen.out[1], "fine\n");
+    EXPECT_EQ(seen.ended.count(0), 0u);
+    EXPECT_EQ(group.next(), std::nullopt);
+}
+
+TEST(ProcessGroupTest, DiscardDuringAStopLeavesNothingToWaitFor) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    group.start(findShell(), "trap '' TERM; echo $$; while :; do sleep 0.01; done", dir.path(), {});
+    group.start(findShell(), "trap '' TERM; sleep 60 & echo $!", dir.path(), {});
+    takeUntil(group, seen, [&] { return hasLine(seen.out[0]) && seen.ended.count(1) == 1; });
+    const Clock::time_point asked = Clock::now();
+    group.askToStop(StopRequest::kEnd);
+    takeWhatIsThere(group, seen);
+    group.discard(0);
+    group.discard(1);
+    takeRest(group, seen);
+
+    EXPECT_LT(Clock::now() - asked, kLongGrace / 2);
+    EXPECT_EQ(seen.ended.count(0), 0u);
+    EXPECT_TRUE(seen.killed.empty());
+    EXPECT_TRUE(endsSoon(pidIn(seen.out[0])));
+    EXPECT_TRUE(endsSoon(pidIn(seen.out[1])));
+}
+
+TEST(ProcessGroupTest, DiscardedStepsLeaveNoZombiesAndNoDescriptorsWhileAnotherRunsOn) {
+    const TempDir dir;
+    ProcessGroup group(kLongGrace);
+    Seen seen;
+
+    group.start(findShell(), "echo ready; until [ -e go ]; do sleep 0.01; done; echo on", dir.path(), {});
+    takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
+    const int before = openDescriptors();
+    for (int i = 0; i < 100; ++i) {
+        const bool ends_first = i % 2 == 0;
+        const StepId id = group.start(findShell(), ends_first ? "exit 0" : "exec sleep 60", dir.path(), {});
+        if (ends_first) {
+            takeUntil(group, seen, [&] { return seen.ended.count(id) == 1; });
+        }
+        group.discard(id);
+    }
+    const int after = openDescriptors();
+    const bool has_zombie = hasZombieChild();
+    dir.write("go", "");
+    takeUntil(group, seen, [&] { return seen.ended.count(0) == 1; });
+
+    EXPECT_EQ(after, before);
+    EXPECT_FALSE(has_zombie);
+    EXPECT_EQ(seen.out[0], "ready\non\n");
 }
 
 TEST(ProcessGroupTest, EverySigintIsAnInterruptAndStopsNothing) {
@@ -939,6 +1247,57 @@ TEST(ProcessGroupTest, WhatNotchMayNotSignalIsNotReportedAsKilled) {
         takeRest(group, seen);
 
         return seen.killed.empty() && Clock::now() - asked >= kShortGrace;
+    });
+    dir.write("go", "");
+}
+
+TEST(ProcessGroupTest, DiscardDoesNotWaitForAShellThatNotchMayNotSignalAndFreesItOnceItEnds) {
+    if (!canForbidKill()) GTEST_SKIP() << "seccomp filters don't work here";
+    const TempDir dir;
+
+    expectInFork([&] {
+        ProcessGroup group(kLongGrace);
+        Seen seen;
+        const int before = openDescriptors();
+        group.start(findShell(), "echo ready; " + kUntilGo, dir.path(), {});
+        takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
+        if (!forbidKill()) return false;
+
+        group.discard(0);
+        siginfo_t info{};
+        const bool still_runs = waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == 0;
+        const bool is_closed = openDescriptors() == before;
+
+        // Without any child left, waitid fails.
+        dir.write("go", "");
+        const Clock::time_point deadline = Clock::now() + kLongGrace;
+        while (waitid(P_ALL, 0, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && Clock::now() < deadline) {
+            seen.add(group.next(Clock::now() + 10ms).value());
+        }
+
+        return still_runs && is_closed && Clock::now() < deadline && seen.ended.empty();
+    });
+}
+
+TEST(ProcessGroupTest, NeitherAStopNorTheDestructorWaitsForADiscardedShellThatNotchMayNotSignal) {
+    if (!canForbidKill()) GTEST_SKIP() << "seccomp filters don't work here";
+    const TempDir dir;
+
+    expectInFork([&] {
+        const Clock::time_point started = Clock::now();
+        {
+            ProcessGroup group(kLongGrace);
+            Seen seen;
+            group.start(findShell(), "echo ready; " + kUntilGo, dir.path(), {});
+            takeUntil(group, seen, [&] { return hasLine(seen.out[0]); });
+            if (!forbidKill()) return false;
+
+            group.discard(0);
+            group.askToStop(StopRequest::kEnd);
+            takeRest(group, seen);
+        }
+
+        return Clock::now() - started < kLongGrace / 2;
     });
     dir.write("go", "");
 }

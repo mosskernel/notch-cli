@@ -1,6 +1,7 @@
 // Tests of the checks `notch run` makes before it runs anything, through run,
 // against real files in temporary folders.
 
+#include <algorithm>
 #include <filesystem>
 #include <sstream>
 #include <string>
@@ -562,6 +563,114 @@ TEST(RunCommandTest, ProjectWithAnOutsideEntryNeedsNoWorkspaceFile) {
 
     EXPECT_EQ(result.exit_code, kExitOk);
     EXPECT_EQ(result.err, "");
+}
+
+// Services that would keep the run from going on
+
+// A Project with two Services that nothing needs, api and web, a Target that needs the
+// Service mail, seed, and ordinary Targets. dev lists both api and web. Every Target
+// leaves its own marker file and ends by itself, so that a run that isn't refused ends.
+constexpr std::string_view kServicesFile =
+        "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n"
+        "[targets.api]\ncommand = \"echo ran > api.txt\"\nready = \"true\"\n"
+        "[targets.web]\ncommand = \"echo ran > web.txt\"\nready = \"true\"\n"
+        "[targets.mail]\ncommand = \"echo ran > mail.txt\"\nready = \"true\"\n"
+        "[targets.seed]\ncommand = \"echo ran > seed.txt\"\ndepends_on = [\"mail\"]\n"
+        "[targets.build]\ncommand = \"echo ran > build.txt\"\n"
+        "[targets.test]\ncommand = \"echo ran > test.txt\"\n"
+        "[targets.outside]\ncommand = \"echo ran > outside.txt\"\ninputs = [\"../shared.txt\"]\n"
+        "[targets.dev]\nparallel = [\"api\", \"web\"]\n";
+
+// The names of the marker files that Targets of kServicesFile left in root, sorted.
+std::vector<std::string> markersIn(const std::filesystem::path &root) {
+    std::vector<std::string> markers;
+    for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(root)) {
+        if (entry.path().extension() == ".txt") {
+            markers.push_back(entry.path().filename().string());
+        }
+    }
+    std::ranges::sort(markers);
+
+    return markers;
+}
+
+TEST(RunCommandTest, AServiceThatKeepsLaterTargetsFromStartingIsRefusedAndNothingRuns) {
+    struct TestCase {
+        std::vector<std::string_view> command_line;
+        std::string_view service;
+        std::string_view next;
+    };
+    const std::vector<TestCase> test_cases = {
+            {{"run", "api", "web"}, "api", "web"},
+            {{"run", "api", "test"}, "api", "test"},
+            {{"run", "build", "api", "test"}, "api", "test"},
+            {{"run", "api", "seed"}, "api", "mail"},
+            {{"run", "mail", "dev"}, "mail", "dev"},
+            {{"run", "--keep-going", "--force", "api", "web"}, "api", "web"},
+    };
+
+    for (const TestCase &test_case : test_cases) {
+        const TempDir dir;
+        dir.write("notch.toml", kServicesFile);
+        const ScopedCurrentPath current(dir.path());
+
+        const Result result = runNotch(test_case.command_line);
+
+        EXPECT_EQ(result.exit_code, kExitUsage);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err, "notch: service '" + std::string(test_case.service) + "' keeps running, so '" + std::string(test_case.next) +
+                                      "' would never start: use -j, or list both in 'parallel'\n");
+        EXPECT_EQ(markersIn(dir.path()), std::vector<std::string>{}) << ::testing::PrintToString(test_case.command_line);
+    }
+}
+
+TEST(RunCommandTest, AServiceThatKeepsNothingFromStartingRuns) {
+    struct TestCase {
+        std::vector<std::string_view> command_line;
+        std::vector<std::string> markers;
+    };
+    const std::vector<TestCase> test_cases = {
+            {{"run", "api"}, {"api.txt"}},
+            {{"run", "build", "api"}, {"api.txt", "build.txt"}},
+            {{"run", "dev", "build"}, {"api.txt", "build.txt", "web.txt"}},
+            {{"run", "-j", "2", "api", "web"}, {"api.txt", "web.txt"}},
+            {{"run", "-j", "1", "api", "test"}, {"api.txt", "test.txt"}},
+    };
+
+    for (const TestCase &test_case : test_cases) {
+        const TempDir dir;
+        dir.write("notch.toml", kServicesFile);
+        const ScopedCurrentPath current(dir.path());
+
+        const Result result = runNotch(test_case.command_line);
+
+        EXPECT_EQ(result.exit_code, kExitOk) << ::testing::PrintToString(test_case.command_line) << result.err;
+        EXPECT_EQ(markersIn(dir.path()), test_case.markers) << ::testing::PrintToString(test_case.command_line);
+    }
+}
+
+TEST(RunCommandTest, AnUnknownTargetIsReportedBeforeAServiceThatKeepsRunning) {
+    const TempDir dir;
+    dir.write("notch.toml", kServicesFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "api", "web", "nope"});
+
+    EXPECT_EQ(result.exit_code, kExitUsage);
+    EXPECT_EQ(result.err, "notch: unknown target 'nope'\n");
+}
+
+TEST(RunCommandTest, AnOutsideEntryIsReportedBeforeAServiceThatKeepsRunning) {
+    const TempDir dir;
+    const std::filesystem::path file = dir.write("app/notch.toml", kServicesFile);
+    const ScopedCurrentPath current(file.parent_path());
+
+    const Result result = runNotch({"run", "api", "outside"});
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_NE(result.err.find("'../shared.txt' is outside the project"), std::string::npos) << result.err;
+    EXPECT_EQ(result.err.find("keeps running"), std::string::npos) << result.err;
+    EXPECT_EQ(markersIn(file.parent_path()), std::vector<std::string>{});
 }
 
 // Help

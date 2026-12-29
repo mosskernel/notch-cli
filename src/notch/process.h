@@ -189,7 +189,10 @@ public:
     // stops everything, and then calls endNotch.
     struct EndRequested {};
 
-    using Event = std::variant<Output, Ended, Killed, Interrupted, EndRequested>;
+    // The moment that next was asked to wait until has passed.
+    struct TimedOut {};
+
+    using Event = std::variant<Output, Ended, Killed, Interrupted, EndRequested, TimedOut>;
 
     // A group without Steps. grace_period is how long processes get to stop after
     // askToStop; it isn't negative, and 0 gives them no time. Throws StepStartError
@@ -219,11 +222,18 @@ public:
     // keeps doing so. Before that it goes on waiting when no Step runs, since a
     // Ctrl-C can still come. Doesn't throw StepStartError.
     //
-    // Every started Step gives exactly one Ended, when its Shell ends, after all
-    // output that the Shell itself wrote. Output with that id can still follow, from
-    // processes it left behind. Every Ctrl-C gives one Interrupted, also while the
-    // group is stopping, and a request to end gives EndRequested. Neither stops
-    // anything by itself.
+    // With until, it waits no longer than that moment. Events that are there come
+    // first. Once until has passed, next looks once more at what happened, gives that,
+    // one event for each call as always, and then gives TimedOut. So until may be in the
+    // past, which asks for what is there without waiting, and a Step that never stops
+    // writing can't hold TimedOut up. A call without until never gives TimedOut. Each call
+    // has its own until: a moment that an earlier call was given means nothing any more.
+    //
+    // Every started Step gives exactly one Ended, unless it is discarded before that:
+    // when its Shell ends, after all output that the Shell itself wrote. Output with that
+    // id can still follow, from processes it left behind. Every Ctrl-C gives one
+    // Interrupted, also while the group is stopping, and a request to end gives
+    // EndRequested. Neither stops anything by itself.
     //
     // The grace period is watched here, so keep calling next after askToStop. When
     // it is over, whatever still runs is killed, with one Killed for each Step
@@ -234,7 +244,23 @@ public:
     // output stream of its Step; what it writes afterwards is lost. A Shell that
     // notch may not signal can still run when next returns std::nullopt, and then
     // gives no Ended.
-    std::optional<Event> next();
+    std::optional<Event> next(std::optional<std::chrono::steady_clock::time_point> until = std::nullopt);
+
+    // Kills at once everything that the Step called id still has: its Shell and what
+    // that started, also what an ended Shell left behind. Drops its events that weren't
+    // given yet, and frees what the group keeps for it: its process table entry,
+    // descriptors and buffers. next gives no event with that id afterwards, also no
+    // Killed, and stopping doesn't concern it any more. The id isn't used again, and other
+    // Steps and their ids don't change.
+    //
+    // id is that of a Step that start returned. This may be called before or after its
+    // Ended was given, and before or after askToStop. A second call for the same id does
+    // nothing. It doesn't wait for a process that notch may not signal: that can go on,
+    // and is freed later, when it ends while the group lives.
+    //
+    // Only for ready checks. What an ordinary Step leaves in the background has to run
+    // until the group is stopped, and this would kill it.
+    void discard(StepId id);
 
     // Asks every process of every Step to stop, also those that a Step which
     // already ended left behind, and starts the grace period. Returns without

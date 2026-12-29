@@ -691,12 +691,20 @@ TEST_F(ParallelEndToEndTest, KeepGoingWithoutJobsRunsOneTargetAtATimeWithoutPref
 #ifndef _WIN32
 // Signals and what they leave behind, on Unix
 
-// Runs for a minute, and says so when it is asked to stop.
-const std::string kStubborn = "trap \"echo asked\" INT TERM; echo $$ > stubborn.pid; echo ready; " + kIdle;
+// Goes on until a signal ends it, in place of kIdle where that is SIGINT. It starts no
+// program: bash 3.2, the sh of macOS, loses a SIGINT that comes just as a program it
+// waited for ended. It keeps a core busy, so use it only for a Step that has a trap and
+// gets its SIGINT soon.
+const std::string kBusy = "while :; do :; done";
 
-// Goes before what a Step does, so that Ctrl-C always ends it, by its signal. Without
-// a trap, a Shell goes on when the program it waits for just ended by itself.
-const std::string kEndOnInterrupt = "trap \"trap - INT; kill -INT $$\" INT; ";
+// Says so when it is asked to stop, and then runs for a minute. Starts no program before
+// that, for the reason that kBusy gives.
+const std::string kStubborn =
+        "asked=; trap \"asked=1; echo asked\" INT TERM; echo $$ > stubborn.pid; echo ready; while [ -z \"$asked\" ]; do :; done; " + kIdle;
+
+// Comes last in a Step without traps, so that Ctrl-C always ends it, by its signal: the
+// Shell becomes the program, and so doesn't wait for one.
+const std::string kSleep = "exec sleep 60";
 
 // The Steps of these tests write their process ids in *.pid files before they
 // write "ready".
@@ -754,12 +762,12 @@ protected:
 
 TEST_F(ParallelEndToEndSignalTest, CtrlCStopsEverythingAndExits130AlsoWhenTheProcessesExitWithZero) {
     // The backend's Shell waits for a child, and both get the signal.
-    const std::string child = "sh -c 'echo $$ > child.pid; echo ready; " + kIdle + "'";
+    const std::string child = "sh -c 'echo $$ > child.pid; echo ready; " + kSleep + "'";
     const std::string on_interrupt = "trap \"echo bye; exit 0\" INT; ";
     dir_.write("backend.sh", on_interrupt + "echo $$ > backend.pid; " + child + "; exit 5\n");
     writeProject(
             target("build", "echo built") + target("backend", "exec sh backend.sh", "depends_on = [\"build\"]\n") +
-            target("frontend", on_interrupt + "echo $$ > frontend.pid; echo ready; " + kIdle) + dev("\"backend\", \"frontend\""));
+            target("frontend", on_interrupt + "echo $$ > frontend.pid; echo ready; " + kBusy) + dev("\"backend\", \"frontend\""));
     RunningNotch notch("exec " + kNotch + kRunDev, dir_.path());
     waitForLines({"built", "backend  | ready", "frontend | ready"});
 
@@ -805,7 +813,7 @@ TEST_F(ParallelEndToEndSignalTest, CtrlCAfterAFailureKillsAtOnceAndExits1) {
 }
 
 TEST_F(ParallelEndToEndSignalTest, WhatIgnoresCtrlCIsKilledAfter5Seconds) {
-    writeProject(target("a", kStubborn) + target("b", kEndOnInterrupt + "echo $$ > b.pid; echo ready; " + kIdle) + dev("\"a\", \"b\""));
+    writeProject(target("a", kStubborn) + target("b", "echo $$ > b.pid; echo ready; " + kSleep) + dev("\"a\", \"b\""));
     RunningNotch notch("exec " + kNotch + kRunDev, dir_.path());
     waitForLines({"a | ready", "b | ready"});
     const auto start = std::chrono::steady_clock::now();
@@ -840,7 +848,7 @@ TEST_F(ParallelEndToEndSignalTest, ARequestToEndStopsEverythingAndNotchEndsByIts
 }
 
 TEST_F(ParallelEndToEndSignalTest, UnderNohupSighupStopsNothing) {
-    const std::string step = "echo ready; while [ ! -f go.txt ]; do sleep 0.05; done; echo still here; " + kIdle;
+    const std::string step = "echo ready; while [ ! -f go.txt ]; do sleep 0.05; done; echo still here; " + kSleep;
     writeProject(target("a", "echo $$ > a.pid; " + step) + target("b", "echo $$ > b.pid; " + step) + dev("\"a\", \"b\""));
     RunningNotch notch("exec nohup " + kNotch + kRunDev, dir_.path());
     waitForLines({"a | ready", "b | ready"});
@@ -876,7 +884,7 @@ TEST_F(ParallelEndToEndSignalTest, NothingKeepsRunningWhenHeadClosesThePipe) {
 TEST_F(ParallelEndToEndSignalTest, WithJobsCtrlCStopsEveryRunningTargetAndStartsNoOther) {
     const std::string step = "trap \"exit 0\" INT; ";
     writeProject(
-            target("a", step + "echo $$ > a.pid; echo ready; " + kIdle) + target("b", step + "echo $$ > b.pid; echo ready; " + kIdle) +
+            target("a", step + "echo $$ > a.pid; echo ready; " + kBusy) + target("b", step + "echo $$ > b.pid; echo ready; " + kBusy) +
             target("c", "touch c.txt"));
     RunningNotch notch(lineFor("run -j 2 a b c"), dir_.path());
     waitForLines({"a | ready", "b | ready"});
@@ -904,7 +912,7 @@ TEST_F(ParallelEndToEndSignalTest, WithJobsASecondCtrlCKillsAtOnce) {
 }
 
 TEST_F(ParallelEndToEndSignalTest, WithJobsWhatIgnoresCtrlCIsKilledAfter5Seconds) {
-    writeProject(target("a", kStubborn) + target("b", kEndOnInterrupt + "echo $$ > b.pid; echo ready; " + kIdle));
+    writeProject(target("a", kStubborn) + target("b", "echo $$ > b.pid; echo ready; " + kSleep));
     RunningNotch notch(lineFor("run -j 2 a b"), dir_.path());
     waitForLines({"a | ready", "b | ready"});
     const auto start = std::chrono::steady_clock::now();
@@ -988,7 +996,7 @@ TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsWhenHeadClosesThePipe
 TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsAtACtrlCThatTheStepCatches) {
     for (const std::string code : {"0", "1"}) {
         writeProject(
-                target("bad", "exit 3") + target("catches", "trap \"exit " + code + "\" INT; touch ready.txt; " + kIdle) +
+                target("bad", "exit 3") + target("catches", "trap \"exit " + code + "\" INT; : > ready.txt; " + kBusy) +
                 target("last", "touch last.txt"));
         RunningNotch notch(lineFor("run --keep-going bad catches last"), dir_.path(), RunningNotch::Group::kOwn);
         waitForFile("ready.txt");
@@ -1013,7 +1021,7 @@ TEST_F(ParallelEndToEndSignalTest, WithoutKeepGoingOnlyTheExitCodeOfAStepThatCat
             {"1", kExitTargetFailed, {"target 'catches' failed: step 1 exited with 1"}},
     };
     for (const Case &tested : cases) {
-        writeProject(target("catches", "trap \"exit " + tested.step_code + "\" INT; touch ready.txt; " + kIdle) + target("last", "touch last.txt"));
+        writeProject(target("catches", "trap \"exit " + tested.step_code + "\" INT; : > ready.txt; " + kBusy) + target("last", "touch last.txt"));
         RunningNotch notch(lineFor("run catches last"), dir_.path(), RunningNotch::Group::kOwn);
         waitForFile("ready.txt");
 
@@ -1087,7 +1095,7 @@ TEST_F(ParallelEndToEndSignalTest, WithoutKeepGoingNotchSurvivesASigquitAndOnlyT
 TEST_F(ParallelEndToEndSignalTest, KeepGoingWithoutJobsEndsBySigquitAlsoAfterACtrlC) {
     // The Step gets the Ctrl-C first, and only then waits for the SIGQUIT.
     writeProject(
-            target("a", "trap \"touch asked.txt\" INT; trap \"exit 0\" QUIT; touch ready.txt; " + kIdle) + target("b", "touch b.txt"));
+            target("a", "trap \"touch asked.txt\" INT; trap \"exit 0\" QUIT; : > ready.txt; " + kBusy) + target("b", "touch b.txt"));
     RunningNotch notch(lineFor("run --keep-going a b"), dir_.path(), RunningNotch::Group::kOwn);
     waitForFile("ready.txt");
     notch.sendToGroup(SIGINT);
@@ -1140,7 +1148,7 @@ INSTANTIATE_TEST_SUITE_P(Jobs, KeepGoingEndToEndSignalTest, ::testing::Values(""
 
 TEST_P(KeepGoingEndToEndSignalTest, CtrlCAfterAFailureEndsTheRunWithoutASummary) {
     writeProject(
-            target("bad", "exit 3") + target("running", kEndOnInterrupt + "echo $$ > running.pid; touch ready.txt; " + kIdle) + target("last", "touch last.txt"));
+            target("bad", "exit 3") + target("running", "echo $$ > running.pid; : > ready.txt; " + kSleep) + target("last", "touch last.txt"));
     RunningNotch notch(lineFor("run --keep-going " + std::string(GetParam()) + " bad running last"), dir_.path(), RunningNotch::Group::kOwn);
     waitForFile("ready.txt");
 
@@ -1154,7 +1162,7 @@ TEST_P(KeepGoingEndToEndSignalTest, CtrlCAfterAFailureEndsTheRunWithoutASummary)
 
 TEST_P(KeepGoingEndToEndSignalTest, CtrlCWhileAListRunsEndsTheRunWithoutASummary) {
     writeProject(
-            target("bad", "exit 3") + target("running", kEndOnInterrupt + kWaitForAFailure + "; echo $$ > running.pid; touch ready.txt; " + kIdle) +
+            target("bad", "exit 3") + target("running", kWaitForAFailure + "; echo $$ > running.pid; : > ready.txt; " + kSleep) +
             dev("\"bad\", \"running\"") + target("last", "touch last.txt"));
     RunningNotch notch(lineFor("run --keep-going " + std::string(GetParam()) + " dev last"), dir_.path());
     waitForFile("ready.txt");

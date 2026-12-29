@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <span>
@@ -643,6 +644,214 @@ TEST(OutsideDependencyTest, EachListedTargetIsFollowedBeforeTheNextEntry) {
 
     EXPECT_EQ(outsideDependency({withParallel(project, "dev", {"serve", "api/dev"})}, {"app/dev"}), "app/serve -> core/build");
     EXPECT_EQ(outsideDependency({withParallel(project, "dev", {"api/dev", "serve"})}, {"app/dev"}), "app/dev => api/dev");
+}
+
+// Gives the Target called name of project a ready check, which makes it a Service. It
+// keeps its Steps and its Dependencies.
+Project withService(Project project, const std::string &name) {
+    project.targets.at(name).ready = "test -f " + name;
+    return project;
+}
+
+// A Parallel Target dev that lists entries, of which server depends on the Service bundler.
+Project bundlerAndServer(const Names &entries) {
+    const Project project = projectWith({{"bundler", {}}, {"server", {"bundler"}}, {"lint", {}}, {"dev", {}}});
+
+    return withParallel(withService(project, "bundler"), "dev", entries);
+}
+
+TEST(RunOrderServicesTest, AListedServiceThatAnotherEntryDependsOnGetsItsOwnStageFirst) {
+    EXPECT_EQ(runOrder(bundlerAndServer({"bundler", "server"}), Names{"dev"}), (Names{"bundler", "dev [server]"}));
+    EXPECT_EQ(runOrder(bundlerAndServer({"server", "bundler"}), Names{"dev"}), (Names{"bundler", "dev [server]"}));
+}
+
+TEST(RunOrderServicesTest, TheRestOfTheListWaitsForTheServiceAndStaysInListOrder) {
+    const Project project = bundlerAndServer({"lint", "bundler", "server"});
+
+    EXPECT_EQ(runOrder(project, Names{"dev"}), (Names{"bundler", "dev [lint, server]"}));
+    EXPECT_EQ(waitsFor(project, {"dev"}, "dev"), (Names{"bundler"}));
+}
+
+TEST(RunOrderServicesTest, AChainOfListedServicesGetsAStageEach) {
+    const Project chain = withService(withService(projectWith({{"db", {}}, {"api", {"db"}}, {"web", {"api"}}, {"dev", {}}}), "db"), "api");
+
+    EXPECT_EQ(runOrder(withParallel(chain, "dev", {"db", "api", "web"}), Names{"dev"}), (Names{"db", "api", "dev [web]"}));
+    EXPECT_EQ(runOrder(withParallel(chain, "dev", {"web", "api", "db"}), Names{"dev"}), (Names{"db", "api", "dev [web]"}));
+}
+
+TEST(RunOrderServicesTest, AListedServiceReachedThroughAParallelTargetIsInThatOnesStage) {
+    const Project project = withService(projectWith({{"bundler", {}}, {"mail", {}}, {"server", {"backing"}}, {"backing", {}}, {"dev", {}}}), "bundler");
+    const Project backing = withParallel(project, "backing", {"bundler", "mail"});
+
+    EXPECT_EQ(runOrder(withParallel(backing, "dev", {"bundler", "server"}), Names{"dev"}), (Names{"backing [bundler, mail]", "dev [server]"}));
+    EXPECT_EQ(runOrder(withParallel(backing, "dev", {"server", "bundler"}), Names{"dev"}), (Names{"backing [bundler, mail]", "dev [server]"}));
+}
+
+// The loop that runs a stage starts everything in its listed at once, so this has to hold
+// for every list.
+TEST(RunOrderServicesTest, NoTargetDependsOnAnotherOneInTheSameList) {
+    const Project targets = projectWith({{"db", {}}, {"api", {"db"}}, {"web", {"backing"}}, {"mail", {}}, {"backing", {"api"}}, {"dev", {}}});
+    const Project services = withParallel(withService(withService(withService(targets, "db"), "api"), "mail"), "backing", {"mail"});
+
+    Names entries = {"api", "db", "mail", "web"};
+    do {
+        const Project project = withParallel(services, "dev", entries);
+        const std::vector<QualifiedName> named = {QualifiedName{"demo", "dev"}};
+        for (const RunStage &stage : notch::runOrder({&project, 1}, named)) {
+            for (const QualifiedName &listed : stage.listed) {
+                for (const QualifiedName &dependency : ownDependencies({&project, 1}, listed)) {
+                    EXPECT_EQ(std::ranges::count(stage.listed, dependency), 0) << listed.target << " depends on " << dependency.target;
+                }
+            }
+        }
+    } while (std::ranges::next_permutation(entries).found);
+}
+
+// What neededServices finds in the Run order of targets across projects, sorted. Takes
+// and returns qualified names.
+Names neededAcross(const std::vector<Project> &projects, const Names &targets) {
+    Names names;
+    for (const QualifiedName &name : neededServices(projects, notch::runOrder(projects, parsed(targets)))) {
+        names.push_back(formatQualifiedName(name));
+    }
+
+    return names;
+}
+
+// What findEndlessService finds in the Run order of targets across projects, as
+// "<service>, then <next>", or "none". Takes and returns qualified names.
+std::string endlessAcross(const std::vector<Project> &projects, const Names &targets) {
+    const std::optional<EndlessService> endless = findEndlessService(projects, notch::runOrder(projects, parsed(targets)));
+    if (!endless) return "none";
+
+    return formatQualifiedName(endless->service) + ", then " + formatQualifiedName(endless->next);
+}
+
+// The Services api, web and mail, the Target seed that depends on mail, and the ordinary
+// Targets build and test.
+Project servicesProject() {
+    const Project project = projectWith({{"api", {}}, {"web", {}}, {"mail", {}}, {"seed", {"mail"}}, {"build", {}}, {"test", {}}});
+
+    return withService(withService(withService(project, "api"), "web"), "mail");
+}
+
+TEST(RunOrderNeededServicesTest, AnEmptyOrderNeedsNone) {
+    EXPECT_EQ(neededAcross({servicesProject()}, {}), Names{});
+}
+
+TEST(RunOrderNeededServicesTest, AnOrdinaryDependencyIsNotAService) {
+    EXPECT_EQ(neededAcross({projectWith({{"build", {}}, {"test", {"build"}}})}, {"demo/test"}), Names{});
+}
+
+TEST(RunOrderNeededServicesTest, AServiceThatIsOnlyNamedIsNotNeeded) {
+    EXPECT_EQ(neededAcross({servicesProject()}, {"demo/mail", "demo/test"}), Names{});
+}
+
+TEST(RunOrderNeededServicesTest, AServiceThatIsOnlyListedIsNotNeeded) {
+    const Project project = withParallel(withService(projectWith({{"api", {}}, {"build", {}}, {"dev", {}}}), "api"), "dev", {"api", "build"});
+
+    EXPECT_EQ(neededAcross({project}, {"demo/dev"}), Names{});
+}
+
+TEST(RunOrderNeededServicesTest, AServiceThatATargetDependsOnIsNeeded) {
+    EXPECT_EQ(neededAcross({servicesProject()}, {"demo/seed"}), Names{"demo/mail"});
+    EXPECT_EQ(neededAcross({servicesProject()}, {"demo/api", "demo/mail", "demo/seed"}), Names{"demo/mail"});
+}
+
+TEST(RunOrderNeededServicesTest, AServiceThatAListedTargetDependsOnIsNeeded) {
+    EXPECT_EQ(neededAcross({bundlerAndServer({"bundler", "server"})}, {"demo/dev"}), Names{"demo/bundler"});
+}
+
+TEST(RunOrderNeededServicesTest, AServiceThatAParallelTargetDependsOnIsNeededAlsoWithNothingLeftToRun) {
+    const Project project = withParallel(withService(projectWith({{"mail", {}}, {"a", {}}, {"dev", {"mail"}}}), "mail"), "dev", {"a"});
+
+    EXPECT_EQ(neededAcross({project}, {"demo/dev"}), Names{"demo/mail"});
+    EXPECT_EQ(neededAcross({project}, {"demo/a", "demo/dev"}), Names{"demo/mail"});
+}
+
+TEST(RunOrderNeededServicesTest, ADependencyOnAParallelTargetNeedsTheServicesItListsAndDependsOn) {
+    const Project services = withService(withService(withService(projectWith({{"db", {}}, {"api", {}}, {"web", {}}, {"up", {"db"}}, {"test", {"up"}}}), "db"), "api"), "web");
+    const Project project = withParallel(services, "up", {"web", "api"});
+
+    EXPECT_EQ(neededAcross({project}, {"demo/test"}), (Names{"demo/api", "demo/db", "demo/web"}));
+    EXPECT_EQ(neededAcross({project}, {"demo/up"}), Names{"demo/db"});
+}
+
+TEST(RunOrderNeededServicesTest, AServiceThatAnotherServiceDependsOnIsNeeded) {
+    const Project project = withService(withService(projectWith({{"db", {}}, {"api", {"db"}}, {"test", {"api"}}}), "db"), "api");
+
+    EXPECT_EQ(neededAcross({project}, {"demo/test"}), (Names{"demo/api", "demo/db"}));
+    EXPECT_EQ(neededAcross({project}, {"demo/api"}), Names{"demo/db"});
+}
+
+TEST(RunOrderNeededServicesTest, AServiceInAnotherProjectIsNeededAndNotItsNamesake) {
+    const std::vector<Project> projects = {
+            withService(projectCalled("app", {{"serve", {}}, {"test", {"core/serve"}}}), "serve"),
+            withService(projectCalled("core", {{"serve", {}}}), "serve"),
+    };
+
+    EXPECT_EQ(neededAcross(projects, {"app/serve", "app/test"}), Names{"core/serve"});
+}
+
+TEST(RunOrderEndlessServiceTest, NoneInAnEmptyOrderOrWithoutServices) {
+    EXPECT_EQ(endlessAcross({servicesProject()}, {}), "none");
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/build", "demo/test"}), "none");
+}
+
+TEST(RunOrderEndlessServiceTest, AServiceBeforeAnotherServiceIsFound) {
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/api", "demo/web"}), "demo/api, then demo/web");
+}
+
+TEST(RunOrderEndlessServiceTest, AServiceBeforeAnOrdinaryTargetIsFound) {
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/api", "demo/test"}), "demo/api, then demo/test");
+}
+
+TEST(RunOrderEndlessServiceTest, AServiceThatComesLastIsNot) {
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/api"}), "none");
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/build", "demo/api"}), "none");
+}
+
+TEST(RunOrderEndlessServiceTest, AServiceThatTheRunNeedsIsNot) {
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/mail", "demo/seed"}), "none");
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/mail", "demo/test", "demo/seed"}), "none");
+}
+
+TEST(RunOrderEndlessServiceTest, TheNextTargetMayBeADependencyOfTheNamedOne) {
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/api", "demo/seed"}), "demo/api, then demo/mail");
+}
+
+TEST(RunOrderEndlessServiceTest, OfSeveralTheFirstServiceAndTheFirstTargetAfterItAreFound) {
+    EXPECT_EQ(endlessAcross({servicesProject()}, {"demo/build", "demo/web", "demo/test", "demo/api", "demo/seed"}), "demo/web, then demo/test");
+}
+
+TEST(RunOrderEndlessServiceTest, AParallelTargetAfterItIsNamedItself) {
+    const Project project = withParallel(withService(projectWith({{"api", {}}, {"a", {}}, {"b", {}}, {"check", {}}}), "api"), "check", {"a", "b"});
+
+    EXPECT_EQ(endlessAcross({project}, {"demo/api", "demo/check"}), "demo/api, then demo/check");
+}
+
+TEST(RunOrderEndlessServiceTest, AParallelTargetWithNothingLeftToRunIsPassedOver) {
+    const Project project = withParallel(withService(projectWith({{"api", {}}, {"test", {}}, {"dev", {}}}), "api"), "dev", {"api"});
+
+    EXPECT_EQ(endlessAcross({project}, {"demo/api", "demo/dev"}), "none");
+    EXPECT_EQ(endlessAcross({project}, {"demo/api", "demo/dev", "demo/test"}), "demo/api, then demo/test");
+}
+
+TEST(RunOrderEndlessServiceTest, AListedServiceNeverCounts) {
+    const Project project = withParallel(withService(projectWith({{"api", {}}, {"build", {}}, {"test", {}}, {"dev", {}}}), "api"), "dev", {"api", "build"});
+
+    EXPECT_EQ(endlessAcross({project}, {"demo/dev", "demo/test"}), "none");
+}
+
+TEST(RunOrderEndlessServiceTest, ServicesWithTheSameNameInTwoProjectsAreTwoServices) {
+    const std::vector<Project> projects = {
+            withService(projectCalled("app", {{"serve", {}}, {"test", {"core/serve"}}}), "serve"),
+            withService(projectCalled("core", {{"serve", {}}}), "serve"),
+    };
+
+    EXPECT_EQ(endlessAcross(projects, {"app/serve", "core/serve"}), "app/serve, then core/serve");
+    EXPECT_EQ(endlessAcross(projects, {"core/serve", "app/test"}), "none");
+    EXPECT_EQ(endlessAcross(projects, {"app/serve", "app/test"}), "app/serve, then core/serve");
 }
 
 }  // namespace

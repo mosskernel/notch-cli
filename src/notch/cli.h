@@ -11,8 +11,9 @@ namespace notch {
 constexpr int kExitOk = 0;
 
 // Exit code for `run` when a Step fails or cannot be started, also when --keep-going
-// let the run go on after it, or when the output of a Parallel Target or of a run with
-// --jobs can't be written. With --keep-going, also when notch's own lines can't be.
+// let the run go on after it, when a Service that the run needs fails, or when the
+// output of a Parallel Target, or of a run with --jobs or that needs a Service, can't be
+// written. With --keep-going, also when notch's own lines can't be.
 constexpr int kExitTargetFailed = 1;
 
 // Exit code for a command line notch does not understand, which includes a missing,
@@ -20,7 +21,8 @@ constexpr int kExitTargetFailed = 1;
 // Shell can't pass on, Target arguments for a Parallel Target, or a name that
 // selects no Target: a Target the Project lacks, a malformed qualified name, or,
 // with `run --all`, a Target that no Member has. Also for a name, of `run` or
-// `version`, whose Project the Workspace lacks.
+// `version`, whose Project the Workspace lacks, and for a `run` without --jobs in which
+// a Service would keep a later Target from ever starting.
 constexpr int kExitUsage = 2;
 
 // Exit code for any Project file or Workspace file problem. That includes no
@@ -51,10 +53,10 @@ constexpr int kExitWrite = 6;
 // a new Version that already exists. Nothing was written.
 constexpr int kExitReleaseRefused = 7;
 
-// Exit code for `run` when a Step was ended by an interrupt, or when Ctrl-C
-// stopped a Parallel Target or a run with --jobs, however its processes ended (128 +
-// SIGINT). With --keep-going, a Ctrl-C during any Step gives it, however the Step
-// ended, and also when a Target had failed before.
+// Exit code for `run` when a Step was ended by an interrupt, or when Ctrl-C stopped a
+// Parallel Target, or a run with --jobs or that needs a Service, however its
+// processes ended (128 + SIGINT). With --keep-going, a Ctrl-C during any Step gives
+// it, however the Step ended, and also when a Target had failed before.
 constexpr int kExitInterrupted = 130;
 
 // Runs the notch command line.
@@ -64,11 +66,11 @@ constexpr int kExitInterrupted = 130;
 // named by --file, or finds one by Discovery from
 // std::filesystem::current_path(). Returns the process exit code: kExitOk on
 // success, kExitUsage for a command line notch does not understand, a name that
-// selects no Target or Project, a Target argument the Shell can't pass on, or
-// Target arguments for a Parallel Target, and kExitProject when the Project file,
-// or a Workspace file the command needs, is missing, unreadable or invalid, when an
-// Input or Output is outside its Project where it can't be, or when Members share a Tag
-// pattern.
+// selects no Target or Project, a Target argument the Shell can't pass on,
+// Target arguments for a Parallel Target, or a run that a Service would keep from
+// going on, and kExitProject when the Project file, or a Workspace file the command
+// needs, is missing, unreadable or invalid, when an Input or Output is outside its
+// Project where it can't be, or when Members share a Tag pattern.
 //
 // The run subcommand runs Targets and their Dependencies, passing the arguments
 // after the first `--` to the last Step of the one Target named before it. A
@@ -90,15 +92,22 @@ constexpr int kExitInterrupted = 130;
 // arguments after '--' cannot be used with parallel target '<name>'", with the
 // name as given in args, and kExitUsage.
 //
+// A run needs a Service when a Target in the Run order depends on one. It then runs as
+// with --jobs 1 when --jobs isn't given: every Target has its name in front of its
+// output, and what depends on the Service starts once that is ready. A Service that ends
+// while it is needed, or isn't ready in time, has failed. The Services that still run are
+// stopped at the end of the run. runTargets in runner.h describes this.
+//
 // run also takes these options, anywhere before the first `--` and in any order with
 // --all and the names. Target arguments work with all of them. runTargets in runner.h
 // describes what they do.
 // - -j <n> or --jobs <n> runs up to <n> Targets at the same time, where a Parallel
-//   Target counts as one, each once its Dependencies have succeeded. The output of
-//   every Target then goes to out and err with its name in front, also with 1. <n> is
-//   a number from 1 to 1024 in decimal digits only, leading zeros allowed, or exactly
-//   `auto`: processorCount() of processor_count.h, at most 1024. The next argument is
-//   always the value, also when it looks like an option or a name.
+//   Target counts as one, each once its Dependencies have succeeded, or are ready when
+//   they are Services. The output of every Target then goes to out and err with its
+//   name in front, also with 1. <n> is a number from 1 to 1024 in decimal digits only,
+//   leading zeros allowed, or exactly `auto`: processorCount() of processor_count.h, at
+//   most 1024. The next argument is always the value, also when it looks like an option
+//   or a name.
 // - --keep-going goes on after a failure with every Target that doesn't depend on the
 //   failed one, and ends with a summary of what failed and what was skipped. The exit
 //   code is then kExitTargetFailed.
@@ -121,6 +130,12 @@ constexpr int kExitInterrupted = 130;
 // checked and any Workspace is loaded, run prints the problems that findOutsideEntries
 // in outside_entries.h finds in the inputs and outputs of the Targets in the Run order
 // to err, and returns kExitProject.
+//
+// After that, and also before anything runs, run without --jobs refuses a Run order in
+// which findEndlessService in runner.h finds a Service that would keep a later Target from
+// ever starting: "notch: service '<name>' keeps running, so '<next>' would never start: use
+// -j, or list both in 'parallel'", on one line and with the names as the run would show
+// them, and kExitUsage. <next> can be a Dependency that args doesn't name.
 //
 // The workspace subcommand takes no arguments and prints the Workspace.
 //

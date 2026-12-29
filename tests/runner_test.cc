@@ -1,8 +1,10 @@
 #include "notch/runner.h"
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 #include <cstddef>
@@ -22,12 +24,11 @@
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/qualified_name.h"
+#include "parallel_run_test_support.h"
 #include "test_support.h"
 
 namespace notch {
 namespace {
-
-using Names = std::vector<std::string>;
 
 // The whole content of file, or empty when it can't be read.
 std::string readFile(const std::filesystem::path &file) {
@@ -87,6 +88,12 @@ protected:
         for (const std::string &target : listed) {
             project_.targets[name].parallel.push_back(TargetReference{"", target});
         }
+    }
+
+    // Adds a Service with one Step.
+    void addService(const std::string &name, const std::string &step, const std::string &ready, const Names &depends_on = {}) {
+        addTarget(name, {step}, depends_on);
+        project_.targets[name].ready = ready;
     }
 
     // Gives the Target called name, which was added before, inputs and outputs.
@@ -898,6 +905,259 @@ TEST_F(RunnerTest, KeepGoingRemovesSharedFingerprintsBeforeASigquitEndsNotch) {
 }
 #endif
 
+// Services. Stopping one that goes on needs signals, as in parallel_run_test_support.h.
+#ifndef _WIN32
+
+// A Step of a Service that adds a line to <name>.runs and goes on until it is stopped.
+std::string serve(const std::string &name) {
+    return "echo x >> " + name + ".runs; " + kIdle;
+}
+
+// A ready check for serve that leaves <name>.ready once it passes.
+std::string whenServing(const std::string &name) {
+    return "test -f " + name + ".runs && touch " + name + ".ready";
+}
+
+// Makes file the stdin of the test process for as long as it lives.
+class ScopedStdin {
+public:
+    explicit ScopedStdin(const std::filesystem::path &file)
+        : previous_(dup(STDIN_FILENO)) {
+        const int opened = open(file.c_str(), O_RDONLY);
+        EXPECT_GE(opened, 0);
+        EXPECT_EQ(dup2(opened, STDIN_FILENO), STDIN_FILENO);
+        close(opened);
+    }
+
+    ScopedStdin(const ScopedStdin &) = delete;
+    ScopedStdin &operator=(const ScopedStdin &) = delete;
+
+    ~ScopedStdin() {
+        if (previous_ < 0) {
+            close(STDIN_FILENO);
+            return;
+        }
+
+        dup2(previous_, STDIN_FILENO);
+        close(previous_);
+    }
+
+private:
+    int previous_;  // negative when there was none
+};
+
+TEST_F(RunnerTest, AServiceAloneHasNotchsOwnStdinAndNoCheck) {
+    const std::filesystem::path input = root_.write("input.txt", "typed\n");
+    addTarget("build", {"true"});
+    addService("mail", "cat > got.txt", "touch checked.txt", {"build"});
+    const ScopedStdin redirected(input);
+
+    const int code = runNamed({"mail"});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_EQ(read("got.txt"), "typed\n");
+    EXPECT_EQ(log_.str(), "> build: true\n> mail: cat > got.txt\n");
+    EXPECT_FALSE(std::filesystem::exists(root_.path() / "checked.txt"));
+}
+
+TEST_F(RunnerTest, ARunThatNeedsAServiceStartsItWaitsForItAndPrefixesEveryTarget) {
+    const std::string mail = "echo up; " + serve("mail");
+    const std::string seed = "[ -f mail.ready ] && echo added";
+    addTarget("other", {"echo hello; echo note >&2"});
+    addService("mail", mail, whenServing("mail"));
+    addTarget("seed", {seed}, {"mail"});
+
+    for (const std::optional<std::size_t> jobs : {std::optional<std::size_t>(), std::optional<std::size_t>(1)}) {
+        options_.jobs = jobs;
+        out_.str("");
+        std::filesystem::remove(root_.path() / "mail.runs");
+        std::filesystem::remove(root_.path() / "mail.ready");
+
+        const std::string log = logOf({"other", "seed"});
+
+        EXPECT_EQ(out_.str(), "other | hello\nmail  | up\nseed  | added\n");
+        EXPECT_EQ(log, "> other: echo hello; echo note >&2\nother | note\n> mail: " + mail + "\n> seed: " + seed + "\n");
+    }
+}
+
+TEST_F(RunnerTest, WithoutJobsARunThatNeedsAServiceRunsOneOtherTargetAtATime) {
+    addService("mail", serve("mail"), whenServing("mail"));
+    addTarget("a", {whileRunning("a", kCountRunning + "; sleep 0.1")}, {"mail"});
+    addTarget("b", {whileRunning("b", kCountRunning + "; sleep 0.1")}, {"mail"});
+
+    logOf({"a", "b"});
+
+    EXPECT_EQ(read("counts.txt"), "1\n1\n");
+}
+
+TEST_F(RunnerTest, AReadyServiceLeavesEveryJobToOthers) {
+    options_.jobs = 2;
+    addService("mail", serve("mail"), whenServing("mail"));
+    addTarget("a", {"touch a.txt; " + waitFor("b.txt")}, {"mail"});
+    addTarget("b", {"touch b.txt; " + waitFor("a.txt")}, {"mail"});
+
+    logOf({"a", "b"});
+}
+
+TEST_F(RunnerTest, TargetsThatNeedTheSameServiceShareItAlsoWhenItIsNamed) {
+    addService("mail", serve("mail"), whenServing("mail"));
+    addTarget("seed", {"touch seed.txt"}, {"mail"});
+    addTarget("test", {"touch test.txt"}, {"mail"});
+
+    for (const std::optional<std::size_t> jobs : kEveryJobs) {
+        for (const Names &named : {Names{"seed", "test"}, Names{"mail", "seed", "test"}}) {
+            for (const std::string file : {"mail.runs", "seed.txt", "test.txt"}) {
+                std::filesystem::remove(root_.path() / file);
+            }
+            options_.jobs = jobs;
+
+            logOf(named);
+
+            EXPECT_EQ(read("mail.runs"), "x\n");
+            EXPECT_TRUE(std::filesystem::exists(root_.path() / "seed.txt"));
+            EXPECT_TRUE(std::filesystem::exists(root_.path() / "test.txt"));
+        }
+    }
+}
+
+TEST_F(RunnerTest, TheTargetArgumentsGoToTheNamedTargetAndNotToItsService) {
+    addService("mail", serve("mail"), whenServing("mail"));
+    addTarget("seed", {"echo"}, {"mail"});
+
+    logOf({"seed"}, {"--all"});
+
+    EXPECT_EQ(out_.str(), "seed | --all\n");
+    EXPECT_EQ(log_.str(), "> mail: " + serve("mail") + "\n> seed: echo --all\n");
+}
+
+TEST_F(RunnerTest, AServiceThatANeededServiceNeedsMayNotEnd) {
+    const std::string db = "touch db.txt; " + waitFor("seeding.txt");
+    addService("db", db, "test -f db.txt");
+    addService("mail", serve("mail"), whenServing("mail"), {"db"});
+    const std::string seed = "touch seeding.txt; " + kIdle;
+    addTarget("seed", {seed}, {"mail"});
+
+    const int code = runNamed({"seed"});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(log_.str(),
+              "> db: " + db + "\n> mail: " + serve("mail") + "\n> seed: " + seed +
+                      "\n"
+                      "notch: target 'db' failed: it ended while other targets need it\n"
+                      "notch: stopping 'mail', 'seed'\n");
+}
+
+TEST_F(RunnerTest, AListedTargetStartsOnceTheServiceBesideItIsReady) {
+    addService("bundler", serve("bundler"), whenServing("bundler"));
+    addTarget("server", {"[ -f bundler.ready ] && echo served"}, {"bundler"});
+
+    for (const Names &listed : {Names{"bundler", "server"}, Names{"server", "bundler"}}) {
+        std::filesystem::remove(root_.path() / "bundler.ready");
+        out_.str("");
+        addParallel("dev", listed);
+
+        logOf({"dev"});
+
+        EXPECT_EQ(out_.str(), "server  | served\n");
+    }
+}
+
+TEST_F(RunnerTest, AParallelTargetNeedsItsServiceWhileItsListRuns) {
+    const std::string mail = "touch mail.txt; " + waitFor("a.txt");
+    const std::string step = "touch a.txt; " + kIdle;
+    addService("mail", mail, "test -f mail.txt");
+    addTarget("a", {step});
+    addParallel("dev", {"a"}, {"mail"});
+
+    const int code = runNamed({"dev"});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(log_.str(),
+              "> mail: " + mail + "\n> a: " + step +
+                      "\n"
+                      "notch: target 'mail' failed: it ended while other targets need it\n"
+                      "notch: stopping 'a'\n");
+}
+
+TEST_F(RunnerTest, AParallelTargetWithNothingLeftToRunStillWaitsForItsService) {
+    addTarget("a", {"true"});
+    addService("mail", serve("mail"), whenServing("mail"));
+    addParallel("dev", {"a"}, {"mail"});
+
+    for (const std::optional<std::size_t> jobs : kEveryJobs) {
+        options_.jobs = jobs;
+        std::filesystem::remove(root_.path() / "mail.ready");
+
+        EXPECT_EQ(logOf({"a", "dev"}), "> a: true\n> mail: " + serve("mail") + "\n");
+        EXPECT_TRUE(std::filesystem::exists(root_.path() / "mail.ready"));
+    }
+}
+
+TEST_F(RunnerTest, KeepGoingSkipsWhatDependsOnAFailedServiceAndRunsTheRest) {
+    options_.keep_going = true;
+    addService("mail", "exit 3", "false");
+    addTarget("a", {"true"});
+    addTarget("seed", {"touch never.txt"}, {"mail"});
+    addTarget("report", {"touch never.txt"}, {"seed"});
+    addParallel("dev", {"a"}, {"mail"});
+    addTarget("other", {"touch other.txt"});
+
+    const int code = runNamed({"a", "report", "dev", "other"});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_TRUE(std::filesystem::exists(root_.path() / "other.txt"));
+    EXPECT_FALSE(std::filesystem::exists(root_.path() / "never.txt"));
+    EXPECT_EQ(log_.str(),
+              "> a: true\n"
+              "> mail: exit 3\n"
+              "notch: target 'mail' failed: step 1 exited with 3\n"
+              "> other: touch other.txt\n"
+              "notch: failed: 'mail'\n"
+              "notch: skipped: 'seed', 'report', 'dev'\n");
+}
+
+TEST_F(RunnerTest, KeepGoingDoesNotNameWhatRanBeforeItsServiceCrashedAsSkipped) {
+    options_.keep_going = true;
+    addService("mail", "touch mail.txt; " + waitFor("seeding.txt") + "; exit 3", "test -f mail.txt");
+    // Ends only after notch noticed that the Service crashed.
+    addTarget("seed", {"touch seeding.txt; " + waitFor("noticed.txt")}, {"mail"});
+    addTarget("after_seed", {"touch after_seed.txt"}, {"seed"});
+    addTarget("late", {"touch never.txt"}, {"after_seed", "mail"});
+    WatchedBuffer buffer;
+    buffer.whenShown({"notch: target 'mail' failed: step 1 exited with 3\n"}, [this] { root_.write("noticed.txt", ""); });
+    std::ostream log(&buffer);
+    const std::vector<QualifiedName> named = {{project_.name, "late"}};
+
+    const int code = runTargets({&project_, 1}, named, {}, options_, NameStyle::kPlain, findShell(), out_, log);
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_TRUE(std::filesystem::exists(root_.path() / "after_seed.txt"));
+    EXPECT_FALSE(std::filesystem::exists(root_.path() / "never.txt"));
+    EXPECT_TRUE(buffer.str().ends_with("\nnotch: failed: 'mail'\nnotch: skipped: 'late'\n")) << buffer.str();
+}
+
+TEST_F(RunnerTest, KeepGoingNamesAServiceThatNeverHadToStartAsSkipped) {
+    options_.keep_going = true;
+    addTarget("build", {"exit 2"});
+    addService("mail", serve("mail"), whenServing("mail"));
+    addTarget("seed", {"touch never.txt"}, {"build", "mail"});
+
+    for (const Names &named : {Names{"seed"}, Names{"build", "mail", "seed"}}) {
+        log_.str("");
+
+        const int code = runNamed(named);
+
+        EXPECT_EQ(code, kExitTargetFailed);
+        EXPECT_FALSE(std::filesystem::exists(root_.path() / "mail.runs"));
+        EXPECT_EQ(log_.str(),
+                  "> build: exit 2\n"
+                  "notch: target 'build' failed: step 1 exited with 2\n"
+                  "notch: failed: 'build'\n"
+                  "notch: skipped: 'mail', 'seed'\n");
+    }
+}
+#endif
+
 // Runs Targets of two Projects, app and core, each rooted in a TempDir of its
 // own, naming them as a run that uses the Workspace does.
 class RunnerAcrossProjectsTest : public ::testing::Test {
@@ -1085,6 +1345,41 @@ TEST_F(RunnerAcrossProjectsTest, UpToDateTargetsAndWarningsHaveQualifiedNames) {
     EXPECT_EQ(runNamed(named), kExitOk);
     EXPECT_EQ(log_.str(), "> core/build: true\n> app/build: true\n" + lint_lines);
 }
+
+#ifndef _WIN32
+TEST_F(RunnerAcrossProjectsTest, AServiceInAnotherProjectRunsThereWithQualifiedNames) {
+    Target mail{"mail", "", {"echo up; " + serve("mail")}, {}, {}, {}};
+    mail.ready = whenServing("mail");
+    addToCore(mail);
+    addToApp({"mail", "", {"touch never.txt"}, {}, {}, {}});
+    addToApp({"seed", "", {"echo added"}, {}, {}, {{"core", "mail"}}});
+
+    const int code = runNamed({{"app", "seed"}});
+
+    EXPECT_EQ(code, kExitOk);
+    EXPECT_TRUE(std::filesystem::exists(core_root_.path() / "mail.ready"));
+    EXPECT_FALSE(std::filesystem::exists(app_root_.path() / "never.txt"));
+    EXPECT_EQ(out_.str(), "core/mail | up\napp/seed  | added\n");
+    EXPECT_EQ(log_.str(), "> core/mail: " + mail.steps.front() + "\n> app/seed: echo added\n");
+}
+
+TEST_F(RunnerAcrossProjectsTest, KeepGoingNamesAFailedServiceInAnotherProject) {
+    options_.keep_going = true;
+    Target mail{"mail", "", {"true"}, {}, {}, {}};
+    mail.ready = "false";
+    addToCore(mail);
+    addToApp({"seed", "", {"touch never.txt"}, {}, {}, {{"core", "mail"}}});
+
+    const int code = runNamed({{"app", "seed"}});
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_EQ(log_.str(),
+              "> core/mail: true\n"
+              "notch: target 'core/mail' failed: it ended while other targets need it\n"
+              "notch: failed: 'core/mail'\n"
+              "notch: skipped: 'app/seed'\n");
+}
+#endif
 
 }  // namespace
 }  // namespace notch

@@ -46,7 +46,7 @@ doesn't follow it are skipped when versioning.
 
 ## Dependency
 
-A Target that must finish before another Target starts. A Target lists its Dependencies in
+A Target that must finish, or for a [Service](#service) be ready, before another Target starts. A Target lists its Dependencies in
 `depends_on`, by name, or by qualified name when they are in another Project of
 the Workspace.
 
@@ -87,9 +87,10 @@ with paths and patterns in `inputs`.
 
 ## Job
 
-One of the places in a run with `-j` where a Target can run. `-j 4` gives four. A
-Target, or a whole Parallel Target, takes a free Job when it starts and gives it back
-when it ends.
+One of the places in a run with `-j` where a Target can run. `-j 4` gives four. A run
+that needs a [Service](#service) has one when `-j` isn't given. A Target, or a whole
+Parallel Target, takes a free Job when it starts and gives it back when it ends. A Service
+that the run needs gives it back once it is ready.
 
 - **Avoid:** worker, slot, thread, a Target itself (a Target runs in a Job)
 - **In code:** `RunOptions::jobs` in `src/notch/runner.h`, `ParallelOptions::jobs` in
@@ -119,7 +120,8 @@ text that a Step prints.
 
 A Target that starts other Targets together, such as a backend and a frontend. It
 lists them in `parallel` and has no Steps of its own. The Targets it lists are not
-its Dependencies: they don't have to finish before it starts. With `-j`, other Targets
+its Dependencies: they don't have to finish before it starts. One of them may depend on
+another only when that is a Service. With `-j`, other Targets
 can run at the same time too, but only a Parallel Target runs several in one Job.
 
 - **Avoid:** group, composite target, concurrent target
@@ -183,12 +185,23 @@ The sequence in which one `notch run` places its Targets. Each named Target come
 after its Dependencies, which come depth-first in `depends_on` order. The named
 Targets come in the order given on the command line, and every Target appears
 at most once. The Targets that a Parallel Target lists share its place in the order,
-except those that already have an earlier one. Without `-j`, each place waits for the
-one before it. With `-j`, a place waits only for its Dependencies, and the Run order
-decides which of those that are ready goes first.
+except those that already have an earlier one. Each place waits for the
+one before it. With `-j`, or when the run needs a [Service](#service), a place waits only
+for its Dependencies and a free Job instead, and the Run order decides which of those that
+can start goes first.
 
 - **Avoid:** schedule, plan (a plan is a build document), pipeline
 - **In code:** `runOrder`, `RunStage` in `src/notch/runner.h`
+- **See also:** [Dependency](#dependency), [Job](#job), [Parallel Target](#parallel-target), [Target](#target)
+
+## Service
+
+A Target that keeps running while others depend on it, such as a server or a bundler in watch
+mode. Its ready check, the command in `ready`, tells when they can start. notch stops it
+at the end of the run. In a run where nothing depends on it, it is an ordinary Target.
+
+- **Avoid:** daemon, server (one kind of Service), background target, continuous target
+- **In code:** the `ready` key of `notch.toml`; `Target::ready` in `src/notch/project.h`
 - **See also:** [Dependency](#dependency), [Job](#job), [Parallel Target](#parallel-target), [Target](#target)
 
 ## Shell
@@ -233,7 +246,8 @@ the default is `v{version}`.
 
 A named task that a Project defines, such as `build`, `test` or `test:unit`.
 It runs one or more Steps, and it can have a description, a working folder,
-environment variables and Dependencies. A Parallel Target runs other Targets instead.
+environment variables and Dependencies. A Parallel Target runs other Targets instead, and a
+Service keeps running while others use it.
 
 - **Avoid:** task, script, job (a [Job](#job) is a place where a Target runs)
 - **In code:** `Target` in `src/notch/project.h`

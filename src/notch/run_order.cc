@@ -4,7 +4,9 @@
 #include "notch/runner.h"
 // clang-format on
 
+#include <algorithm>
 #include <cassert>
+#include <iterator>
 #include <optional>
 #include <set>
 #include <span>
@@ -25,6 +27,10 @@ QualifiedName resolve(const TargetReference &entry, const QualifiedName &owner) 
 // The Target called name, which must be in projects.
 const Target &targetNamed(std::span<const Project> projects, const QualifiedName &name) {
     return projectNamed(projects, name.project)->targets.at(name.target);
+}
+
+bool isService(std::span<const Project> projects, const QualifiedName &name) {
+    return !targetNamed(projects, name).ready.empty();
 }
 
 // The walk behind both functions, from one named Target to the next. The loaders
@@ -170,6 +176,44 @@ std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<cons
     }
 
     return order;
+}
+
+std::set<QualifiedName> neededServices(std::span<const Project> projects, std::span<const RunStage> order) {
+    std::set<QualifiedName> needed;
+    const auto add_services_of = [&](const QualifiedName &target) {
+        for (const QualifiedName &dependency : ownDependencies(projects, target)) {
+            if (isService(projects, dependency)) {
+                needed.insert(dependency);
+            }
+        }
+    };
+
+    for (const RunStage &stage : order) {
+        add_services_of(stage.target);
+        for (const QualifiedName &listed : stage.listed) {
+            add_services_of(listed);
+        }
+    }
+
+    return needed;
+}
+
+std::optional<EndlessService> findEndlessService(std::span<const Project> projects, std::span<const RunStage> order) {
+    const std::set<QualifiedName> needed = neededServices(projects, order);
+    const auto keeps_running = [&](const RunStage &stage) {
+        return isService(projects, stage.target) && !needed.contains(stage.target);
+    };
+    const auto has_something_to_run = [&](const RunStage &stage) {
+        return !stage.listed.empty() || targetNamed(projects, stage.target).parallel.empty();
+    };
+
+    const auto service = std::ranges::find_if(order, keeps_running);
+    if (service == order.end()) return std::nullopt;
+
+    const auto next = std::find_if(std::next(service), order.end(), has_something_to_run);
+    if (next == order.end()) return std::nullopt;
+
+    return EndlessService{service->target, next->target};
 }
 
 }  // namespace notch

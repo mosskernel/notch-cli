@@ -24,6 +24,7 @@ add_executable(notch_tests
     input_files_test.cc
     outside_entries_test.cc
     parallel_end_to_end_test.cc
+    parallel_run_services_test.cc
     parallel_run_test.cc
     prefixed_output_test.cc
     project_command_test.cc
@@ -35,12 +36,14 @@ add_executable(notch_tests
     process_support_test.cc
     processor_count_test.cc
     qualified_name_test.cc
+    ready_check_test.cc
     relationships_end_to_end_test.cc
     release_end_to_end_test.cc
     run_command_test.cc
     run_end_to_end_test.cc
     run_order_test.cc
     runner_test.cc
+    service_end_to_end_test.cc
     sha256_test.cc
     step_report_test.cc
     target_arguments_test.cc

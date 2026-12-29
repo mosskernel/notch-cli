@@ -70,6 +70,7 @@ add_library(notch_core STATIC
     src/notch/process_support.cc
     src/notch/processor_count.cc
     src/notch/qualified_name.cc
+    src/notch/ready_check.cc
     src/notch/run_order.cc
     src/notch/runner.cc
     src/notch/sha256.cc

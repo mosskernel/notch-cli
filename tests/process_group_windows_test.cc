@@ -144,12 +144,19 @@ struct Seen {
     std::vector<ProcessGroup::StepId> killed;
     std::size_t end_count = 0;
     int interrupts = 0;
+    int timed_out = 0;
     bool finished = false;  // next returned std::nullopt
 };
 
+// Whether any event was about Step id.
+bool sawStep(const Seen &seen, ProcessGroup::StepId id) {
+    return seen.out.contains(id) || seen.err.contains(id) || seen.ended.contains(id) ||
+           std::find(seen.killed.begin(), seen.killed.end(), id) != seen.killed.end();
+}
+
 // Handles one event.
-void see(ProcessGroup &group, Seen &seen) {
-    const std::optional<ProcessGroup::Event> event = group.next();
+void see(ProcessGroup &group, Seen &seen, std::optional<Clock::time_point> until = std::nullopt) {
+    const std::optional<ProcessGroup::Event> event = group.next(until);
     if (!event) {
         seen.finished = true;
     } else if (const auto *output = std::get_if<ProcessGroup::Output>(&*event)) {
@@ -163,6 +170,16 @@ void see(ProcessGroup &group, Seen &seen) {
         seen.killed.push_back(killed->id);
     } else if (std::holds_alternative<ProcessGroup::Interrupted>(*event)) {
         ++seen.interrupts;
+    } else if (std::holds_alternative<ProcessGroup::TimedOut>(*event)) {
+        ++seen.timed_out;
+    }
+}
+
+// Until next gives TimedOut for until.
+void seeUntilTimedOut(ProcessGroup &group, Seen &seen, Clock::time_point until) {
+    const int before = seen.timed_out;
+    while (seen.timed_out == before && !seen.finished) {
+        see(group, seen, until);
     }
 }
 
@@ -234,16 +251,43 @@ BOOL WINAPI goOn(DWORD type) {
 }
 
 // Holds the file argument as long as this process lives, so that a test can see when
-// it is gone, then writes "ready" and waits to be stopped.
-void stay(const std::string &argument) {
+// it is gone.
+void holdFile(const std::string &argument) {
     const HANDLE file = CreateFileW(toWide(argument).c_str(), GENERIC_WRITE, FILE_SHARE_DELETE, nullptr, CREATE_ALWAYS,
                                     FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         ExitProcess(91);
     }
+}
 
+// Holds the file argument, writes "ready" and waits to be stopped.
+void stay(const std::string &argument) {
+    holdFile(argument);
     writeAll(STD_OUTPUT_HANDLE, "ready");
     Sleep(kChildLife);
+}
+
+// Holds the file argument and never stops writing to both streams.
+void babble(const std::string &argument) {
+    holdFile(argument);
+    const std::string text(100, 'b');
+    const ULONGLONG give_up = GetTickCount64() + kChildLife;
+    while (GetTickCount64() < give_up) {
+        writeAll(STD_OUTPUT_HANDLE, text);
+        writeAll(STD_ERROR_HANDLE, text);
+    }
+}
+
+// Writes its process id as a line, waits for the file argument, writes "done" and exits
+// with what this returns.
+UINT awaitFile(const std::string &argument) {
+    writeAll(STD_OUTPUT_HANDLE, std::to_string(GetCurrentProcessId()) + "\n");
+    if (!waitFor([&] { return fileExists(toWide(argument)); })) {
+        return 98;
+    }
+
+    writeAll(STD_OUTPUT_HANDLE, "done");
+    return 4;
 }
 
 // Creates <argument>.txt and waits for the file of the other of "a" and "b".
@@ -276,6 +320,35 @@ HANDLE startGrandchild(const std::string &argument) {
     }
 
     return process;
+}
+
+// Acts as the Service mail, or as its ready check, which has the same env: that one has
+// "check" as its argument, and fails until the Service holds its file. The Service waits
+// for a check that failed before it does that, so at least two checks run.
+void serve(const std::string &argument) {
+    if (argument == "check") {
+        writeAll(STD_OUTPUT_HANDLE, "checked\n");
+        if (fileExists("mail")) return;
+
+        std::ofstream("refused").close();
+        ExitProcess(5);
+    }
+
+    SetConsoleCtrlHandler(endPolitely, TRUE);
+    if (!waitFor([] { return fileExists("refused"); })) {
+        ExitProcess(97);
+    }
+
+    holdFile(argument);
+    Sleep(kChildLife);
+}
+
+// Writes a line, and exits with 0 only while the Service mail runs.
+void seed() {
+    writeAll(STD_OUTPUT_HANDLE, "seeded\n");
+    if (!fileExists("mail")) {
+        ExitProcess(6);
+    }
 }
 
 // The drivers use a ProcessGroup of their own, in a process that a test can send a
@@ -329,6 +402,16 @@ UINT driveInterruptWhileStopping() {
     return seen.interrupts == 1 && seen.end_count == 1 && seen.killed.empty() ? 0 : 2;
 }
 
+// Gets a Ctrl-C while next waits until a moment that is far away.
+UINT driveInterruptWhileWaiting() {
+    ProcessGroup group(kLong);
+    Seen seen;
+    pressCtrlC();
+    see(group, seen, Clock::now() + kLong);
+
+    return seen.interrupts == 1 && seen.timed_out == 0 ? 0 : 1;
+}
+
 // Destroys a group that got a Ctrl-C which next never gave.
 UINT driveMissedInterrupt() {
     {
@@ -379,7 +462,7 @@ UINT driveWithoutConsole() {
     return seen.end_count == 1 && seen.killed.size() == 1 ? 0 : 1;
 }
 
-// Where a driver that runs listed Targets leaves what they and notch wrote, since it has
+// Where a driver that runs Targets leaves what they and notch wrote, since it has
 // no streams of its own.
 constexpr const char *kOutFile = "out.txt";
 constexpr const char *kLogFile = "log.txt";
@@ -462,12 +545,39 @@ UINT driveCtrlBreak() {
     return output.find("bye") != std::string::npos ? 0 : 1;
 }
 
+// Runs the Service mail, with "check" as its ready check, and the Target seed, which needs
+// it. The Step of each is its name, and mail and its check act as service. Leaves what the
+// run wrote in kOutFile and kLogFile, and returns its exit code.
+UINT driveService(const std::string &service, seconds ready_timeout) {
+    Target mail{"mail", "", {"mail"}, {}, as(service), {}};
+    mail.ready = "check";
+    mail.ready_timeout = ready_timeout;
+    const Target needing{"seed", "", {"seed"}, {}, as("seed"), {}};
+
+    const std::filesystem::path root = std::filesystem::current_path();
+    StageTarget needed_service{"mail", &mail, root};
+    needed_service.is_needed_service = true;
+    StageTarget dependent{"seed", &needing, root};
+    dependent.needs.push_back(&mail);
+    const std::vector<ParallelStage> stages = {ParallelStage{{needed_service}, {}}, ParallelStage{{dependent}, {&mail}}};
+
+    ParallelOptions options;
+    options.grace_period = kDriverGrace;
+    ReactingBuffer buffer("", nullptr);
+    std::ostream out(&buffer);
+    std::ofstream log(kLogFile, std::ios::binary);
+
+    AlwaysRun check;
+    return static_cast<UINT>(runParallel(stages, 4, options, check, childShell(), out, log).exit_code);
+}
+
 UINT drive(const std::string &driver) {
     // A process group of its own, as some test runners use, starts without Ctrl-C.
     SetConsoleCtrlHandler(nullptr, FALSE);
 
     if (driver == "interrupts") return driveInterrupts();
     if (driver == "interrupt-while-stopping") return driveInterruptWhileStopping();
+    if (driver == "interrupt-while-waiting") return driveInterruptWhileWaiting();
     if (driver == "missed-interrupt") return driveMissedInterrupt();
     if (driver == "interrupt-afterwards") return driveInterruptAfterwards();
     if (driver == "end-notch") return driveSuddenEnd(true);
@@ -476,6 +586,8 @@ UINT drive(const std::string &driver) {
     if (driver == "key-press-that-ended-a-step") return driveKeyPressThatEndedAStep();
     if (driver == "further-key-press") return driveFurtherKeyPress();
     if (driver == "ctrl-break") return driveCtrlBreak();
+    if (driver == "service") return driveService("service", kLong);
+    if (driver == "service-never-ready") return driveService("sleep", seconds(1));
 
     return 95;
 }
@@ -533,6 +645,14 @@ bool runAsChild() {
         // Not before the first Step can handle the request to stop.
         waitFor([] { return fileExists("first"); });
         ExitProcess(kControlCExit);
+    } else if (program == "babble") {
+        babble(argument);
+    } else if (program == "await") {
+        ExitProcess(awaitFile(argument));
+    } else if (program == "service") {
+        serve(argument);
+    } else if (program == "seed") {
+        seed();
     } else if (program == "leave") {
         // The grandchild keeps both pipes open.
         startGrandchild(argument);
@@ -591,7 +711,21 @@ protected:
         return waitFor([&] { return !fileExists(dir_.path() / name); });
     }
 
-    // What a driver that runs listed Targets left in its folder.
+    // Starts Step 0, which acts as "await", lets it end and waits until its process is
+    // gone. Its "done" and its end are then still to be given.
+    void startAndEndUnseen(ProcessGroup &group, Seen &seen) const {
+        ASSERT_EQ(group.start(childShell(), "go", dir_.path(), as("await")), 0U);
+        seeUntilOutput(group, seen, 0, "\n");
+
+        const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(std::stoul(seen.out[0])));
+        ASSERT_NE(process, nullptr);
+        dir_.write("go", "");
+        const DWORD waited = WaitForSingleObject(process, static_cast<DWORD>(milliseconds(kLong).count()));
+        CloseHandle(process);
+        ASSERT_EQ(waited, WAIT_OBJECT_0);
+    }
+
+    // What a driver that runs Targets left in its folder.
     std::string whatItLeft() const {
         std::string text = "files:";
         for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(dir_.path())) {
@@ -850,6 +984,305 @@ TEST_F(ProcessGroupWindowsTest, DestructorKillsWhatRuns) {
     EXPECT_TRUE(isGone("two"));
 }
 
+// Waiting until a moment.
+
+TEST_F(ProcessGroupWindowsTest, NextGivesTimedOutOnceTheMomentHasPassed) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("sleep"));
+    seeUntilOutput(group, seen, 0, "ready");
+
+    const Clock::time_point until = Clock::now() + kShort;
+    see(group, seen, until);
+
+    EXPECT_GE(Clock::now(), until);
+    EXPECT_EQ(seen.timed_out, 1);
+}
+
+TEST_F(ProcessGroupWindowsTest, AMomentInThePastGivesTimedOutEachTime) {
+    ProcessGroup group(kLong);
+    Seen seen;
+
+    see(group, seen, Clock::now());
+    see(group, seen, Clock::time_point::min());
+    see(group, seen, Clock::time_point::min());
+
+    EXPECT_EQ(seen.timed_out, 3);
+}
+
+TEST_F(ProcessGroupWindowsTest, AnEventComesBeforeAMomentThatIsFarAway) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "x", dir_.path(), as("streams"));
+
+    while (seen.end_count == 0 && seen.timed_out == 0) {
+        see(group, seen, Clock::time_point::max());
+    }
+
+    EXPECT_EQ(seen.out[0], "out x");
+    EXPECT_EQ(seen.timed_out, 0);
+}
+
+TEST_F(ProcessGroupWindowsTest, WhatHappenedBeforeAMomentInThePastIsLookedAtComesBeforeTimedOut) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    ASSERT_NO_FATAL_FAILURE(startAndEndUnseen(group, seen));
+
+    seeUntilTimedOut(group, seen, Clock::time_point::min());
+
+    EXPECT_TRUE(seen.out[0].ends_with("done")) << seen.out[0];
+    ASSERT_EQ(seen.end_count, 1U);
+    EXPECT_EQ(seen.ended.at(0).code, 4);
+}
+
+TEST_F(ProcessGroupWindowsTest, AStepThatNeverStopsWritingDoesNotHoldUpTimedOut) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("babble"));
+    seeUntilOutput(group, seen, 0, "b");
+
+    seeUntilTimedOut(group, seen, Clock::now());
+    seeUntilTimedOut(group, seen, Clock::now() + kShort);
+    seeUntilTimedOut(group, seen, Clock::time_point::min());
+
+    EXPECT_EQ(seen.timed_out, 3);
+    EXPECT_EQ(seen.end_count, 0U);
+}
+
+TEST_F(ProcessGroupWindowsTest, AnEarlierMomentDoesNotGiveAnEarlyTimedOut) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("babble"));
+    seeUntilOutput(group, seen, 0, "b");
+
+    for (int round = 0; round < 10; ++round) {
+        // Gives output, most of the time, and leaves its own moment behind.
+        see(group, seen, Clock::now());
+
+        const Clock::time_point until = Clock::now() + milliseconds(50);
+        seeUntilTimedOut(group, seen, until);
+        ASSERT_GE(Clock::now(), until);
+    }
+}
+
+TEST_F(ProcessGroupWindowsTest, ACallWithoutAMomentNeverGivesTimedOut) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("babble"));
+    seeUntilOutput(group, seen, 0, "b");
+
+    for (int round = 0; round < 10; ++round) {
+        see(group, seen, Clock::now());
+        const int before = seen.timed_out;
+        for (int call = 0; call < 5; ++call) {
+            see(group, seen);
+        }
+        ASSERT_EQ(seen.timed_out, before);
+    }
+}
+
+TEST_F(ProcessGroupWindowsTest, TimedOutComesWhileTheGroupIsStopping) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("stubborn"));
+    seeUntilOutput(group, seen, 0, "ready");
+    group.askToStop(StopRequest::kEnd);
+
+    seeUntilTimedOut(group, seen, Clock::now());
+    EXPECT_EQ(seen.timed_out, 1);
+    EXPECT_EQ(seen.end_count, 0U);
+
+    group.killAll();
+    seeAll(group, seen);
+    EXPECT_EQ(seen.end_count, 1U);
+    EXPECT_FALSE(group.next(Clock::now()).has_value());
+}
+
+TEST_F(ProcessGroupWindowsTest, TheGracePeriodEndsWhileNextWaitsForALaterMoment) {
+    ProcessGroup group(kShort);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("stubborn"));
+    seeUntilOutput(group, seen, 0, "ready");
+    group.askToStop(StopRequest::kEnd);
+
+    const Clock::time_point until = Clock::now() + kLong;
+    while (!seen.finished && seen.timed_out == 0) {
+        see(group, seen, until);
+    }
+
+    EXPECT_EQ(seen.timed_out, 0);
+    EXPECT_EQ(seen.killed, (std::vector<ProcessGroup::StepId>{0}));
+    EXPECT_EQ(seen.end_count, 1U);
+}
+
+TEST_F(ProcessGroupWindowsTest, CtrlCWhileWaitingUntilAMomentIsAnEvent) {
+    EXPECT_EQ(runDriver("interrupt-while-waiting", dir_.path()), 0U);
+}
+
+// Discarding a Step.
+
+TEST_F(ProcessGroupWindowsTest, DiscardKillsARunningStepAndNoOther) {
+    ProcessGroup group(kLong);
+    Seen before;
+    group.start(childShell(), "one", dir_.path(), as("hold", "stubborn"));
+    group.start(childShell(), "two", dir_.path(), as("polite"));
+    seeUntilOutput(group, before, 0, "ready");
+    seeUntilOutput(group, before, 1, "ready");
+
+    group.discard(0);
+
+    EXPECT_TRUE(isGone("one"));
+    EXPECT_TRUE(fileExists(dir_.path() / "two"));
+
+    Seen after;
+    seeUntilTimedOut(group, after, Clock::now());
+    const ProcessGroup::StepId next_id = group.start(childShell(), "x", dir_.path(), as("streams"));
+    seeUntilEnded(group, after, 1);
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, after);
+
+    EXPECT_FALSE(sawStep(after, 0));
+    EXPECT_EQ(next_id, 2U);
+    EXPECT_EQ(after.out[2], "out x");
+    EXPECT_TRUE(after.out[1].ends_with("bye"));
+    EXPECT_EQ(after.end_count, 2U);
+}
+
+TEST_F(ProcessGroupWindowsTest, DiscardKillsWhatAnEndedShellLeftBehind) {
+    ProcessGroup group(kLong);
+    Seen before;
+    group.start(childShell(), "alive", dir_.path(), as("leave", "stubborn"));
+    seeUntilEnded(group, before, 1);
+
+    group.discard(0);
+    group.discard(0);
+
+    EXPECT_TRUE(isGone("alive"));
+
+    Seen after;
+    seeUntilTimedOut(group, after, Clock::now());
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, after);
+    group.discard(0);
+
+    EXPECT_FALSE(sawStep(after, 0));
+    EXPECT_FALSE(group.next().has_value());
+}
+
+TEST_F(ProcessGroupWindowsTest, DiscardDropsTheEndThatWasNotGivenYet) {
+    ProcessGroup group(kLong);
+    Seen before;
+    ASSERT_NO_FATAL_FAILURE(startAndEndUnseen(group, before));
+
+    group.discard(0);
+
+    Seen after;
+    seeUntilTimedOut(group, after, Clock::now());
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, after);
+    EXPECT_FALSE(sawStep(after, 0));
+}
+
+TEST_F(ProcessGroupWindowsTest, DiscardDropsEventsThatWaitToBeGiven) {
+    ProcessGroup group(milliseconds(0));
+    Seen before;
+    group.start(childShell(), "one", dir_.path(), as("stubborn"));
+    group.start(childShell(), "two", dir_.path(), as("stubborn"));
+    seeUntilOutput(group, before, 0, "ready");
+    seeUntilOutput(group, before, 1, "ready");
+    group.askToStop(StopRequest::kEnd);
+
+    // Both are killed at once, so the Killed of the second one waits behind this one.
+    Seen after;
+    see(group, after);
+    ASSERT_EQ(after.killed, (std::vector<ProcessGroup::StepId>{0}));
+    group.discard(1);
+    seeAll(group, after);
+
+    EXPECT_FALSE(sawStep(after, 1));
+    EXPECT_EQ(after.end_count, 1U);
+    EXPECT_TRUE(isGone("two"));
+}
+
+TEST_F(ProcessGroupWindowsTest, DiscardWhileStoppingEndsTheWaitForThatStep) {
+    ProcessGroup group(kLong);
+    Seen before;
+    group.start(childShell(), "one", dir_.path(), as("stubborn"));
+    group.start(childShell(), "two", dir_.path(), as("polite"));
+    seeUntilOutput(group, before, 0, "ready");
+    seeUntilOutput(group, before, 1, "ready");
+
+    const Clock::time_point asked = Clock::now();
+    group.askToStop(StopRequest::kEnd);
+    group.discard(0);
+    Seen after;
+    seeAll(group, after);
+
+    EXPECT_LT(Clock::now() - asked, kLong);
+    EXPECT_FALSE(sawStep(after, 0));
+    EXPECT_EQ(after.end_count, 1U);
+    EXPECT_TRUE(after.killed.empty());
+    EXPECT_TRUE(isGone("one"));
+}
+
+TEST_F(ProcessGroupWindowsTest, AGroupCanBeDestroyedRightAfterADiscard) {
+    {
+        ProcessGroup group(kLong);
+        Seen seen;
+        group.start(childShell(), "one", dir_.path(), as("babble"));
+        group.start(childShell(), "two", dir_.path(), as("stubborn"));
+        seeUntilOutput(group, seen, 0, "b");
+        seeUntilOutput(group, seen, 1, "ready");
+
+        group.discard(0);
+        group.discard(1);
+    }
+
+    EXPECT_TRUE(isGone("one"));
+    EXPECT_TRUE(isGone("two"));
+}
+
+TEST_F(ProcessGroupWindowsTest, DiscardedStepsLeaveNoHandlesBehindWhileAnotherRuns) {
+    const auto handleCount = [] {
+        DWORD count = 0;
+        GetProcessHandleCount(GetCurrentProcess(), &count);
+        return count;
+    };
+    ProcessGroup group(kLong);
+    Seen seen;
+    group.start(childShell(), "alive", dir_.path(), as("polite"));
+    seeUntilOutput(group, seen, 0, "ready");
+    const auto run = [&] {
+        const ProcessGroup::StepId id = group.start(childShell(), "x", dir_.path(), as("streams"));
+        // Half of them while they may still run.
+        if (id % 2 == 0) {
+            seeUntilEnded(group, seen, seen.end_count + 1);
+        }
+        group.discard(id);
+    };
+
+    // The first ones also start the threads that Windows waits with.
+    run();
+    run();
+    seeUntilTimedOut(group, seen, Clock::now());
+    const DWORD before = handleCount();
+    for (int round = 0; round < 100; ++round) {
+        run();
+    }
+
+    // One left behind each round would give 100. The last ones may take a moment to end.
+    EXPECT_TRUE(waitFor([&] {
+        seeUntilTimedOut(group, seen, Clock::now());
+        return handleCount() < before + 15;
+    })) << before
+        << " handles before, " << handleCount() << " after";
+    EXPECT_TRUE(fileExists(dir_.path() / "alive"));
+
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, seen);
+    EXPECT_TRUE(seen.out[0].ends_with("bye"));
+}
+
 TEST_F(ProcessGroupWindowsTest, GroupsLeaveNoHandlesBehind) {
     const auto run = [&] {
         ProcessGroup group(kLong);
@@ -940,6 +1373,33 @@ TEST_F(ProcessGroupWindowsTest, AFurtherKeyPressKillsAtOnce) {
 
 TEST_F(ProcessGroupWindowsTest, OneCtrlBreakLetsTheStepsStopByThemselves) {
     EXPECT_EQ(runDriver("ctrl-break", dir_.path()), 0U) << whatItLeft();
+}
+
+// A whole run with a Service that another Target needs.
+
+TEST_F(ProcessGroupWindowsTest, WhatNeedsAServiceRunsOnceItIsReadyAndThenTheServiceIsStopped) {
+    EXPECT_EQ(runDriver("service", dir_.path()), static_cast<DWORD>(kExitOk)) << whatItLeft();
+
+    // The Service only says "bye" when it is asked to stop. A kill would be in the log.
+    EXPECT_EQ(contentOf(dir_.path() / kOutFile), "seed | seeded\nmail | bye\n");
+    EXPECT_EQ(contentOf(dir_.path() / kLogFile), "> mail: mail\n> seed: seed\n");
+    EXPECT_TRUE(isGone("mail"));
+}
+
+TEST_F(ProcessGroupWindowsTest, AServiceThatIsNeverReadyFailsAndIsStoppedWithItsCheck) {
+    EXPECT_EQ(runDriver("service-never-ready", dir_.path()), static_cast<DWORD>(kExitTargetFailed)) << whatItLeft();
+
+    // The check hangs, so it is the first one, however slowly it started. Whether it wrote
+    // something by then, which would come next, depends on that.
+    const std::string log = contentOf(dir_.path() / kLogFile);
+    EXPECT_TRUE(log.starts_with(
+            "> mail: mail\n"
+            "notch: target 'mail' failed: not ready after 1 seconds\n"
+            "notch: the last ready check of 'mail' was still running\n"))
+            << log;
+    EXPECT_EQ(log.find("> seed"), std::string::npos) << log;
+    EXPECT_TRUE(isGone("mail"));
+    EXPECT_TRUE(isGone("check"));
 }
 
 // The Shells that notch really uses.
