@@ -202,6 +202,47 @@ void seeAll(ProcessGroup &group, Seen &seen) {
     }
 }
 
+// How many handles this process has open.
+DWORD openHandles() {
+    DWORD count = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &count);
+    return count;
+}
+
+// How many handles more than before still count as none left behind, since Windows opens
+// some of its own, such as for the threads that it waits with.
+constexpr DWORD kHandleMargin = 15;
+
+// Calls next until no more handles are open than before. That can take a moment, since a
+// job may become empty just after its Shell ended. Returns whether it came to that.
+bool handlesGoBackTo(ProcessGroup &group, Seen &seen, DWORD before) {
+    return waitFor([&] {
+        seeUntilTimedOut(group, seen, Clock::now());
+        return openHandles() < before + kHandleMargin;
+    });
+}
+
+// How many Steps runFreedSteps starts.
+constexpr std::size_t kFreedSteps = 12;
+
+// Runs kFreedSteps short Steps in cwd, one after another, and calls next until the group
+// has freed them. Returns whether it did.
+bool runFreedSteps(ProcessGroup &group, Seen &seen, const std::filesystem::path &cwd) {
+    DWORD before = 0;
+    for (std::size_t count = 0; count < kFreedSteps; ++count) {
+        // The first ones also start the threads that Windows waits with. The ones after
+        // them would leave at least three handles each: a job, a process and a stdin.
+        if (count == 2) {
+            seeUntilTimedOut(group, seen, Clock::now());
+            before = openHandles();
+        }
+        group.start(childShell(), "x", cwd, as("streams"));
+        seeUntilEnded(group, seen, seen.end_count + 1);
+    }
+
+    return handlesGoBackTo(group, seen, before);
+}
+
 // Starts this executable as program, with flags for CreateProcessW, and the current
 // folder and environment of this process. Returns its process handle, or nullptr.
 HANDLE startSelf(const std::string &program, const std::string &argument, DWORD flags, bool inherit) {
@@ -322,6 +363,23 @@ HANDLE startGrandchild(const std::string &argument) {
     return process;
 }
 
+// Holds the file argument until the file "release" is there. Never writes.
+void stayUntilReleased(const std::string &argument) {
+    holdFile(argument);
+    const ULONGLONG give_up = GetTickCount64() + kChildLife;
+    while (!fileExists("release") && GetTickCount64() < give_up) {
+        Sleep(5);
+    }
+}
+
+// Starts the grandchild without this process's streams, and waits until it is there.
+void startGrandchildWithoutStreams(const std::string &argument) {
+    const HANDLE process = startSelf(variable(kGrandchildVariable), argument, 0, false);
+    if (process == nullptr || !waitFor([&] { return fileExists(toWide(argument)); })) {
+        ExitProcess(88);
+    }
+}
+
 // Acts as the Service mail, or as its ready check, which has the same env: that one has
 // "check" as its argument, and fails until the Service holds its file. The Service waits
 // for a check that failed before it does that, so at least two checks run.
@@ -382,6 +440,35 @@ UINT driveInterrupts() {
     group.killAll();
     seeAll(group, seen);
     return seen.interrupts == 3 && seen.killed.empty() ? 0 : 3;
+}
+
+// Gets two Ctrl-C after Steps were freed, asks the others to stop on the first one and
+// kills them on the second one.
+UINT driveInterruptsAfterFreedSteps() {
+    ProcessGroup group(kLong);
+    Seen seen;
+    const ProcessGroup::StepId first = group.start(childShell(), "one", {}, as("stubborn"));
+    if (!runFreedSteps(group, seen, {})) return 1;
+
+    const ProcessGroup::StepId last = group.start(childShell(), "two", {}, as("stubborn"));
+    seeUntilOutput(group, seen, first, "ready");
+    seeUntilOutput(group, seen, last, "ready");
+
+    pressCtrlC();
+    while (seen.interrupts < 1 && seen.end_count == kFreedSteps) {
+        see(group, seen);
+    }
+    group.askToStop(StopRequest::kInterrupt);
+
+    pressCtrlC();
+    while (seen.interrupts < 2 && seen.end_count == kFreedSteps) {
+        see(group, seen);
+    }
+    if (seen.end_count != kFreedSteps) return 2;
+
+    group.killAll();
+    seeAll(group, seen);
+    return seen.interrupts == 2 && seen.end_count == kFreedSteps + 2 && seen.killed.empty() ? 0 : 3;
 }
 
 // Gets a Ctrl-C while the group is stopping, and kills on it.
@@ -576,6 +663,7 @@ UINT drive(const std::string &driver) {
     SetConsoleCtrlHandler(nullptr, FALSE);
 
     if (driver == "interrupts") return driveInterrupts();
+    if (driver == "interrupts-after-freed-steps") return driveInterruptsAfterFreedSteps();
     if (driver == "interrupt-while-stopping") return driveInterruptWhileStopping();
     if (driver == "interrupt-while-waiting") return driveInterruptWhileWaiting();
     if (driver == "missed-interrupt") return driveMissedInterrupt();
@@ -659,6 +747,10 @@ bool runAsChild() {
         writeAll(STD_OUTPUT_HANDLE, std::string(kFloodSize, 'o') + "last");
     } else if (program == "hold") {
         WaitForSingleObject(startGrandchild(argument), kChildLife);
+    } else if (program == "leave-without-streams") {
+        startGrandchildWithoutStreams(argument);
+    } else if (program == "until-released") {
+        stayUntilReleased(argument);
     } else if (program == "drive") {
         ExitProcess(drive(argument));
     } else {
@@ -723,6 +815,30 @@ protected:
         const DWORD waited = WaitForSingleObject(process, static_cast<DWORD>(milliseconds(kLong).count()));
         CloseHandle(process);
         ASSERT_EQ(waited, WAIT_OBJECT_0);
+    }
+
+    // Checks that 110 Steps, which act as program and of which at_a_time run at the same
+    // time, leave no more handles behind than the first 10 of them.
+    void expectNoHandlesLeftBehind(const std::string &program, std::size_t at_a_time) const {
+        ProcessGroup group(kLong);
+        Seen seen;
+        const auto run = [&](std::size_t count) {
+            for (std::size_t started = 0; started < count; started += at_a_time) {
+                for (std::size_t index = 0; index < at_a_time; ++index) {
+                    group.start(childShell(), "x", dir_.path(), as(program));
+                }
+                seeUntilEnded(group, seen, seen.end_count + at_a_time);
+            }
+        };
+
+        // These also start the threads that Windows waits with.
+        run(10);
+        seeUntilTimedOut(group, seen, Clock::now());
+        const DWORD before = openHandles();
+        run(100);
+
+        EXPECT_TRUE(handlesGoBackTo(group, seen, before)) << before << " handles before, " << openHandles() << " after";
+        EXPECT_EQ(seen.end_count, 110U);
     }
 
     // What a driver that runs Targets left in its folder.
@@ -1281,6 +1397,174 @@ TEST_F(ProcessGroupWindowsTest, DiscardedStepsLeaveNoHandlesBehindWhileAnotherRu
     group.askToStop(StopRequest::kEnd);
     seeAll(group, seen);
     EXPECT_TRUE(seen.out[0].ends_with("bye"));
+}
+
+// Freeing the Steps of which nothing is left.
+
+TEST_F(ProcessGroupWindowsTest, StepsThatRanOneAfterAnotherLeaveNoHandlesBehind) {
+    expectNoHandlesLeftBehind("bytes", 1);
+}
+
+TEST_F(ProcessGroupWindowsTest, StepsThatRanAtTheSameTimeLeaveNoHandlesBehind) {
+    expectNoHandlesLeftBehind("bytes", 10);
+}
+
+TEST_F(ProcessGroupWindowsTest, StepsThatFailedLeaveNoHandlesBehind) {
+    expectNoHandlesLeftBehind("streams", 1);
+}
+
+TEST_F(ProcessGroupWindowsTest, OutputOfAStepThatIsFreedIsCompleteAtItsEnd) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    ASSERT_TRUE(runFreedSteps(group, seen, dir_.path()));
+    const DWORD before = openHandles();
+
+    // Not EXPECT_EQ, which would print megabytes on failure.
+    for (int round = 0; round < 10; ++round) {
+        const ProcessGroup::StepId id = group.start(childShell(), "x", dir_.path(), as("flood"));
+        seeUntilEnded(group, seen, seen.end_count + 1);
+        EXPECT_TRUE(seen.out[id] == std::string(kFloodSize, 'o')) << seen.out[id].size() << " bytes";
+        EXPECT_TRUE(seen.err[id] == std::string(kFloodSize, 'e')) << seen.err[id].size() << " bytes";
+    }
+
+    EXPECT_TRUE(handlesGoBackTo(group, seen, before)) << before << " handles before, " << openHandles() << " after";
+}
+
+TEST_F(ProcessGroupWindowsTest, WhatAnEndedShellLeftBehindOutlives100LaterSteps) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    const ProcessGroup::StepId writing = group.start(childShell(), "writing", dir_.path(), as("leave", "polite"));
+    // Only its job tells that something of this one is left, since its pipes are closed.
+    group.start(childShell(), "silent", dir_.path(), as("leave-without-streams", "until-released"));
+    seeUntilOutput(group, seen, writing, "ready");
+    seeUntilEnded(group, seen, 2);
+
+    for (int round = 0; round < 10; ++round) {
+        for (int index = 0; index < 10; ++index) {
+            group.start(childShell(), "x", dir_.path(), as("streams"));
+        }
+        seeUntilEnded(group, seen, seen.end_count + 10);
+    }
+
+    EXPECT_TRUE(fileExists(dir_.path() / "writing"));
+    EXPECT_TRUE(fileExists(dir_.path() / "silent"));
+
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, seen);
+
+    EXPECT_TRUE(seen.out[writing].ends_with("bye"));
+    EXPECT_EQ(seen.end_count, 102U);
+    EXPECT_TRUE(seen.killed.empty());
+    EXPECT_TRUE(isGone("writing"));
+    EXPECT_TRUE(isGone("silent"));
+}
+
+TEST_F(ProcessGroupWindowsTest, StepsAreFreedOnceWhatTheyLeftBehindEnds) {
+    constexpr std::size_t kSteps = 20;
+    ProcessGroup group(kLong);
+    Seen seen;
+    ASSERT_TRUE(runFreedSteps(group, seen, dir_.path()));
+    const DWORD before = openHandles();
+
+    for (std::size_t index = 0; index < kSteps; ++index) {
+        group.start(childShell(), "left" + std::to_string(index), dir_.path(), as("leave", "until-released"));
+    }
+    seeUntilEnded(group, seen, kFreedSteps + kSteps);
+    EXPECT_GE(openHandles(), before + kHandleMargin);
+    dir_.write("release", "");
+
+    EXPECT_TRUE(handlesGoBackTo(group, seen, before)) << before << " handles before, " << openHandles() << " after";
+}
+
+TEST_F(ProcessGroupWindowsTest, StopAfterFreedStepsReachesThoseThatRun) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    const ProcessGroup::StepId first = group.start(childShell(), "one", dir_.path(), as("polite"));
+    ASSERT_TRUE(runFreedSteps(group, seen, dir_.path()));
+    const ProcessGroup::StepId last = group.start(childShell(), "two", dir_.path(), as("polite"));
+    seeUntilOutput(group, seen, first, "ready");
+    seeUntilOutput(group, seen, last, "ready");
+
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, seen);
+
+    EXPECT_EQ(seen.out[first], "readybye");
+    EXPECT_EQ(seen.out[last], "readybye");
+    EXPECT_EQ(seen.end_count, kFreedSteps + 2);
+    EXPECT_TRUE(seen.killed.empty());
+}
+
+TEST_F(ProcessGroupWindowsTest, GracePeriodAfterFreedStepsKillsOnlyThoseThatRun) {
+    ProcessGroup group(kShort);
+    Seen seen;
+    const ProcessGroup::StepId first = group.start(childShell(), "one", dir_.path(), as("stubborn"));
+    ASSERT_TRUE(runFreedSteps(group, seen, dir_.path()));
+    const ProcessGroup::StepId last = group.start(childShell(), "two", dir_.path(), as("stubborn"));
+    seeUntilOutput(group, seen, first, "ready");
+    seeUntilOutput(group, seen, last, "ready");
+
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, seen);
+
+    EXPECT_EQ(seen.killed, (std::vector<ProcessGroup::StepId>{first, last}));
+    EXPECT_EQ(seen.end_count, kFreedSteps + 2);
+    EXPECT_TRUE(isGone("one"));
+    EXPECT_TRUE(isGone("two"));
+}
+
+TEST_F(ProcessGroupWindowsTest, KillAllAfterFreedStepsKillsThoseThatRun) {
+    ProcessGroup group(kLong);
+    Seen seen;
+    const ProcessGroup::StepId first = group.start(childShell(), "one", dir_.path(), as("stubborn"));
+    ASSERT_TRUE(runFreedSteps(group, seen, dir_.path()));
+    seeUntilOutput(group, seen, first, "ready");
+
+    group.killAll();
+    seeAll(group, seen);
+
+    EXPECT_EQ(seen.end_count, kFreedSteps + 1);
+    EXPECT_TRUE(seen.killed.empty());
+    EXPECT_TRUE(isGone("one"));
+}
+
+TEST_F(ProcessGroupWindowsTest, DestructorAfterFreedStepsKillsWhatRuns) {
+    {
+        ProcessGroup group(kLong);
+        Seen seen;
+        const ProcessGroup::StepId first = group.start(childShell(), "one", dir_.path(), as("stubborn"));
+        ASSERT_TRUE(runFreedSteps(group, seen, dir_.path()));
+        seeUntilOutput(group, seen, first, "ready");
+    }
+
+    EXPECT_TRUE(isGone("one"));
+}
+
+TEST_F(ProcessGroupWindowsTest, CtrlCTwiceAfterFreedStepsStopsAndKillsThoseThatRun) {
+    EXPECT_EQ(runDriver("interrupts-after-freed-steps", dir_.path()), 0U);
+    EXPECT_TRUE(isGone("one"));
+    EXPECT_TRUE(isGone("two"));
+}
+
+TEST_F(ProcessGroupWindowsTest, DiscardOfAFreedStepDoesNothing) {
+    ProcessGroup group(kLong);
+    Seen before;
+    ASSERT_TRUE(runFreedSteps(group, before, dir_.path()));
+
+    for (ProcessGroup::StepId id = 0; id < kFreedSteps; ++id) {
+        group.discard(id);
+    }
+    Seen after;
+    seeUntilTimedOut(group, after, Clock::now());
+    const ProcessGroup::StepId next_id = group.start(childShell(), "y", dir_.path(), as("streams"));
+    seeUntilEnded(group, after, 1);
+    group.askToStop(StopRequest::kEnd);
+    seeAll(group, after);
+
+    EXPECT_EQ(next_id, kFreedSteps);
+    EXPECT_EQ(after.out[next_id], "out y");
+    EXPECT_EQ(after.end_count, 1U);
+    EXPECT_FALSE(sawStep(after, 0));
+    EXPECT_FALSE(sawStep(after, kFreedSteps - 1));
 }
 
 TEST_F(ProcessGroupWindowsTest, GroupsLeaveNoHandlesBehind) {
