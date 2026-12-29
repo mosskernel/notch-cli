@@ -18,6 +18,7 @@
 #include <iterator>
 #include <map>
 #include <ostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -96,6 +97,23 @@ private:
     bool broken_ = false;
 };
 
+// Also writes a line to the log for every finish: "(succeeded <name>)" or "(failed <name>)",
+// so that the log shows what came before it.
+class WritingCheck : public RecordingCheck {
+public:
+    WritingCheck(std::set<std::string> up_to_date, std::ostream &log)
+        : RecordingCheck(std::move(up_to_date), log), log_(log) {}
+
+    void finish(const Target &target, bool succeeded) override {
+        RecordingCheck::finish(target, succeeded);
+        log_ << '(' << calls().back() << ")\n"
+             << std::flush;
+    }
+
+private:
+    std::ostream &log_;
+};
+
 // The names of the Targets in a stage, and of those that it waits for.
 struct StageNames {
     std::vector<std::string> targets;
@@ -153,6 +171,13 @@ protected:
     // called args_target.
     ParallelResult runStages(const std::vector<StageNames> &names, const ParallelOptions &options,
                              const std::string &args_target = "", const std::vector<std::string> &args = {}) {
+        AlwaysRun check;
+        return runStagesWith(check, names, options, args_target, args);
+    }
+
+    // Like runStages, with check.
+    ParallelResult runStagesWith(TargetCheck &check, const std::vector<StageNames> &names, const ParallelOptions &options,
+                                 const std::string &args_target = "", const std::vector<std::string> &args = {}) {
         std::vector<ParallelStage> stages;
         std::size_t width = 0;
         for (const StageNames &stage_names : names) {
@@ -169,7 +194,6 @@ protected:
             }
         }
 
-        AlwaysRun check;
         return runParallel(stages, width, options, check, findShell(), out_, log_);
     }
 
@@ -633,6 +657,174 @@ TEST_F(ParallelRunTest, KeepGoingEndsWhenAFailureLineCannotBeWritten) {
     EXPECT_EQ(result.exit_code, kExitTargetFailed);
     EXPECT_TRUE(result.failed.empty());
     EXPECT_FALSE(exists("b.txt"));
+}
+
+TEST_F(ParallelRunTest, WhenEverythingIsUpToDateNothingRunsAndTheLinesAreInStageOrder) {
+    for (const std::string name : {"d", "b", "c", "a"}) {
+        addTarget(name, {"touch ran.txt"});
+    }
+
+    for (const std::size_t jobs : std::vector<std::size_t>{1, 4}) {
+        log_buffer_.str("");
+        RecordingCheck check({"a", "b", "c", "d"}, log_);
+
+        const ParallelResult result = runStagesWith(check, {{{"d"}}, {{"b", "c"}, {"d"}}, {{"a"}, {"b", "c"}}}, withJobs(jobs));
+
+        EXPECT_EQ(result.exit_code, kExitOk);
+        EXPECT_EQ(log_buffer_.str(), "> d: up to date\n> b: up to date\n> c: up to date\n> a: up to date\n");
+        EXPECT_EQ(check.calls(), (Names{"begin d", "begin b", "begin c", "begin a"}));
+        EXPECT_FALSE(exists("ran.txt"));
+    }
+}
+
+TEST_F(ParallelRunTest, ATargetFinishesAfterItsLastStepAndBeforeWhatWaitsForItBegins) {
+    addTarget("a", {"echo one", "echo two"});
+    addTarget("b", {"true"});
+    WritingCheck check({}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a"}}, {{"b"}, {"a"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(check.calls(), (Names{"begin a", "succeeded a", "begin b", "succeeded b"}));
+    EXPECT_EQ(log_buffer_.str(), "> a: echo one\n> a: echo two\n(succeeded a)\n> b: true\n(succeeded b)\n");
+}
+
+TEST_F(ParallelRunTest, AllTargetsOfAStageBeginBeforeTheOnesThatRunStart) {
+    addTarget("a", {"touch a.txt"});
+    addTarget("b", {"touch b.txt"});
+    addTarget("c", {"touch c.txt; " + waitFor("e.txt")});
+    addTarget("d", {"touch d.txt"});
+    addTarget("e", {"touch e.txt; " + waitFor("c.txt")});
+    RecordingCheck check({"a", "b", "d"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a", "c", "b", "e", "d"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(echoedNames(), (Names{"a", "b", "d", "c", "e"}));
+    ASSERT_EQ(check.calls().size(), 7U);
+    const Names begun(check.calls().begin(), check.calls().begin() + 5);
+    EXPECT_EQ(begun, (Names{"begin a", "begin c", "begin b", "begin e", "begin d"}));
+    EXPECT_FALSE(exists("a.txt"));
+    EXPECT_FALSE(exists("b.txt"));
+    EXPECT_FALSE(exists("d.txt"));
+}
+
+TEST_F(ParallelRunTest, AnUpToDateStageTakesNoJob) {
+    addTarget("a", {"touch a.txt; " + waitFor("c.txt")});
+    addTarget("b", {"false"});
+    addTarget("c", {"touch c.txt; " + waitFor("a.txt")});
+    RecordingCheck check({"b"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a"}}, {{"b"}}, {{"c"}, {"b"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitOk) << log();
+    EXPECT_EQ(echoedNames(), (Names{"a", "b", "c"}));
+}
+
+TEST_F(ParallelRunTest, AStageBeginsOnlyWhenAJobIsFree) {
+    addTarget("a", {"true"});
+    addTarget("b", {"true"});
+    RecordingCheck check({"b"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a"}}, {{"b"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(check.calls(), (Names{"begin a", "succeeded a", "begin b"}));
+}
+
+TEST_F(ParallelRunTest, AStageWithAnUpToDateTargetKeepsItsJobUntilTheOthersEnded) {
+    addTarget("a", {"false"});
+    addTarget("b", {"sleep 0.2; touch b.done"});
+    addTarget("c", {"[ -f b.done ]"});
+    RecordingCheck check({"a"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a", "b"}}, {{"c"}, {"a"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitOk) << log();
+    EXPECT_EQ(check.calls(), (Names{"begin a", "begin b", "succeeded b", "begin c", "succeeded c"}));
+}
+
+TEST_F(ParallelRunTest, WhatWaitsForAnUpToDateTargetStartsWhileTheOthersOfItsStageRun) {
+    addTarget("a", {"false"});
+    addTarget("b", {waitFor("c.txt")});
+    addTarget("c", {"touch c.txt"});
+    RecordingCheck check({"a"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a", "b"}}, {{"c"}, {"a"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitOk) << log();
+}
+
+TEST_F(ParallelRunTest, ATargetThatCannotStartFinishesAfterTheStoppingLineWhichLeavesOutUpToDateTargets) {
+    addTarget("a", {"true"}, "missing");
+    addTarget("b", {"touch b.txt"});
+    addTarget("c", {"touch c.txt"});
+    addTarget("later", {"true"});
+    WritingCheck check({"b"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a", "b", "c"}}, {{"later"}}}, withJobs(4));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(check.calls(), (Names{"begin a", "begin b", "begin c", "failed a", "failed c"}));
+    EXPECT_TRUE(log().ends_with("\nnotch: stopping 'c'\n(failed a)\n(failed c)\n")) << log();
+    EXPECT_FALSE(exists("c.txt"));
+}
+
+TEST_F(ParallelRunTest, WithKeepGoingAFailedTargetFinishesAfterItsLineAndBeforeTheNextBegins) {
+    addTarget("a", {"exit 2", "true"});
+    addTarget("dependent", {"true"});
+    addTarget("b", {"false"});
+    addTarget("c", {"true"});
+    WritingCheck check({"b"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a"}}, {{"dependent"}, {"a"}}, {{"b"}}, {{"c"}, {"b"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), Names{"a"});
+    EXPECT_EQ(check.calls(), (Names{"begin a", "failed a", "begin b", "begin c", "succeeded c"}));
+    EXPECT_EQ(log_buffer_.str(),
+              "> a: exit 2\nnotch: target 'a' failed: step 1 exited with 2\n(failed a)\n"
+              "> b: up to date\n> c: true\n(succeeded c)\n");
+}
+
+TEST_F(ParallelRunTest, WithKeepGoingATargetThatCannotStartFinishesOnce) {
+    addTarget("a", {"true"}, "missing");
+    addTarget("b", {"true"});
+    WritingCheck check({}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a", "b"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(check.calls(), (Names{"begin a", "begin b", "failed a", "succeeded b"}));
+}
+
+TEST_F(ParallelRunTest, AnUpToDateLineThatCannotBeWrittenEndsTheRun) {
+    log_buffer_.whenShown({"> b: up to date"}, [this] { log_buffer_.breakDown(); });
+    addTarget("a", {"touch a.txt"});
+    addTarget("b", {"true"});
+    addTarget("c", {"touch c.txt"});
+    addTarget("d", {"touch d.txt"});
+    RecordingCheck check({"b"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a", "b", "c"}}, {{"d"}}}, keepGoing(4));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_TRUE(result.failed.empty());
+    EXPECT_EQ(check.calls(), (Names{"begin a", "begin b", "failed a"}));
+    EXPECT_FALSE(exists("a.txt"));
+    EXPECT_FALSE(exists("c.txt"));
+    EXPECT_FALSE(exists("d.txt"));
+}
+
+TEST_F(ParallelRunTest, ALineAfterTheLastTargetThatCannotBeWrittenIsAFailure) {
+    log_buffer_.whenShown({"(succeeded a)"}, [this] { log_buffer_.breakDown(); });
+    addTarget("a", {"true"});
+    WritingCheck check({}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a"}}}, withJobs(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(check.calls(), (Names{"begin a", "succeeded a"}));
 }
 
 // What stops processes that go on needs signals: on Windows, sh.exe only takes part
@@ -1126,6 +1318,65 @@ TEST_F(ParallelRunTest, AGroupThatCannotBeSetUpEndsARunThatKeepsGoing) {
     EXPECT_EQ(log_buffer_.str().find(echo + "notch: target 'a' failed: cannot run step 1: "), 0U) << log_buffer_.str();
     EXPECT_TRUE(log().ends_with("\nnotch: stopping 'b'\n")) << log();
     EXPECT_FALSE(exists("c.txt"));
+}
+
+TEST_F(ParallelRunTest, ATargetThatAFailureStoppedFinishesAsFailedOnceEverythingStopped) {
+    addTarget("a", {stopsOn("TERM")});
+    addTarget("b", {waitFor("ready.txt") + "; exit 3"});
+    addTarget("c", {"false"});
+    out_buffer_.whenShown({"a | stopping"}, [this] { log_ << "(a stops)\n"; });
+    WritingCheck check({"c"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a"}}, {{"c"}}, {{"b"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(log(),
+              "notch: target 'b' failed: step 1 exited with 3\nnotch: stopping 'a'\n(failed b)\n"
+              "(a stops)\n(failed a)\n");
+}
+
+TEST_F(ParallelRunTest, AfterCtrlCEveryUnfinishedTargetFinishesAsFailedInStageOrder) {
+    // They exit with 0, but may not have done all their work.
+    out_buffer_.whenShown({"b | ready", "c | ready"}, [] { raise(SIGINT); });
+    addTarget("a", {"false"});
+    addTarget("b", {"trap 'sleep 0.3; exit 0' INT; echo ready; " + kIdle});
+    addTarget("c", {stopsOn("INT")});
+    addTarget("d", {"true"});
+    WritingCheck check({"a"}, log_);
+
+    const ParallelResult result = runStagesWith(check, {{{"a", "b"}}, {{"c"}}, {{"d"}}}, withJobs(2));
+
+    EXPECT_EQ(result.exit_code, kExitInterrupted);
+    EXPECT_EQ(check.calls(), (Names{"begin a", "begin b", "begin c", "failed b", "failed c"}));
+    EXPECT_TRUE(log().ends_with("notch: interrupted\n(failed b)\n(failed c)\n")) << log();
+}
+
+TEST_F(ParallelRunTest, AfterARequestToEndTargetsFinishBeforeNotchEnds) {
+    out_buffer_.whenShown({"a | ready"}, [] { raise(SIGTERM); });
+    log_buffer_.whenShown({"(failed a)"}, [this] { root_.write("finished.txt", ""); });
+    addTarget("a", {stopsOn("TERM")});
+    WritingCheck check({}, log_);
+
+    EXPECT_EXIT(runStagesWith(check, {{{"a"}}}, withJobs(1)), ::testing::KilledBySignal(SIGTERM), "");
+
+    EXPECT_TRUE(exists("finished.txt"));
+}
+
+TEST_F(ParallelRunTest, WhenTheGroupCannotBeSetUpNoTargetBegins) {
+    rlimit old_limit{};
+    ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &old_limit), 0);
+    addTarget("a", {"true"});
+    RecordingCheck check({"a"}, log_);
+
+    // Without descriptors there can be no pipe.
+    rlimit no_descriptors = old_limit;
+    no_descriptors.rlim_cur = 0;
+    ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &no_descriptors), 0);
+    const ParallelResult result = runStagesWith(check, {{{"a"}}}, withJobs(1));
+    ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &old_limit), 0);
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(check.calls(), Names{});
 }
 
 #endif
