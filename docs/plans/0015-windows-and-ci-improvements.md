@@ -134,7 +134,7 @@ The tasks share no symbols, only the build and CI that all of them are verified 
   - Windows criteria: the tests of task A in the CI log, and `git diff develop -- tests/process_group_test.cc
     tests/process_group_windows_test.cc` shows only additions.
   - The rest: `notch run lint`, and `grep -n '3\.29' CMakeLists.txt README.md`.
-- [ ] Done
+- [x] Done, except the check with an open pull request, which follows once the user has opened it
 
 ## Deviations
 
