@@ -282,6 +282,8 @@ Readings made while planning, where the text above leaves room:
 - **A symlink to a folder that isn't entered**, and a broken one, is an Input when its own path
   matches the entry, as a file would be. So `src/*` finds `src/link`, and `*/package.json` finds
   neither `link` nor `link/package.json`.
+- **What an entry with `!` excludes** is decided on the text of the path, without looking at symlinks. So
+  `!*/a` also excludes `link/a` when `link` is listed, although `*/a` as an Input wouldn't find it.
 - **`.git` and `.notch`** are looked for only in the path from the Project root, so a Project that
   itself lies in a folder with such a name works.
 - **One kind of warning per Target.** When a folder can't be read, the entries without a match aren't

@@ -53,7 +53,8 @@ struct InputFiles {
 // that start with ".." are followed, whether or not they stay in the Workspace.
 //
 // The rules are those of spec 0013, under "Paths and patterns" and "Decisions". Left out
-// are what an entry with '!' matches; everything that is the same as or inside an entry
+// are what an entry with '!' matches, decided on the text of the path without looking at
+// symlinks, so "!*/a" also leaves out "link/a" when "link" is listed; everything that is the same as or inside an entry
 // of outputs; everything in a folder called .git or .notch and a file called .git, looked
 // for only in the path from root; and what isn't a regular file or a symlink. A folder
 // that is left out as a whole isn't opened, so it is never unreadable.
