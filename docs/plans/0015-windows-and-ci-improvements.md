@@ -2,7 +2,7 @@
 
 - **Spec:** [0015](../specs/0015-windows-and-ci-improvements.md)
 - **Branch:** `perf/windows-and-ci`
-- **Status:** Draft
+- **Status:** Approved
 
 ## Tree
 
@@ -125,7 +125,7 @@ The tasks share no symbols, only the build and CI that all of them are verified 
     time: `notch run test -- -j 1 -R KilledAfter5Seconds` locally.
   - Files at the same time: in the Windows log, `notch_tests` takes far less than the 143 seconds it took before.
   - Number of tests in each log: at least 1984 on Ubuntu, 1973 on macOS and 1757 on Windows.
-  - Warnings: push a commit with an unused variable in `src/notch/sha256.cc` to a throwaway branch
+  - Warnings (the user approved this push and the deletion): push a commit with an unused variable in `src/notch/sha256.cc` to a throwaway branch
     `test/warning-fails-the-build`, see all three build jobs fail on it, and delete that branch.
   - That branch has no pull request, so its push also shows that one run starts without one. For a branch with a pull
     request, the check comes after the user opened the one for this branch: `gh run list --commit <sha>` shows one
