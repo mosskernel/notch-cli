@@ -65,6 +65,7 @@ order, its exit code or how it stops.
 **`CMakeLists.txt`**
 
 - The minimum CMake version is 3.29. `README.md` names the same one.
+- CMake doesn't scan the sources for C++ modules, GoogleTest's included.
 
 **`tests/CMakeLists.txt`**
 
@@ -96,8 +97,10 @@ order, its exit code or how it stops.
   for a spec each.
 - **Parallel for everyone, not only in CI.** Local runs gain as well: on a Linux machine with 16
   cores, all 1984 tests passed three times in a row with `ctest -j 8`, in about 15 seconds.
-- **The time limits are goals, not measurements.** Parallel tests haven't run on the Windows and macOS
-  machines of CI yet. If a goal turns out to be out of reach, the numbers here change, with the reason.
+- **CI has to be clearly faster, not under a fixed time.** This spec first asked for less than 6 minutes
+  on Windows and 4 on macOS, before parallel tests had run there. The first run with them (52596817313)
+  took 7m29s and 3m44s, against 12m56s and 7m13s before. That reaches the goal, a shorter wait, and
+  going below a number isn't worth more work.
 - **CI runs on pushes only.** This halves the work for a branch with a pull request. The price is
   that the merge with `develop` is first tested on `develop`, and that forks get no CI. No
   pull request has come from a fork so far.
@@ -107,6 +110,8 @@ order, its exit code or how it stops.
   change, and a broken test program still fails the build.
 - **CMake 3.29 becomes the minimum, up from 3.25.** It is the first in which CTest takes `--parallel`
   without a number. Only who builds notch is affected, not who uses it.
+- **No scan for C++ modules.** With a minimum of 3.28 or later, CMake scans every C++20 file for module
+  imports before it compiles it. notch has no modules, so that only costs time.
 
 Readings made while planning, where the text above leaves room:
 
@@ -146,8 +151,8 @@ CI:
 
 - [ ] A push to a branch with an open pull request starts one CI run, and the pull request shows its result.
 - [ ] A push to a branch without a pull request starts one CI run.
-- [ ] In three CI runs in a row on the same commit, every job passes, and `notch run test` takes less
-      than 6 minutes on Windows and less than 4 on macOS.
+- [ ] In three CI runs in a row on the same commit, every job passes, and `notch run test` is clearly
+      faster than in run 52589487996, where it took 12m56s on Windows and 7m13s on macOS.
 
 Finished Steps on Windows:
 

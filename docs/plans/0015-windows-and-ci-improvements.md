@@ -20,7 +20,8 @@ The tasks share no symbols, only the build and CI that all of them are verified 
 - **Files:** `CMakeLists.txt`, `README.md`, `notch.toml`, `.github/workflows/ci.yml`
 - **`CMakeLists.txt`:** `cmake_minimum_required(VERSION 3.29)`. For MSVC, `/MP` for everything that is compiled, GoogleTest
   included: `add_compile_options` with a `CXX_COMPILER_ID` generator expression, before the first `FetchContent`, with a
-  comment that says why.
+  comment that says why. `set(CMAKE_CXX_SCAN_FOR_MODULES OFF)` next to the `CMAKE_CXX_STANDARD` lines, so also before the
+  first `FetchContent`, with a comment that says why.
 - **`README.md`:** asks for CMake 3.29 or later.
 - **`notch.toml`:** the Step of `test` becomes
   `ctest --parallel --test-dir build/debug --build-config Debug --output-on-failure`. `--parallel` comes first, so that a
@@ -119,8 +120,8 @@ The tasks share no symbols, only the build and CI that all of them are verified 
 - **Wires:** nothing in the code. When a test still fails only next to others, it is marked in `tests/CMakeLists.txt` as in task C.
 - **Verify:**
   - Every system: push, then `gh run rerun <id>` twice, each after the run before it ended. All three attempts pass, and the
-    step `notch run test` takes less than 6 minutes on Windows and less than 4 on macOS (`gh run view <id> --log`). If a
-    limit is out of reach, stop and tell the user: the spec then changes, with the reason.
+    step `notch run test` is clearly faster than the 12m56s on Windows and 7m13s on macOS of run 52589487996
+    (`gh run view <id> --log`).
   - Tests at the same time: in each log, the sum of the test times is well above "Total Test time (real)". One at a
     time: `notch run test -- -j 1 -R KilledAfter5Seconds` locally.
   - Files at the same time: in the Windows log, `notch_tests` takes far less than the 143 seconds it took before.
@@ -137,4 +138,9 @@ The tasks share no symbols, only the build and CI that all of them are verified 
 
 ## Deviations
 
-None yet.
+- **Core: module scanning is turned off.** The plan didn't foresee that a minimum of CMake 3.28 or later makes CMake scan
+  every C++20 file for module imports. The first CI run of the core showed it. notch has no modules, so the user chose to
+  turn it off with `CMAKE_CXX_SCAN_FOR_MODULES`.
+- **Integration: no fixed time limits for CI.** The plan asked for less than 6 minutes on Windows and 4 on macOS. The first
+  CI run of the core took 7m29s and 3m44s. The user decided that these aren't hard limits: the goal was a faster CI,
+  and it is. The spec and the check above now ask for clearly faster than before.
