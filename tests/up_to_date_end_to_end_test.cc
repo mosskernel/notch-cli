@@ -897,6 +897,53 @@ TEST_F(UpToDateEndToEndTest, ProblemsInTheProjectFileHaveTheirPositionAndExit3) 
 }
 
 #ifndef _WIN32
+// Services, on Unix, where a Step that goes on can be stopped without a console
+
+// The table of a Service that creates <name>.up and goes on until it is stopped.
+std::string service(const std::string &name, const std::string &more = "") {
+    return target(name, "echo > " + name + ".up; n=0; while [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done",
+                  "ready = \"test -f " + name + ".up\"\n" + more);
+}
+
+TEST_F(UpToDateEndToEndTest, WhatDependsOnAServiceRunsEveryTime) {
+    dir_.write("in", "1");
+    const std::string in = inputs("\"in\"");
+    writeProject(
+            service("mail") + target("lint", "true", in) + target("seed", "true", in + needs("\"mail\"")) +
+            target("test", "true", in + needs("\"seed\"")));
+    logOf("run lint test");
+
+    for (const std::string &jobs : kEveryJobs) {
+        SCOPED_TRACE(jobs);
+        const std::string log = logOf("run " + jobs + "lint test");
+
+        EXPECT_TRUE(log.starts_with("> lint: up to date\n> mail: ")) << log;
+        EXPECT_TRUE(log.ends_with("\n> seed: true\n> test: true\n")) << log;
+    }
+}
+
+TEST_F(UpToDateEndToEndTest, ATargetWhoseOutputsARunningServiceMayWriteRunsAgain) {
+    dir_.write("in", "1");
+    dir_.mkdir("dist/web");
+    dir_.mkdir("other");
+    for (const bool overlaps : {true, false}) {
+        writeProject(
+                service("watch", outputs(overlaps ? "\"dist\"" : "\"other\"")) + target("seed", "true", needs("\"watch\"")) +
+                target("build", "true", inputs("\"in\"") + outputs("\"dist/web\"")));
+
+        // In the first run, build ends while the Service runs, and in the second one before that.
+        for (const std::string targets : {"seed build", "build seed"}) {
+            for (const std::string &jobs : kEveryJobs) {
+                SCOPED_TRACE((overlaps ? "overlapping, " : "separate, ") + jobs + targets);
+                remove(".notch");
+                logOf("run " + jobs + targets);
+
+                EXPECT_EQ(isUpToDate("run build"), !overlaps);
+            }
+        }
+    }
+}
+
 // Ctrl-C, on Unix
 
 TEST_F(UpToDateEndToEndTest, AfterCtrlCTheTargetRunsAlsoWithTheInputsOfAnEarlierSuccess) {

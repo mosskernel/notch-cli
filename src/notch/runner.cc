@@ -33,12 +33,26 @@ struct StageToRun {
     ParallelStage work;
 };
 
+// The Services among the own Dependencies of the Target called name. services are those
+// that the run needs.
+std::vector<const Target *> servicesNeededBy(std::span<const Project> projects, const QualifiedName &name, const std::set<QualifiedName> &services) {
+    std::vector<const Target *> needed;
+    for (const QualifiedName &dependency : ownDependencies(projects, name)) {
+        if (services.contains(dependency)) {
+            needed.push_back(&projectNamed(projects, dependency.project)->targets.at(dependency.target));
+        }
+    }
+
+    return needed;
+}
+
 // Looks up everything that running stage needs. args are for the Target with Steps
-// that is the stage's own.
-StageToRun stageToRun(std::span<const Project> projects, const RunStage &stage, std::span<const std::string> args, NameStyle style) {
+// that is the stage's own. services are those that the run needs.
+StageToRun stageToRun(std::span<const Project> projects, const RunStage &stage, std::span<const std::string> args,
+                      const std::set<QualifiedName> &services, NameStyle style) {
     const auto stage_target = [&](const QualifiedName &name) {
         const Project &project = *projectNamed(projects, name.project);
-        return StageTarget{shownName(name, style), &project.targets.at(name.target), project.root};
+        return StageTarget{shownName(name, style), &project.targets.at(name.target), project.root, {}, servicesNeededBy(projects, name, services), services.contains(name)};
     };
 
     StageTarget own = stage_target(stage.target);
@@ -46,6 +60,7 @@ StageToRun stageToRun(std::span<const Project> projects, const RunStage &stage, 
     StageToRun to_run{own.shown_name, !parallel.empty(), 0, {}};
 
     if (to_run.is_parallel) {
+        to_run.work.needs = own.needs;
         for (const TargetReference &entry : parallel) {
             const std::string &project = entry.project.empty() ? stage.target.project : entry.project;
             to_run.name_width = std::max(to_run.name_width, shownName({project, entry.target}, style).size());
@@ -145,8 +160,8 @@ int runTarget(const StageTarget &target, bool keep_going, TargetCheck &check, co
     return result.exit_code;
 }
 
-// Runs one stage by itself, for a run without Jobs. stage has something to run. Returns
-// what runParallel does, also for a Target with Steps.
+// Runs one stage by itself, for a run without Jobs that needs no Service. stage has
+// something to run. Returns what runParallel does, also for a Target with Steps.
 ParallelResult runAlone(const StageToRun &stage, bool keep_going, TargetCheck &check, const Shell &shell, std::ostream &out, std::ostream &log) {
     if (stage.is_parallel) {
         // What it waits for ran before this call.
@@ -169,7 +184,7 @@ ParallelResult runWithJobs(std::span<const StageToRun> stages, std::size_t jobs,
     std::size_t name_width = 0;
     std::vector<ParallelStage> work;
     for (const StageToRun &stage : stages) {
-        if (stage.work.targets.empty()) continue;
+        if (stage.work.targets.empty() && stage.work.needs.empty()) continue;
 
         for (const StageTarget &target : stage.work.targets) {
             name_width = std::max(name_width, target.shown_name.size());
@@ -194,19 +209,32 @@ public:
         }
     }
 
-    // Whether stage can't run, since something it waits for hasn't succeeded. Notes it
+    // Whether stage can't run, since something it waits for failed or was skipped. Notes it
     // as skipped then. Call it for every stage in Run order, after addFailures for all
     // earlier ones.
     bool skips(const StageToRun &stage) {
         const bool skipped = std::ranges::any_of(stage.work.waits_for, [this](const Target *target) { return unsuccessful_.contains(target); });
-        if (!skipped) return false;
-
-        skipped_names_.push_back(stage.shown_name);
-        for (const StageTarget &target : stage.work.targets) {
-            unsuccessful_.insert(target.target);
+        if (skipped) {
+            addSkipped(stage);
         }
 
-        return true;
+        return skipped;
+    }
+
+    // Like skips, after a run of all stages together in which the Targets in never_began
+    // didn't begin. They decide it, since what a stage waited for can also have failed after
+    // the stage began: a Service. Only a stage without Targets is judged as skips does.
+    bool skippedTogether(const StageToRun &stage, std::span<const Target *const> never_began) {
+        if (stage.work.targets.empty()) return skips(stage);
+
+        const bool skipped = std::ranges::all_of(stage.work.targets, [&](const StageTarget &target) {
+            return std::ranges::find(never_began, target.target) != never_began.end();
+        });
+        if (skipped) {
+            addSkipped(stage);
+        }
+
+        return skipped;
     }
 
     bool hasFailures() const { return !failed_names_.empty(); }
@@ -221,6 +249,13 @@ public:
     }
 
 private:
+    void addSkipped(const StageToRun &stage) {
+        skipped_names_.push_back(stage.shown_name);
+        for (const StageTarget &target : stage.work.targets) {
+            unsuccessful_.insert(target.target);
+        }
+    }
+
     std::vector<std::string> failed_names_;   // in Run order
     std::vector<std::string> skipped_names_;  // in Run order
     std::set<const Target *> unsuccessful_;   // failed, or in a skipped stage
@@ -238,7 +273,7 @@ int finishInterrupted(FailureRecord record, std::span<const StageToRun> later, s
     return kExitInterrupted;
 }
 
-// Runs stages at the same time, as runTargets does with Jobs.
+// Runs stages at the same time, as runTargets does with Jobs or when it needs a Service.
 int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, TargetCheck &check,
                 const Shell &shell, std::ostream &out, std::ostream &log) {
     const ParallelResult result = runWithJobs(stages, jobs, keep_going, check, shell, out, log);
@@ -246,7 +281,7 @@ int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_
 
     FailureRecord record;
     for (const StageToRun &stage : stages) {
-        if (!record.skips(stage)) {
+        if (!record.skippedTogether(stage, result.skipped)) {
             record.addFailures(stage, result.failed);
         }
     }
@@ -255,7 +290,7 @@ int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_
     return record.finish(log);
 }
 
-// Runs stages one after another, as runTargets does without Jobs.
+// Runs stages one after another, as runTargets does without Jobs when it needs no Service.
 int runInTurn(std::span<const StageToRun> stages, bool keep_going, TargetCheck &check, const Shell &shell,
               std::ostream &out, std::ostream &log) {
     const auto cannot_write = [&] { return keep_going && (!out || !log); };
@@ -287,17 +322,22 @@ std::string shownName(const QualifiedName &name, NameStyle style) {
 int runTargets(std::span<const Project> projects, std::span<const QualifiedName> targets,
                std::span<const std::string> args, const RunOptions &options, NameStyle style,
                const Shell &shell, std::ostream &out, std::ostream &log) {
+    const std::vector<RunStage> order = runOrder(projects, targets);
+    const std::set<QualifiedName> services = neededServices(projects, order);
+
     std::vector<StageToRun> stages;
     std::vector<CheckedTarget> checked;
-    for (const RunStage &stage : runOrder(projects, targets)) {
+    for (const RunStage &stage : order) {
         const bool gets_args = !args.empty() && stage.target == targets.front();
         const std::span<const std::string> stage_args = gets_args ? args : std::span<const std::string>{};
-        stages.push_back(stageToRun(projects, stage, stage_args, style));
+        stages.push_back(stageToRun(projects, stage, stage_args, services, style));
         addCheckedTargets(projects, stage, stage_args, style, checked);
     }
 
     UpToDateCheck check(std::move(checked), options.force, shell.kind, log);
-    if (options.jobs) return runTogether(stages, *options.jobs, options.keep_going, check, shell, out, log);
+    if (options.jobs || !services.empty()) {
+        return runTogether(stages, options.jobs.value_or(1), options.keep_going, check, shell, out, log);
+    }
 
     return runInTurn(stages, options.keep_going, check, shell, out, log);
 }
