@@ -264,6 +264,9 @@ All lines go to stderr, with the Target's name plain or qualified as in the rest
 - **Known limitation:** a stored Fingerprint that notch can neither remove nor write, as on a read-only file
   system, or when a symlink has taken the place of its file, stays valid. After a failure or a
   Target that shares an Output, a Target can then wrongly be up to date. The warning `cannot update` tells of it.
+- **Known limitation, Windows:** a Step that exits 0 because of the key press (Ctrl-Break with `-j` or in a
+  `parallel` list, Ctrl-C or Ctrl-Break without) can end before notch has seen the key. Its Target then counts
+  as succeeded and its Fingerprint is stored. `--force` runs it again.
 - An older notch refuses a Project file with these keys, as it does with every unknown key.
 
 Readings made while planning, where the text above leaves room:
