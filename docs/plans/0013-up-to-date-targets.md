@@ -2,7 +2,7 @@
 
 - **Spec:** [0013](../specs/0013-up-to-date-targets.md)
 - **Branch:** `feat/up-to-date-targets`
-- **Status:** Draft
+- **Status:** Approved
 
 ## Tree
 
