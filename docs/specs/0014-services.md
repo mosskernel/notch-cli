@@ -1,6 +1,6 @@
 # 0014. Services
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-29
 
 ## Problem
@@ -256,6 +256,17 @@ Readings made while planning, where the text above leaves room:
 - **A listed Target that never starts** is only named through its Parallel Target in the summary, as in spec 0012.
 - **The refusal** comes after the check of `inputs` and `outputs` outside the Project. `<next>` is the Target
   of the next place with something to run, so a Parallel Target is named itself.
+
+Decided while building:
+
+- **A Service that isn't needed any more holds nothing up.** What waited for it only because of its place in the Run
+  order starts without it. Otherwise it would wait forever for a Service that never starts.
+- **A Parallel Target stops needing its Services** when each ordinary Target it lists has ended and none of the Services
+  it lists is needed. Otherwise a list with only Services would keep the run from ending.
+- **A ready check that can't start** fails the Service. With `--keep-going`, the Service then runs on until the end of the
+  run, like one that wasn't ready in time.
+- **Known limitation:** with `--keep-going`, the summary names a Parallel Target with nothing left to start as skipped
+  when a Service it depends on crashes after its place came. What runs and the exit code are right.
 
 ## Acceptance criteria
 
