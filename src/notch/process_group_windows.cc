@@ -650,23 +650,23 @@ void ProcessGroup::Impl::freeDiscarded() {
 DWORD ProcessGroup::Impl::waitTime(std::optional<Clock::time_point> until) const {
     const Clock::time_point now = Clock::now();
     std::optional<std::chrono::milliseconds> time;
-    const auto waitAtMost = [&time](std::chrono::milliseconds most) {
+    const auto wait_at_most = [&time](std::chrono::milliseconds most) {
         time = time ? std::min(*time, most) : most;
     };
 
     // Nothing announces that a job became empty. Once the processes are gone, only
     // cancelled reads are left, which always end.
     if (stopping && !reading_rest) {
-        waitAtMost(kJobPollInterval);
+        wait_at_most(kJobPollInterval);
         if (deadline) {
-            waitAtMost(std::chrono::ceil<std::chrono::milliseconds>(*deadline - now));
+            wait_at_most(std::chrono::ceil<std::chrono::milliseconds>(*deadline - now));
         }
     }
 
     // During a look, its marker or the last output of a Shell always comes. Subtracting
     // from a moment far in the past would overflow.
     if (until && !look) {
-        waitAtMost(*until <= now ? std::chrono::milliseconds(0) : std::min(kLongestWait, std::chrono::ceil<std::chrono::milliseconds>(*until - now)));
+        wait_at_most(*until <= now ? std::chrono::milliseconds(0) : std::min(kLongestWait, std::chrono::ceil<std::chrono::milliseconds>(*until - now)));
     }
 
     if (!time) return INFINITE;
@@ -682,7 +682,7 @@ ProcessGroup::~ProcessGroup() {
     impl_->killEverything();
 
     const Clock::time_point give_up = Clock::now() + kKillWait;
-    const auto waitUntilGone = [give_up](const RunningStep &step) {
+    const auto wait_until_gone = [give_up](const RunningStep &step) {
         while (step.isRunning() && Clock::now() < give_up) {
             Sleep(1);
         }
@@ -690,17 +690,17 @@ ProcessGroup::~ProcessGroup() {
     for (const std::unique_ptr<RunningStep> &step : impl_->steps) {
         if (step == nullptr) continue;
 
-        waitUntilGone(*step);
+        wait_until_gone(*step);
     }
     for (const auto &entry : impl_->discarded) {
-        waitUntilGone(*entry.second);
+        wait_until_gone(*entry.second);
     }
 
     // Windows writes to the buffer of a read until its packet has come.
-    const auto isReadingDiscarded = [this] {
+    const auto is_reading_discarded = [this] {
         return std::any_of(impl_->discarded.begin(), impl_->discarded.end(), [](const auto &entry) { return entry.second->isReading(); });
     };
-    while (!impl_->readRest() || isReadingDiscarded()) {
+    while (!impl_->readRest() || is_reading_discarded()) {
         impl_->handlePacket(INFINITE);
     }
 

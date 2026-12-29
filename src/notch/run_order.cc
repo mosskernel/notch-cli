@@ -180,7 +180,7 @@ std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<cons
 
 std::set<QualifiedName> neededServices(std::span<const Project> projects, std::span<const RunStage> order) {
     std::set<QualifiedName> needed;
-    const auto addServicesOf = [&](const QualifiedName &target) {
+    const auto add_services_of = [&](const QualifiedName &target) {
         for (const QualifiedName &dependency : ownDependencies(projects, target)) {
             if (isService(projects, dependency)) {
                 needed.insert(dependency);
@@ -189,9 +189,9 @@ std::set<QualifiedName> neededServices(std::span<const Project> projects, std::s
     };
 
     for (const RunStage &stage : order) {
-        addServicesOf(stage.target);
+        add_services_of(stage.target);
         for (const QualifiedName &listed : stage.listed) {
-            addServicesOf(listed);
+            add_services_of(listed);
         }
     }
 
@@ -200,17 +200,17 @@ std::set<QualifiedName> neededServices(std::span<const Project> projects, std::s
 
 std::optional<EndlessService> findEndlessService(std::span<const Project> projects, std::span<const RunStage> order) {
     const std::set<QualifiedName> needed = neededServices(projects, order);
-    const auto keepsRunning = [&](const RunStage &stage) {
+    const auto keeps_running = [&](const RunStage &stage) {
         return isService(projects, stage.target) && !needed.contains(stage.target);
     };
-    const auto hasSomethingToRun = [&](const RunStage &stage) {
+    const auto has_something_to_run = [&](const RunStage &stage) {
         return !stage.listed.empty() || targetNamed(projects, stage.target).parallel.empty();
     };
 
-    const auto service = std::ranges::find_if(order, keepsRunning);
+    const auto service = std::ranges::find_if(order, keeps_running);
     if (service == order.end()) return std::nullopt;
 
-    const auto next = std::find_if(std::next(service), order.end(), hasSomethingToRun);
+    const auto next = std::find_if(std::next(service), order.end(), has_something_to_run);
     if (next == order.end()) return std::nullopt;
 
     return EndlessService{service->target, next->target};
