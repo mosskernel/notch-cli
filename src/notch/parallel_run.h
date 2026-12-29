@@ -14,6 +14,7 @@
 
 #include "notch/process.h"
 #include "notch/project.h"
+#include "notch/target_check.h"
 
 namespace notch {
 
@@ -76,6 +77,27 @@ struct ParallelResult {
 // What waits for only one of them may start as soon as that one succeeded and
 // another Job is free.
 //
+// check decides which Targets have to run. When a stage is ready and a Job is free,
+// check.begin is called for each of its Targets, in the order of targets, before the first
+// of them starts. A Target for which it gives kUpToDate has succeeded and runs nothing.
+// The others are the ones that start, and everything here about Targets that started
+// is about them alone. A stage without any takes no Job, and what waits for it is looked
+// at in the same pass, so when all Targets are up to date, begin is called in the order of
+// stages with any number of Jobs. A stage is not looked at before a Job is free for it.
+//
+// check.finish is called exactly once for each Target for which begin gave kRun:
+// - with true when its last Step exited 0 and the run wasn't stopping, before any stage
+//   that waits for it is looked at;
+// - with false when it failed, after its failure line and, without keep_going, the
+//   stopping line, and before anything else starts;
+// - with false when the run stopped before it ended, also when it never started a Step.
+//   That comes once everything has stopped, after "notch: interrupted" when that is
+//   written, in the order of stages and targets, and before this returns or notch ends
+//   by a signal.
+// begin isn't called any more once the run stops. When no process group can be set up,
+// neither is called at all. What check writes to log can fail like any other line, so
+// that ends the run as below.
+//
 // Each Step runs through shell, in root / cwd with the Target's env merged into
 // notch's environment, and with a stdin that gives no input and doesn't end. The last
 // Step of a Target runs with its args, added by appendArguments, also in its echo.
@@ -101,8 +123,8 @@ struct ParallelResult {
 // - Without keep_going, a Target fails. After its failure line comes "notch: stopping
 //   '<a>', '<b>'" with the other Targets that haven't finished, of all stages that
 //   started, in the order of stages and targets, when there are any. All Targets of a
-//   stage count as started together, also those after one that can't start. Returns
-//   kExitTargetFailed.
+//   stage that aren't up to date count as started together, also those after one that
+//   can't start. Returns kExitTargetFailed.
 // - No process group can be set up. This counts as step 1 of the first Target of the
 //   first stage, with its echo and failure line, and then the stopping line with the
 //   other Targets of that stage. Returns kExitTargetFailed, also with keep_going, and
@@ -129,7 +151,7 @@ struct ParallelResult {
 // Uses one ProcessGroup for the whole call, so none may exist when it is called, and
 // it handles signals as described there. Throws nothing but std::bad_alloc.
 ParallelResult runParallel(std::span<const ParallelStage> stages, std::size_t name_width,
-                           const ParallelOptions &options, const Shell &shell,
+                           const ParallelOptions &options, TargetCheck &check, const Shell &shell,
                            std::ostream &out, std::ostream &log);
 
 }  // namespace notch

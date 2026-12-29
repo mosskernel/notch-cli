@@ -31,6 +31,7 @@
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/target_arguments.h"
+#include "target_check_test_support.h"
 #include "test_support.h"
 
 namespace notch {
@@ -144,7 +145,8 @@ protected:
         ParallelOptions options;
         options.grace_period = grace_period;
 
-        return runParallel({&stage, 1}, width, options, findShell(), out_, log_).exit_code;
+        AlwaysRun check;
+        return runParallel({&stage, 1}, width, options, check, findShell(), out_, log_).exit_code;
     }
 
     // Runs the Targets that were added, in stages. args are those of the Target
@@ -167,7 +169,8 @@ protected:
             }
         }
 
-        return runParallel(stages, width, options, findShell(), out_, log_);
+        AlwaysRun check;
+        return runParallel(stages, width, options, check, findShell(), out_, log_);
     }
 
     const Target *targetNamed(const std::string &name) const {

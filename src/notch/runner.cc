@@ -15,6 +15,8 @@
 #include "notch/qualified_name.h"
 #include "notch/step_report.h"
 #include "notch/target_arguments.h"
+#include "notch/target_check.h"
+#include "notch/up_to_date_check.h"
 
 namespace notch {
 namespace {
@@ -110,11 +112,11 @@ int runSteps(const StageTarget &target, bool keep_going, const Shell &shell, std
 
 // Runs one stage by itself, for a run without Jobs. stage has something to run. Returns
 // what runParallel does, also for a Target with Steps.
-ParallelResult runAlone(const StageToRun &stage, bool keep_going, const Shell &shell, std::ostream &out, std::ostream &log) {
+ParallelResult runAlone(const StageToRun &stage, bool keep_going, TargetCheck &check, const Shell &shell, std::ostream &out, std::ostream &log) {
     if (stage.is_parallel) {
         // What it waits for ran before this call.
         const ParallelStage work{stage.work.targets, {}};
-        return runParallel({&work, 1}, stage.name_width, ParallelOptions{.keep_going = keep_going}, shell, out, log);
+        return runParallel({&work, 1}, stage.name_width, ParallelOptions{.keep_going = keep_going}, check, shell, out, log);
     }
 
     const StageTarget &target = stage.work.targets.front();
@@ -127,8 +129,8 @@ ParallelResult runAlone(const StageToRun &stage, bool keep_going, const Shell &s
 }
 
 // Runs all stages with jobs Jobs. Returns what runParallel does.
-ParallelResult runWithJobs(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, const Shell &shell,
-                           std::ostream &out, std::ostream &log) {
+ParallelResult runWithJobs(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, TargetCheck &check,
+                           const Shell &shell, std::ostream &out, std::ostream &log) {
     std::size_t name_width = 0;
     std::vector<ParallelStage> work;
     for (const StageToRun &stage : stages) {
@@ -141,7 +143,7 @@ ParallelResult runWithJobs(std::span<const StageToRun> stages, std::size_t jobs,
     }
     if (work.empty()) return {kExitOk, {}};
 
-    return runParallel(work, name_width, ParallelOptions{.jobs = jobs, .keep_going = keep_going}, shell, out, log);
+    return runParallel(work, name_width, ParallelOptions{.jobs = jobs, .keep_going = keep_going}, check, shell, out, log);
 }
 
 // Which Targets of a run failed, and which stages that skips.
@@ -202,9 +204,9 @@ int finishInterrupted(FailureRecord record, std::span<const StageToRun> later, s
 }
 
 // Runs stages at the same time, as runTargets does with Jobs.
-int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, const Shell &shell,
-                std::ostream &out, std::ostream &log) {
-    const ParallelResult result = runWithJobs(stages, jobs, keep_going, shell, out, log);
+int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, TargetCheck &check,
+                const Shell &shell, std::ostream &out, std::ostream &log) {
+    const ParallelResult result = runWithJobs(stages, jobs, keep_going, check, shell, out, log);
     if (result.exit_code != kExitOk && result.failed.empty()) return result.exit_code;
 
     FailureRecord record;
@@ -219,7 +221,8 @@ int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_
 }
 
 // Runs stages one after another, as runTargets does without Jobs.
-int runInTurn(std::span<const StageToRun> stages, bool keep_going, const Shell &shell, std::ostream &out, std::ostream &log) {
+int runInTurn(std::span<const StageToRun> stages, bool keep_going, TargetCheck &check, const Shell &shell,
+              std::ostream &out, std::ostream &log) {
     const auto cannot_write = [&] { return keep_going && (!out || !log); };
 
     FailureRecord record;
@@ -229,7 +232,7 @@ int runInTurn(std::span<const StageToRun> stages, bool keep_going, const Shell &
         const StageToRun &stage = stages[index];
         if (record.skips(stage) || stage.work.targets.empty()) continue;
 
-        const ParallelResult result = runAlone(stage, keep_going, shell, out, log);
+        const ParallelResult result = runAlone(stage, keep_going, check, shell, out, log);
         if (result.exit_code != kExitOk && result.failed.empty()) return result.exit_code;
 
         record.addFailures(stage, result.failed);
@@ -251,9 +254,10 @@ int runTargets(std::span<const Project> projects, std::span<const QualifiedName>
         stages.push_back(stageToRun(projects, stage, gets_args ? args : std::span<const std::string>{}, style));
     }
 
-    if (options.jobs) return runTogether(stages, *options.jobs, options.keep_going, shell, out, log);
+    UpToDateCheck check({}, options.force, shell.kind, log);
+    if (options.jobs) return runTogether(stages, *options.jobs, options.keep_going, check, shell, out, log);
 
-    return runInTurn(stages, options.keep_going, shell, out, log);
+    return runInTurn(stages, options.keep_going, check, shell, out, log);
 }
 
 }  // namespace notch

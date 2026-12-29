@@ -34,6 +34,7 @@
 #include "notch/parallel_run.h"
 #include "notch/process.h"
 #include "notch/project.h"
+#include "target_check_test_support.h"
 #include "test_support.h"
 
 namespace notch {
@@ -422,7 +423,8 @@ std::string outputOfInterruptedRun(const std::string &first, const std::string &
     std::ostream out(&buffer);
     std::ofstream log(kLogFile, std::ios::binary);
 
-    const int code = runParallel(stages, 6, options, childShell(), out, log).exit_code;
+    AlwaysRun check;
+    const int code = runParallel(stages, 6, options, check, childShell(), out, log).exit_code;
     if (code != kExitInterrupted || contentOf(kLogFile).find("notch: killed") != std::string::npos) return {};
 
     return buffer.str();

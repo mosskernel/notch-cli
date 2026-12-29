@@ -55,7 +55,11 @@ add_library(notch_core STATIC
     src/notch/discovery.cc
     src/notch/entry_path.cc
     src/notch/files.cc
+    src/notch/fingerprint.cc
+    src/notch/fingerprint_store.cc
     src/notch/git.cc
+    src/notch/input_files.cc
+    src/notch/outside_entries.cc
     src/notch/parallel_run.cc
     src/notch/prefixed_output.cc
     src/notch/project.cc
@@ -68,10 +72,12 @@ add_library(notch_core STATIC
     src/notch/qualified_name.cc
     src/notch/run_order.cc
     src/notch/runner.cc
+    src/notch/sha256.cc
     src/notch/step_report.cc
     src/notch/target_arguments.cc
     src/notch/target_selection.cc
     src/notch/toml_reader.cc
+    src/notch/up_to_date_check.cc
     src/notch/version_command.cc
     src/notch/version_report.cc
     src/notch/version_steps.cc

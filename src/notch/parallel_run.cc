@@ -18,6 +18,7 @@
 #include "notch/project.h"
 #include "notch/step_report.h"
 #include "notch/target_arguments.h"
+#include "notch/target_check.h"
 
 namespace notch {
 namespace {
@@ -358,7 +359,7 @@ void writeSetUpFailure(std::span<const StageTarget> targets, ShellKind kind, std
 }  // namespace
 
 ParallelResult runParallel(std::span<const ParallelStage> stages, std::size_t name_width,
-                           const ParallelOptions &options, const Shell &shell,
+                           const ParallelOptions &options, TargetCheck & /*check*/, const Shell &shell,
                            std::ostream &out, std::ostream &log) {
     // The group changes how both streams are written while it lives.
     out.flush();
