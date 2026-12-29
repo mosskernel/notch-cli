@@ -231,7 +231,7 @@ behave as today: no Target is ever up to date.
   - Test in `runner_test.cc` that all ways to run give the same Fingerprint: by name, as a Dependency, listed,
     with and without `-j`, and that a Dependency on a Parallel Target counts its listed Targets.
 - **Verify:** `notch run build && notch run test -- -R 'UpToDateCheck|Runner|Parallel|RunEndToEnd'`
-- [ ] Done
+- [x] Done
 
 ### I. README
 
