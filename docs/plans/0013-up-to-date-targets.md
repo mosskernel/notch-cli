@@ -86,7 +86,7 @@ behave as today: no Target is ever up to date.
 
 - **Files:** all of the above.
 - **Verify:** `notch run build && notch run test -- -j 8 && notch run lint`; all existing tests pass.
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
