@@ -249,6 +249,44 @@ All lines go to stderr, with the Target's name plain or qualified as in the rest
   Outputs are affected.
 - An older notch refuses a Project file with these keys, as it does with every unknown key.
 
+Readings made while planning, where the text above leaves room:
+
+- **Problems in the Project file.** An entry gives at most one problem, the first that applies in the
+  order of the table. "The same entry" means the same text, so `src` and `src/` may both be there.
+  Next to `parallel`, `inputs_env` without `inputs` gives only the problem about `parallel`.
+- **Writing a path.** Empty parts and `.` are dropped, so `./src/` equals `src`, and `./!a` names a
+  file that starts with `!`. "Absolute" and the separators are as for `cwd`, so on Windows a drive
+  letter counts as absolute and `\` also separates parts.
+- **Comparing paths.** `..` is resolved in the text, as in the search for the Workspace file. So
+  `../api/src/a` in the Project folder `api` is `src/a`, and `../api` is an Output that holds the
+  whole Project. Whether an Output holds a file or overlaps another one is also decided on the text,
+  without following symlinks.
+- **Case.** A part without `*` has to be spelled as on disk, also on a file system that ignores case.
+- **A symlink to a folder that isn't entered**, and a broken one, is an Input when its own path
+  matches the entry, as a file would be. So `src/*` finds `src/link`, and `*/package.json` finds
+  neither `link` nor `link/package.json`.
+- **`.git` and `.notch`** are looked for only in the path from the Project root, so a Project that
+  itself lies in a folder with such a name works.
+- **One kind of warning per Target.** When a folder can't be read, the entries without a match aren't
+  named, since that folder may be why. When an entry has no match, notch doesn't read contents.
+- **Paths in warnings.** `<path>` of an Input is relative to the Project root, with `/`. That of a
+  stored Fingerprint is absolute, and gives its warning once per run.
+- **The Fingerprint** doesn't cover the text of `inputs` or `outputs`, only what `inputs` finds, nor the
+  order of `inputs_env`.
+- **An entry that starts with `..`** needs a Workspace file, also when it leads back into the Project.
+  The folder that its `..` parts lead to must be the Workspace root or below it. The search starts in the
+  Project root itself. All these problems are reported, after those of the command line and of
+  loading the Workspace, and before notch looks for the Shell.
+- **With `-j`, notch looks at a Target when a Job is free**, since Inputs could still change while it
+  waits for one. In a `parallel` list, it looks at all Targets before it starts the first.
+- **A Step that exits 0 although notch got a Ctrl-C or SIGQUIT** while it ran may be incomplete. The Target
+  succeeds as before, but notch stores nothing, and what depends on it runs too.
+- **When notch can't prepare to run Steps at the same time**, no Target has started, so all stored
+  Fingerprints stay.
+- **Several Targets in a row:** the limitation about output and Ctrl-C holds until notch has looked at every
+  Target whose turn came at that moment.
+- **`notch project`** doesn't show the new keys, as it doesn't show Steps or Dependencies.
+
 ## Acceptance criteria
 
 Up to date:
