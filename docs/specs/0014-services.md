@@ -237,6 +237,26 @@ written for as long as it runs.
   Parallel Target never ends.
 - An older notch refuses a Project file with these keys, as it does with every unknown key.
 
+Readings made while planning, where the text above leaves room:
+
+- **A Target counts as a Service** in the checks of the Project file when it has the `ready` key, also
+  when its value is wrong, as with `parallel`.
+- **A Parallel Target that depends on a Service** needs it until the Targets that start in its place have
+  ended. One with nothing left to start needs it until its place comes, which is when the Service is ready.
+- **A Service that isn't needed any more when its turn comes** doesn't start. This only happens with
+  `--keep-going`, after a failure. The summary names it as skipped, also when the command line names it.
+- **A Service that isn't needed any more before it is ready** can't fail. Its check is killed, it gives
+  its Job back, and no further Step of it starts. What runs of it is stopped at the end of the run.
+- **A Service that fails gives its Job back**, also when it runs on until the end of the run. Its `outputs`
+  count as being written until it really ends.
+- **A Service ended by an interrupt** ends the run as in spec 0011 while it is needed, and is ignored when it isn't.
+- **A check that exits 0 before notch notices that the time limit passed** makes the Service ready.
+- **When no check has ended yet** at the time limit, the last check is the running one, also when it wrote
+  nothing. A check that an interrupt ended is shown as killed by signal 2.
+- **A listed Target that never starts** is only named through its Parallel Target in the summary, as in spec 0012.
+- **The refusal** comes after the check of `inputs` and `outputs` outside the Project. `<next>` is the Target
+  of the next place with something to run, so a Parallel Target is named itself.
+
 ## Acceptance criteria
 
 Project file:
