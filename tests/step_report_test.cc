@@ -1,13 +1,18 @@
 #include "notch/step_report.h"
 
+#include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include "notch/process.h"
 
 namespace notch {
 namespace {
@@ -54,6 +59,11 @@ std::string linesOf(const std::function<void(std::ostream &)> &write_lines) {
     return buffer.flushed();
 }
 
+// The lines about the last ready check of 'mail'.
+std::string lastCheckLines(const LastCheck &check, std::size_t name_width = 0) {
+    return linesOf([&](std::ostream &log) { writeLastCheck(log, "mail", name_width, check); });
+}
+
 TEST(StepReportTest, AnUpToDateTargetGivesOneLine) {
     EXPECT_EQ(linesOf([](std::ostream &log) { writeUpToDate(log, "core/build"); }), "> core/build: up to date\n");
 }
@@ -75,6 +85,59 @@ TEST(StepReportTest, AStoreProblemNamesThePathInUtf8) {
 
     EXPECT_EQ(linesOf([&](std::ostream &log) { writeStoreProblem(log, path, "Read-only file system"); }),
               "notch: warning: cannot update work" + separator + "caf\xC3\xA9" + separator + ".notch: Read-only file system\n");
+}
+
+TEST(StepReportTest, AServiceThatEndedWhileNeededGivesOneLine) {
+    EXPECT_EQ(linesOf([](std::ostream &log) { writeEndedWhileNeeded(log, "core/mail"); }),
+              "notch: target 'core/mail' failed: it ended while other targets need it\n");
+}
+
+TEST(StepReportTest, AServiceThatIsNotReadyInTimeIsNamedWithItsTimeLimit) {
+    EXPECT_EQ(linesOf([](std::ostream &log) { writeNotReady(log, "mail", std::chrono::seconds(60)); }),
+              "notch: target 'mail' failed: not ready after 60 seconds\n");
+    EXPECT_EQ(linesOf([](std::ostream &log) { writeNotReady(log, "mail", std::chrono::seconds(1)); }),
+              "notch: target 'mail' failed: not ready after 1 seconds\n");
+}
+
+TEST(StepReportTest, AReadyCheckThatCannotStartIsNamedWithTheReason) {
+    EXPECT_EQ(linesOf([](std::ostream &log) { writeCheckStartFailure(log, "mail", StepStartError("Permission denied")); }),
+              "notch: target 'mail' failed: cannot run its ready check: Permission denied\n");
+}
+
+TEST(StepReportTest, ALastCheckThatExitedGivesItsCode) {
+    EXPECT_EQ(lastCheckLines({.result = StepResult{.end = StepResult::End::kExited, .code = 7}, .out = "", .err = ""}),
+              "notch: the last ready check of 'mail' exited with 7\n");
+}
+
+TEST(StepReportTest, ALastCheckThatASignalEndedGivesTheSignal) {
+    EXPECT_EQ(lastCheckLines({.result = StepResult{.end = StepResult::End::kSignaled, .code = 9}, .out = "", .err = ""}),
+              "notch: the last ready check of 'mail' was killed by signal 9\n");
+}
+
+TEST(StepReportTest, ALastCheckThatAnInterruptEndedIsKilledBySignal2) {
+    EXPECT_EQ(lastCheckLines({.result = StepResult{.end = StepResult::End::kInterrupted, .code = 0}, .out = "", .err = ""}),
+              "notch: the last ready check of 'mail' was killed by signal 2\n");
+}
+
+TEST(StepReportTest, ALastCheckWithoutAResultWasStillRunning) {
+    EXPECT_EQ(lastCheckLines({.result = std::nullopt, .out = "", .err = ""}),
+              "notch: the last ready check of 'mail' was still running\n");
+}
+
+TEST(StepReportTest, TheOutputOfTheLastCheckIsPrefixedWithStdoutFirst) {
+    EXPECT_EQ(lastCheckLines({.result = std::nullopt, .out = "one\n\ntwo", .err = "refused\nagain\n"}, 6),
+              "notch: the last ready check of 'mail' was still running\n"
+              "mail   | one\n"
+              "mail   | \n"
+              "mail   | two\n"
+              "mail   | refused\n"
+              "mail   | again\n");
+}
+
+TEST(StepReportTest, OnlyStderrOfTheLastCheckIsShownWhenStdoutIsEmpty) {
+    EXPECT_EQ(lastCheckLines({.result = std::nullopt, .out = "", .err = "refused"}),
+              "notch: the last ready check of 'mail' was still running\n"
+              "mail | refused\n");
 }
 
 TEST(StepReportTest, StoppingNamesOneTarget) {

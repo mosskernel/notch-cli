@@ -8,10 +8,14 @@
 #include <string>
 #include <string_view>
 
+#include "notch/prefixed_output.h"
 #include "notch/process.h"
 
 namespace notch {
 namespace {
+
+// SIGINT, also on Windows, where a failure line looks the same.
+constexpr int kInterruptSignal = 2;
 
 // Starts the failure line of a Target.
 std::ostream &startFailureLine(std::ostream &log, std::string_view shown_name) {
@@ -70,17 +74,40 @@ void writeFailure(std::ostream &log, std::string_view shown_name, std::size_t nu
                                       << std::flush;
 }
 
-// Stubs: they write nothing yet.
-void writeEndedWhileNeeded(std::ostream & /*log*/, std::string_view /*shown_name*/) {
+void writeEndedWhileNeeded(std::ostream &log, std::string_view shown_name) {
+    startFailureLine(log, shown_name) << "it ended while other targets need it\n"
+                                      << std::flush;
 }
 
-void writeNotReady(std::ostream & /*log*/, std::string_view /*shown_name*/, std::chrono::seconds /*timeout*/) {
+void writeNotReady(std::ostream &log, std::string_view shown_name, std::chrono::seconds timeout) {
+    startFailureLine(log, shown_name) << "not ready after " << timeout.count() << " seconds\n"
+                                      << std::flush;
 }
 
-void writeCheckStartFailure(std::ostream & /*log*/, std::string_view /*shown_name*/, const StepStartError & /*error*/) {
+void writeCheckStartFailure(std::ostream &log, std::string_view shown_name, const StepStartError &error) {
+    startFailureLine(log, shown_name) << "cannot run its ready check: " << error.what() << '\n'
+                                      << std::flush;
 }
 
-void writeLastCheck(std::ostream & /*log*/, std::string_view /*shown_name*/, std::size_t /*name_width*/, const LastCheck & /*check*/) {
+void writeLastCheck(std::ostream &log, std::string_view shown_name, std::size_t name_width, const LastCheck &check) {
+    log << "notch: the last ready check of '" << shown_name << "' ";
+    if (!check.result) {
+        log << "was still running\n";
+    } else if (check.result->end == StepResult::End::kExited) {
+        log << "exited with " << check.result->code << '\n';
+    } else {
+        // The result of an interrupted check has no signal number.
+        const bool interrupted = check.result->end == StepResult::End::kInterrupted;
+        log << "was killed by signal " << (interrupted ? kInterruptSignal : check.result->code) << '\n';
+    }
+
+    PrefixedOutput output(shown_name, name_width, log);
+    for (const std::string_view text : {std::string_view(check.out), std::string_view(check.err)}) {
+        output.write(text);
+        output.finish();
+    }
+
+    log << std::flush;
 }
 
 void writeInterrupted(std::ostream &log) {
