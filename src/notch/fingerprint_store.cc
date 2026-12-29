@@ -72,6 +72,15 @@ bool isMissing(const std::filesystem::path &path) {
     return std::filesystem::symlink_status(path, error).type() == std::filesystem::file_type::not_found;
 }
 
+// Empties file, so that it holds no Fingerprint, as far as that can be done. Leaves
+// anything but a regular file alone, so that nothing is written through a symlink.
+void emptyInPlace(const std::filesystem::path &file) {
+    std::error_code ignored;
+    if (std::filesystem::symlink_status(file, ignored).type() != std::filesystem::file_type::regular) return;
+
+    std::filesystem::resize_file(file, 0, ignored);
+}
+
 // Creates folder, and the .gitignore in it, when they are missing. Throws
 // std::system_error when it can't.
 void prepareFolder(const std::filesystem::path &folder) {
@@ -124,6 +133,9 @@ std::optional<StoreProblem> removeFingerprint(const std::filesystem::path &root,
     std::error_code error;
     std::filesystem::remove(file, error);
     if (!error || isMissing(file)) return std::nullopt;
+
+    // Such as when .notch can't be written. The file itself often still can.
+    emptyInPlace(file);
 
     return StoreProblem{file, error.message()};
 }

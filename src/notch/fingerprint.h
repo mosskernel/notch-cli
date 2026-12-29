@@ -78,8 +78,10 @@ bool isUpToDate(const std::filesystem::path &root, const Target &target, const F
 std::optional<StoreProblem> storeFingerprint(const std::filesystem::path &root, std::string_view target_name, const Fingerprint &fingerprint);
 
 // Removes the stored Fingerprint of the Target called target_name, a valid Target name.
-// Never creates anything. Returns std::nullopt when none is stored afterwards, also when
-// there was none or .notch doesn't exist. After a problem, it may still be stored.
+// Never creates anything. Returns std::nullopt when its file is gone afterwards, also when
+// there was none or .notch doesn't exist. A file that can't be removed is emptied when
+// that is possible, so that it counts as none. That is a problem all the same. A symlink
+// in its place isn't followed. After a problem, it may still be stored.
 std::optional<StoreProblem> removeFingerprint(const std::filesystem::path &root, std::string_view target_name);
 
 }  // namespace notch

@@ -742,6 +742,31 @@ TEST_F(UpToDateEndToEndTest, WhenNothingCanBeStoredTheRunWarnsAndExits0) {
     }
 }
 
+TEST_F(UpToDateEndToEndTest, AFailureCountsAlsoWhenTheStoredFingerprintCannotBeRemoved) {
+#ifdef _WIN32
+    GTEST_SKIP() << "permissions of a folder don't stop removing on Windows";
+#else
+    dir_.write("in", "ok");
+    writeProject(target("build", "grep -q ok in", inputs("\"in\"")));
+    logOf("run build");
+    std::filesystem::permissions(path(".notch"), std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    const bool is_writable = std::ofstream(path(".notch/probe")).is_open();
+    const std::string warning = "notch: warning: cannot update " + path(".notch").string();
+
+    dir_.write("in", "bad");
+    const int code = runBinary("run build");
+    const std::string failure = err();
+    dir_.write("in", "ok");
+    const std::string again = logOf("run build");
+    std::filesystem::permissions(path(".notch"), std::filesystem::perms::owner_all);
+    if (is_writable) GTEST_SKIP() << "root can write everywhere";
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_NE(failure.find(warning), std::string::npos) << failure;
+    EXPECT_NE(again.find("> build: grep -q ok in\n"), std::string::npos) << again;
+#endif
+}
+
 TEST_F(UpToDateEndToEndTest, NamesThatAreNoFileNamesOnWindowsWork) {
     dir_.write("in", "1");
     writeProject(target("test:unit", "true", inputs("\"in\"")) + target("con", "true", inputs("\"in\"")));

@@ -198,6 +198,8 @@ All lines go to stderr, with the Target's name plain or qualified as in the rest
 - When a Dependency has no Fingerprint, notch doesn't read the Target's Inputs, so these warnings
   about them don't appear.
 - A damaged or unreadable stored Fingerprint counts as none, without a line.
+- A stored Fingerprint that can't be removed is made invalid in its place, so that it counts as none. The
+  third warning comes all the same.
 - There are no new exit codes for `run`. When everything is up to date, it exits 0.
 - An up-to-date Target is in neither line of the `--keep-going` summary.
 
@@ -259,6 +261,9 @@ All lines go to stderr, with the Target's name plain or qualified as in the rest
 - **Known limitation:** a notch that is killed can't remove Fingerprints any more. It removed
   those that matter before the first Step, so only Targets that ran at the same time and share
   Outputs are affected.
+- **Known limitation:** a stored Fingerprint that notch can neither remove nor write, as on a read-only file
+  system, or when a symlink has taken the place of its file, stays valid. After a failure or a
+  Target that shares an Output, a Target can then wrongly be up to date. The warning `cannot update` tells of it.
 - An older notch refuses a Project file with these keys, as it does with every unknown key.
 
 Readings made while planning, where the text above leaves room:

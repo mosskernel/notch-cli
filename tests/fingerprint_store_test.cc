@@ -412,6 +412,34 @@ TEST_F(FingerprintStoreTest, AFolderThatCannotBeWrittenIsReportedWithTheFileOfTh
     EXPECT_FALSE(removeFingerprint(root(), "test"));
 }
 
+TEST_F(FingerprintStoreTest, AFingerprintThatCannotBeRemovedCountsAsNoneAllTheSame) {
+    store("build", fingerprint_);
+    const ScopedReadOnlyFolder read_only(folder());
+    if (read_only.isWritable()) GTEST_SKIP() << "cannot make a folder that can't be written";
+
+    EXPECT_TRUE(removeFingerprint(root(), "build"));
+
+    EXPECT_FALSE(isUpToDate(root(), targetWith("build"), fingerprint_));
+}
+
+TEST_F(FingerprintStoreTest, ASymlinkInPlaceOfAFingerprintThatCannotBeRemovedIsNotFollowed) {
+    store("build", fingerprint_);
+    const std::filesystem::path file = storedFile();
+    const std::filesystem::path other = temp_.write("other", "mine");
+    std::filesystem::remove(file);
+    std::error_code error;
+    std::filesystem::create_symlink(other, file, error);
+    if (error) GTEST_SKIP() << "cannot create a symlink: " << error.message();
+    const ScopedReadOnlyFolder read_only(folder());
+    if (read_only.isWritable()) GTEST_SKIP() << "cannot make a folder that can't be written";
+
+    const std::optional<StoreProblem> problem = removeFingerprint(root(), "build");
+
+    ASSERT_TRUE(problem);
+    EXPECT_EQ(problem->path, file);
+    EXPECT_EQ(readFile(other), "mine");
+}
+
 TEST_F(FingerprintStoreTest, AGitignoreThatCannotBeWrittenIsReportedWithTheFileOfTheTarget) {
     temp_.mkdir(".notch");
     const ScopedReadOnlyFolder read_only(folder());
