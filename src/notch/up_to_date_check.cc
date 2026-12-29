@@ -47,7 +47,7 @@ bool anyOverlap(const std::vector<std::filesystem::path> &one, const std::vector
 struct UpToDateCheck::Impl {
     // The Fingerprint of checked, or std::nullopt when it has none. Writes the warnings
     // about its Inputs.
-    std::optional<Fingerprint> workOut(const CheckedTarget &checked) {
+    std::optional<Fingerprint> workOut(const CheckedTarget &checked) const {
         if (checked.target->inputs.empty()) return std::nullopt;
 
         std::vector<DependencyFingerprint> dependencies;

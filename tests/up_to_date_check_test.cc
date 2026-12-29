@@ -104,7 +104,7 @@ protected:
 
     // Puts a folder that can't be removed or replaced where the only stored Fingerprint
     // of app is. Returns its path.
-    std::filesystem::path blockStoredFingerprint() {
+    std::filesystem::path blockStoredFingerprint() const {
         std::filesystem::path stored;
         for (const auto &entry : std::filesystem::directory_iterator(app_root_.path() / ".notch")) {
             if (entry.path().filename() != ".gitignore") {

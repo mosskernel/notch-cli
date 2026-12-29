@@ -167,7 +167,7 @@ TEST_F(FingerprintTest, ChangesWhenInputsSwapTheirContents) {
 }
 
 TEST_F(FingerprintTest, ChangesWithAnyByteOfALargeInput) {
-    std::string content(300'000, 'x');
+    const std::string content(300'000, 'x');
     write("src/a", content);
     const Fingerprint before = now();
 

@@ -81,7 +81,7 @@ struct Pattern {
 using Progress = std::vector<std::size_t>;
 
 // What one more name does to a Progress.
-struct Step {
+struct Advance {
     Progress progress;               // for what is below the name
     Progress literal_progress;       // the same, but only through a part without '*'
     bool matches = false;            // whether the path up to the name matches by itself
@@ -137,14 +137,14 @@ Progress startOf(const Pattern &pattern) {
     return progress;
 }
 
-Step advance(const Pattern &pattern, const Progress &progress, const NativeString &name) {
-    Step step;
+Advance advance(const Pattern &pattern, const Progress &progress, const NativeString &name) {
+    Advance next;
     for (const std::size_t index : progress) {
         if (index == pattern.parts.size() || pattern.parts[index] == doubleStar()) {
-            addIndex(pattern, index, step.progress);
+            addIndex(pattern, index, next.progress);
             if (index == pattern.parts.size() || isFinalDoubleStar(pattern, index)) {
-                step.matches = true;
-                step.matches_with_star = true;
+                next.matches = true;
+                next.matches_with_star = true;
             }
             continue;
         }
@@ -153,16 +153,16 @@ Step advance(const Pattern &pattern, const Progress &progress, const NativeStrin
         if (!matchesStars(part, name)) continue;
 
         const bool is_last = index + 1 == pattern.parts.size();
-        addIndex(pattern, index + 1, step.progress);
-        step.matches = step.matches || is_last;
+        addIndex(pattern, index + 1, next.progress);
+        next.matches = next.matches || is_last;
         if (hasStar(part)) {
-            step.matches_with_star = step.matches_with_star || is_last;
+            next.matches_with_star = next.matches_with_star || is_last;
         } else {
-            addIndex(pattern, index + 1, step.literal_progress);
+            addIndex(pattern, index + 1, next.literal_progress);
         }
     }
 
-    return step;
+    return next;
 }
 
 // Whether everything below a folder with this Progress matches.
@@ -272,6 +272,7 @@ public:
             }
 
             if (unreadable_) return InputFiles{{}, {}, std::move(unreadable_)};
+
             if (!has_match_) {
                 found.unmatched.push_back(input.text);
             }
@@ -321,14 +322,14 @@ private:
         LeftOut left_out;
         for (std::size_t i = 0; i < left_out_.size(); ++i) {
             const Pattern &pattern = left_out_[i];
-            Step step = advance(pattern, above.progress[i], name);
+            Advance next = advance(pattern, above.progress[i], name);
             if (path.native() == pattern.start.native()) {
-                step.progress = startOf(pattern);
+                next.progress = startOf(pattern);
             }
 
-            left_out.itself = left_out.itself || step.matches;
-            left_out.all_below = left_out.all_below || matchesAllBelow(pattern, step.progress);
-            left_out.progress.push_back(std::move(step.progress));
+            left_out.itself = left_out.itself || next.matches;
+            left_out.all_below = left_out.all_below || matchesAllBelow(pattern, next.progress);
+            left_out.progress.push_back(std::move(next.progress));
         }
 
         return left_out;
@@ -357,8 +358,8 @@ private:
     // Looks at name in folder, if pattern can match it or something below it. is_listed
     // tells whether the name comes from the disk.
     void visit(const Pattern &pattern, const std::filesystem::path &folder, const NativeString &name, bool is_listed, const Progress &progress, const LeftOut &folder_left_out) {
-        const Step step = advance(pattern, progress, name);
-        if (!step.matches && step.progress.empty()) return;
+        const Advance next = advance(pattern, progress, name);
+        if (!next.matches && next.progress.empty()) return;
 
         const std::filesystem::path path = folder / name;
         const bool is_git = path.filename() == ".git" && !leadsToRoot(path);
@@ -366,8 +367,8 @@ private:
         if (is_git) return;
 
         const LeftOut left_out = leftOutBelow(folder_left_out, path, name);
-        const bool wants_itself = step.matches && !left_out.itself;
-        const bool wants_below = !step.progress.empty() && !left_out.all_below && !is_notch;
+        const bool wants_itself = next.matches && !left_out.itself;
+        const bool wants_below = !next.progress.empty() && !left_out.all_below && !is_notch;
         if (!wants_itself && !wants_below) return;
 
         std::error_code error;
@@ -382,7 +383,7 @@ private:
             const bool is_broken = type == std::filesystem::file_type::not_found || isSymlinkLoop(error);
             if (!is_broken && error) return fail(path, error);
 
-            const bool is_unentered = type == std::filesystem::file_type::directory && step.matches_with_star;
+            const bool is_unentered = type == std::filesystem::file_type::directory && next.matches_with_star;
             if (wants_itself && (is_broken || is_unentered)) {
                 addLink(path);
             }
@@ -394,7 +395,7 @@ private:
         }
 
         // Only a part without '*' follows a symlink, so a loop of them ends with the pattern.
-        const Progress &below = is_link ? step.literal_progress : step.progress;
+        const Progress &below = is_link ? next.literal_progress : next.progress;
         if (type == std::filesystem::file_type::directory && wants_below && !below.empty() && !unreadable_) {
             enter(pattern, path, below, left_out);
         }

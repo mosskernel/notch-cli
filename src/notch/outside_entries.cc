@@ -51,7 +51,9 @@ std::string climbOf(std::string_view path) {
 void addOutsideEntries(const Target &target, std::vector<OutsideEntry> &entries) {
     const auto add = [&entries](const PathEntry &entry, std::string_view path) {
         std::string climb = climbOf(path);
-        if (!climb.empty()) entries.push_back({&entry, std::move(climb)});
+        if (!climb.empty()) {
+            entries.push_back({&entry, std::move(climb)});
+        }
     };
 
     for (const PathEntry &input : target.inputs) {
@@ -72,7 +74,9 @@ std::vector<ProjectEntries> outsideEntriesByProject(std::span<const Project> pro
     const auto visit = [&projects, &found](const QualifiedName &name) {
         const Project *project = projectNamed(projects, name.project);
         auto group = std::ranges::find(found, project, &ProjectEntries::project);
-        if (group == found.end()) group = found.insert(found.end(), {project, {}});
+        if (group == found.end()) {
+            group = found.insert(found.end(), {project, {}});
+        }
 
         addOutsideEntries(project->targets.at(name.target), group->entries);
     };

@@ -86,7 +86,9 @@ protected:
     std::vector<std::filesystem::path> storedFiles() const {
         std::vector<std::filesystem::path> files;
         for (const auto &entry : std::filesystem::directory_iterator(folder())) {
-            if (entry.path().filename() != ".gitignore") files.push_back(entry.path());
+            if (entry.path().filename() != ".gitignore") {
+                files.push_back(entry.path());
+            }
         }
         std::sort(files.begin(), files.end());
 

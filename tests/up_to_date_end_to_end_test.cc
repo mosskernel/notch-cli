@@ -295,7 +295,9 @@ TEST_F(UpToDateEndToEndTest, AfterAFailureTheTargetRunsAlsoWithTheInputsOfAnEarl
         ASSERT_TRUE(isUpToDate("run build"));
 
         dir_.write("in", step_fails ? "bad" : "also good");
-        if (!step_fails) remove("sub");
+        if (!step_fails) {
+            remove("sub");
+        }
         EXPECT_EQ(runBinary("run build"), kExitTargetFailed);
         EXPECT_NE(err().find(step_fails ? "step 1 exited with 1" : "cannot run step 1"), std::string::npos) << err();
 
@@ -523,7 +525,9 @@ TEST_F(UpToDateEndToEndTest, SymlinksCountWithTheirFileAndALoopOfThemEnds) {
     dir_.mkdir("src");
     std::error_code error;
     std::filesystem::create_symlink(std::filesystem::path("..") / "real", path("src/link"), error);
-    if (!error) std::filesystem::create_directory_symlink("..", path("src/parent"), error);
+    if (!error) {
+        std::filesystem::create_directory_symlink("..", path("src/parent"), error);
+    }
     if (error) GTEST_SKIP() << "cannot create a symlink";
 
     writeProject(target("build", "true", inputs("\"src/**\"")));
@@ -711,7 +715,9 @@ TEST_F(UpToDateEndToEndTest, ADamagedOrDeletedFingerprintMakesTheTargetRunWithou
 
     std::filesystem::path stored;
     for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(path(".notch"))) {
-        if (entry.path().filename() != ".gitignore") stored = entry.path();
+        if (entry.path().filename() != ".gitignore") {
+            stored = entry.path();
+        }
     }
     ASSERT_FALSE(stored.empty());
     const std::string good = readFile(stored);
