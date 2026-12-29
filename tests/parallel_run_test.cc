@@ -745,7 +745,7 @@ TEST_F(ParallelRunTest, AStepEndedByAnInterruptStopsTheOthersWithAnInterrupt) {
 
 TEST_F(ParallelRunTest, TheFirstCtrlCAfterAStepEndedByAnotherInterruptKillsAtOnce) {
     out_buffer_.whenShown({"a | asked"}, [] { raise(SIGINT); });
-    addTarget("a", {"trap 'echo asked' INT; touch ready.txt; " + kIdle});
+    addTarget("a", {"trap 'echo asked' INT; : > ready.txt; " + kBusy});
     addTarget("b", {waitFor("ready.txt") + "; kill -INT $$"});
 
     const int code = runAll();
@@ -769,7 +769,7 @@ TEST_F(ParallelRunTest, CtrlCStopsEverythingAlsoWhenTheProcessesExitWithZero) {
 TEST_F(ParallelRunTest, LastWordsThatCannotBeWrittenAfterCtrlCAreStillAnInterrupt) {
     out_buffer_.whenShown({"a | ready"}, [] { raise(SIGINT); });
     log_buffer_.whenShown({"a | stopping"}, [this] { out_buffer_.breakDown(); });
-    addTarget("a", {"trap 'echo stopping >&2; printf lost; exit' INT; echo ready; " + kIdle});
+    addTarget("a", {"trap 'echo stopping >&2; printf lost; exit' INT; echo ready; " + kBusy});
 
     const int code = runAll();
 
@@ -1063,7 +1063,7 @@ TEST_F(ParallelRunTest, AfterCtrlCEveryUnfinishedTargetFinishesAsFailedInStageOr
     // They exit with 0, but may not have done all their work.
     out_buffer_.whenShown({"b | ready", "c | ready"}, [] { raise(SIGINT); });
     addTarget("a", {"false"});
-    addTarget("b", {"trap 'sleep 0.3; exit 0' INT; echo ready; " + kIdle});
+    addTarget("b", {"trap 'sleep 0.3; exit 0' INT; echo ready; " + kBusy});
     addTarget("c", {stopsOn("INT")});
     addTarget("d", {"true"});
     WritingCheck check({"a"}, log_);

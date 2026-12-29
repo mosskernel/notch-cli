@@ -971,9 +971,10 @@ TEST_F(UpToDateEndToEndTest, AfterCtrlCTheTargetRunsAlsoWithTheInputsOfAnEarlier
             remove("ready");
             dir_.write("in", "1");
             writeProject(
+                    // Starts no program while it waits: bash 3.2, the sh of macOS, loses a SIGINT
+                    // that comes just as a program it waited for ended.
                     target("a",
-                           "if [ -f slow ]; then trap \"" + tested.on_interrupt + "\" INT; echo > ready; " +
-                                   "n=0; while [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done; fi",
+                           "if [ -f slow ]; then trap \"" + tested.on_interrupt + "\" INT; echo > ready; while :; do :; done; fi",
                            inputs("\"in\"")) +
                     parallel("dev", "\"a\""));
             logOf(tested.args);

@@ -307,9 +307,15 @@ protected:
 // terminated too.
 inline const std::string kSilent = "exec 2>/dev/null; ";
 
+// Goes on until a signal ends it, in place of kIdle where that is SIGINT. It starts no
+// program: bash 3.2, the sh of macOS, loses a SIGINT that comes just as a program it
+// waited for ended. It keeps a core busy, so use it only for a Step that has a trap and
+// gets its SIGINT soon.
+inline const std::string kBusy = "while :; do :; done";
+
 // A Step that says "ready", and on signal "stopping" before it exits with 0.
 inline std::string stopsOn(const std::string &signal) {
-    return kSilent + "trap 'echo stopping; exit 0' " + signal + "; echo ready; touch ready.txt; " + kIdle;
+    return kSilent + "trap 'echo stopping; exit 0' " + signal + "; echo ready; : > ready.txt; " + (signal == "INT" ? kBusy : kIdle);
 }
 
 // A Step that says "ready", and ignores every request to stop.
