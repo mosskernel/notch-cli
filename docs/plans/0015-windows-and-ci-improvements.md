@@ -2,7 +2,7 @@
 
 - **Spec:** [0015](../specs/0015-windows-and-ci-improvements.md)
 - **Branch:** `perf/windows-and-ci`
-- **Status:** Approved
+- **Status:** In progress
 
 ## Tree
 
