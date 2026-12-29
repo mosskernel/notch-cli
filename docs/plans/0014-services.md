@@ -233,7 +233,7 @@ Use a build folder of your own when tasks share a checkout.
   Step ids no longer belong only to Steps of Targets, so `steps_` can't stay a vector indexed by id. Test every item
   under Waiting, Running, Failure and Stopping in the spec that can be shown without a Project file.
 - **Verify:** `notch run test -- -R ParallelRun --repeat until-fail:5`
-- [ ] Done
+- [x] Done
 
 ### G. runTargets picks the way to run
 
@@ -261,7 +261,7 @@ Use a build folder of your own when tasks share a checkout.
   (qualified names), and that a wrong name or a broken Workspace is reported first. `build api` and `-j 2 api web`
   aren't refused; use Services that end by themselves for those.
 - **Verify:** `notch run test -- -R "RunCommand|WorkspaceCommand"`
-- [ ] Done
+- [x] Done
 
 ### I. The README explains Services
 
