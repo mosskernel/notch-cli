@@ -20,7 +20,8 @@ constexpr int kExitTargetFailed = 1;
 // Shell can't pass on, Target arguments for a Parallel Target, or a name that
 // selects no Target: a Target the Project lacks, a malformed qualified name, or,
 // with `run --all`, a Target that no Member has. Also for a name, of `run` or
-// `version`, whose Project the Workspace lacks.
+// `version`, whose Project the Workspace lacks, and for a `run` without --jobs in which
+// a Service would keep a later Target from ever starting.
 constexpr int kExitUsage = 2;
 
 // Exit code for any Project file or Workspace file problem. That includes no
@@ -64,8 +65,9 @@ constexpr int kExitInterrupted = 130;
 // named by --file, or finds one by Discovery from
 // std::filesystem::current_path(). Returns the process exit code: kExitOk on
 // success, kExitUsage for a command line notch does not understand, a name that
-// selects no Target or Project, a Target argument the Shell can't pass on, or
-// Target arguments for a Parallel Target, and kExitProject when the Project file,
+// selects no Target or Project, a Target argument the Shell can't pass on,
+// Target arguments for a Parallel Target, or a run that a Service would keep from
+// going on, and kExitProject when the Project file,
 // or a Workspace file the command needs, is missing, unreadable or invalid, when an
 // Input or Output is outside its Project where it can't be, or when Members share a Tag
 // pattern.
@@ -121,6 +123,12 @@ constexpr int kExitInterrupted = 130;
 // checked and any Workspace is loaded, run prints the problems that findOutsideEntries
 // in outside_entries.h finds in the inputs and outputs of the Targets in the Run order
 // to err, and returns kExitProject.
+//
+// After that, and also before anything runs, run without --jobs refuses a Run order in
+// which findEndlessService in runner.h finds a Service that would keep a later Target from
+// ever starting: "notch: service '<name>' keeps running, so '<next>' would never start: use
+// -j, or list both in 'parallel'", on one line and with the names as the run would show
+// them, and kExitUsage. <next> can be a Dependency that args doesn't name.
 //
 // The workspace subcommand takes no arguments and prints the Workspace.
 //

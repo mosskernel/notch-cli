@@ -359,6 +359,84 @@ TEST(WorkspaceCommandTest, ArgumentsForAQualifiedParallelTargetAreRefusedWithThe
     EXPECT_EQ(listed.err, "> web/dev: echo ran > dev.txt x\n");
 }
 
+// Services that would keep the run from going on
+
+// A Project called name with a Service, serve, that nothing needs and that ends by
+// itself, and a Target, e2e, that depends on a Target of the Project lib.
+std::string serveFile(const std::string &name) {
+    return "[project]\nname = \"" + name +
+           "\"\nversion = \"1.0.0\"\n"
+           "[targets.serve]\ncommand = \"echo ran > marker.txt\"\nready = \"true\"\n"
+           "[targets.e2e]\ncommand = \"echo ran > marker.txt\"\ndepends_on = [\"lib/build\"]\n";
+}
+
+constexpr std::string_view kLibFile =
+        "[project]\nname = \"lib\"\nversion = \"1.0.0\"\n"
+        "[targets.build]\ncommand = \"echo ran > marker.txt\"\n";
+
+TEST(WorkspaceCommandTest, AServiceThatKeepsLaterTargetsFromStartingIsRefusedWithQualifiedNames) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"api\", \"web\", \"lib\"]\n");
+    dir.write("api/notch.toml", serveFile("api"));
+    dir.write("web/notch.toml", serveFile("web"));
+    dir.write("lib/notch.toml", kLibFile);
+    const ScopedCurrentPath current(dir.path() / "api");
+
+    struct TestCase {
+        std::vector<std::string_view> command_line;
+        std::string_view next;
+    };
+    // The last one names only Targets of the current Project, but e2e needs the Workspace.
+    const std::vector<TestCase> test_cases = {
+            {{"run", "--all", "serve"}, "web/serve"},
+            {{"run", "serve", "web/serve"}, "web/serve"},
+            {{"run", "serve", "e2e"}, "lib/build"},
+    };
+
+    for (const TestCase &test_case : test_cases) {
+        const Result result = runNotch(test_case.command_line);
+
+        EXPECT_EQ(result.exit_code, kExitUsage);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err, "notch: service 'api/serve' keeps running, so '" + std::string(test_case.next) +
+                                      "' would never start: use -j, or list both in 'parallel'\n");
+        for (const std::string_view project : {"api", "web", "lib"}) {
+            EXPECT_FALSE(std::filesystem::exists(dir.path() / project / "marker.txt")) << project;
+        }
+    }
+}
+
+TEST(WorkspaceCommandTest, AllWithServicesAndJobsIsNotRefused) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"api\", \"web\", \"lib\"]\n");
+    dir.write("api/notch.toml", serveFile("api"));
+    dir.write("web/notch.toml", serveFile("web"));
+    dir.write("lib/notch.toml", kLibFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "-j", "2", "--all", "serve"});
+
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_TRUE(std::filesystem::exists(dir.path() / "api" / "marker.txt"));
+    EXPECT_TRUE(std::filesystem::exists(dir.path() / "web" / "marker.txt"));
+}
+
+TEST(WorkspaceCommandTest, ABrokenWorkspaceIsReportedBeforeAServiceThatKeepsRunning) {
+    const TempDir dir;
+    const std::filesystem::path file = dir.write("notch-workspace.toml", kInvalidWorkspaceFile);
+    dir.write("api/notch.toml", serveFile("api"));
+    const ScopedCurrentPath current(dir.path() / "api");
+    const std::vector<std::vector<std::string_view>> command_lines = {{"run", "--all", "serve"}, {"run", "serve", "web/serve"}, {"run", "serve", "e2e"}};
+
+    for (const std::vector<std::string_view> &command_line : command_lines) {
+        const Result result = runNotch(command_line);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_TRUE(result.err.starts_with(file.string() + ":")) << result.err;
+        EXPECT_EQ(result.err.find("keeps running"), std::string::npos) << result.err;
+    }
+}
+
 // Commands that need no Workspace
 
 TEST(WorkspaceCommandTest, CommandsThatNeedNoWorkspaceIgnoreAnInvalidOne) {
