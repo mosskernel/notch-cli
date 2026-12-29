@@ -294,7 +294,7 @@ Use a build folder of your own when tasks share a checkout.
   - Existing behaviour: `notch run test -- -j 8` passes in full, and the new suites pass with `--repeat until-fail:10`.
   - `notch run lint`.
   - CI is green on Linux, macOS and Windows. This needs a push of the branch, so ask the user first.
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
