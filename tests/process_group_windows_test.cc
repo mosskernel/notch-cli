@@ -415,12 +415,14 @@ std::string outputOfInterruptedRun(const std::string &first, const std::string &
                                    const std::string &text, const std::function<void()> &action) {
     const std::vector<Target> targets = {Target{"first", "", {"first"}, {}, as(first), {}}, Target{"second", "", {"second"}, {}, as(second), {}}};
     const std::filesystem::path root = std::filesystem::current_path();
-    const std::vector<ListedTarget> listed = {{"first", &targets[0], root}, {"second", &targets[1], root}};
+    const std::vector<ParallelStage> stages = {{{{"first", &targets[0], root}, {"second", &targets[1], root}}, {}}};
+    ParallelOptions options;
+    options.grace_period = kDriverGrace;
     ReactingBuffer buffer(text, action);
     std::ostream out(&buffer);
     std::ofstream log(kLogFile, std::ios::binary);
 
-    const int code = runParallel(listed, 6, childShell(), out, log, kDriverGrace);
+    const int code = runParallel(stages, 6, options, childShell(), out, log).exit_code;
     if (code != kExitInterrupted || contentOf(kLogFile).find("notch: killed") != std::string::npos) return {};
 
     return buffer.str();

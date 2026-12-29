@@ -28,6 +28,7 @@ add_executable(notch_tests
     project_test.cc
     project_version_test.cc
     process_support_test.cc
+    processor_count_test.cc
     qualified_name_test.cc
     relationships_end_to_end_test.cc
     release_end_to_end_test.cc
@@ -35,6 +36,7 @@ add_executable(notch_tests
     run_end_to_end_test.cc
     run_order_test.cc
     runner_test.cc
+    step_report_test.cc
     target_arguments_test.cc
     target_selection_test.cc
     version_command_test.cc

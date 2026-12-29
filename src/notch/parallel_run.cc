@@ -1,11 +1,13 @@
 #include "notch/parallel_run.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <optional>
 #include <ostream>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -15,6 +17,7 @@
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/step_report.h"
+#include "notch/target_arguments.h"
 
 namespace notch {
 namespace {
@@ -31,51 +34,74 @@ constexpr bool kKeyReachesSteps = false;
 // Why a run stops: the first thing that ended it.
 enum class Cause {
     kSucceeded,
-    kFailed,  // also when output can't be written
+    kNothingLeft,  // with keep_going: a Target failed, and nothing runs or can start
+    kFailed,       // also when output can't be written
     kInterrupted,
     kEndRequested,
 };
 
-// How far one listed Target is.
-struct Progress {
+// How far one Target is.
+struct TargetProgress {
+    enum class State {
+        kUnfinished,  // also before its stage starts
+        kSucceeded,
+        kFailed,
+    };
+
+    const StageTarget *target;
+    std::size_t stage;  // index of its stage
     std::size_t steps_started = 0;
-    bool finished = false;  // every Step succeeded
-    bool killed = false;    // the line about it was written
+    State state = State::kUnfinished;
+    bool killed = false;  // the line about it was written
+};
+
+// How far one stage is.
+struct StageProgress {
+    std::size_t first_target;            // index of its first Target; the others follow it
+    std::size_t unfinished;              // how many of its Targets haven't ended
+    std::vector<std::size_t> waits_for;  // indexes of Targets
+    bool started = false;
 };
 
 // A Step that was started, and where its output goes.
 struct StartedStep {
-    std::size_t target;  // index in the listed Targets
+    std::size_t target;  // index of its Target
     PrefixedOutput out;
     PrefixedOutput err;
 };
 
-// Writes that the Targets called names are stopped, or nothing when there are none.
-void writeStoppingLine(std::ostream &log, std::span<const std::string> names) {
-    if (names.empty()) return;
-
-    log << "notch: stopping ";
-    for (std::size_t index = 0; index < names.size(); ++index) {
-        log << (index == 0 ? "'" : ", '") << names[index] << "'";
-    }
-    log << '\n'
-        << std::flush;
+// The text of a Step as it runs: with the Target arguments when it is the last one.
+std::string stepText(const StageTarget &target, std::size_t index, ShellKind kind) {
+    const std::vector<std::string> &steps = target.target->steps;
+    return index + 1 == steps.size() ? appendArguments(kind, steps[index], target.args) : steps[index];
 }
 
-// One call of runParallel, once there is a group to run the Steps in.
+// One call of runParallel, once there is a group to run the Steps in. Targets are
+// counted through all stages, in the order of the stages and their targets.
 class ParallelRun {
 public:
     // Everything passed must outlive this object.
-    ParallelRun(std::span<const ListedTarget> targets, std::size_t name_width, const Shell &shell,
-                std::ostream &out, std::ostream &log, std::chrono::milliseconds grace_period, ProcessGroup &group)
-        : targets_(targets), name_width_(name_width), shell_(shell), out_(out), log_(log), grace_period_(grace_period), group_(group), progress_(targets.size()) {}
-
-    // Runs the Targets and stops what they leave behind. Returns the exit code, or
-    // ends notch when it was asked to end.
-    int run() {
-        for (std::size_t target = 0; target < targets_.size() && !cause_; ++target) {
-            startNextStep(target);
+    ParallelRun(std::span<const ParallelStage> stages, std::size_t name_width, const ParallelOptions &options,
+                const Shell &shell, std::ostream &out, std::ostream &log, ProcessGroup &group)
+        : name_width_(name_width), options_(options), shell_(shell), out_(out), log_(log), group_(group) {
+        std::unordered_map<const Target *, std::size_t> indexes;
+        for (const ParallelStage &stage : stages) {
+            StageProgress progress{targets_.size(), stage.targets.size(), {}};
+            for (const Target *target : stage.waits_for) {
+                progress.waits_for.push_back(indexes.at(target));
+            }
+            for (const StageTarget &target : stage.targets) {
+                indexes.emplace(target.target, targets_.size());
+                targets_.push_back({&target, stages_.size()});
+            }
+            stages_.push_back(std::move(progress));
         }
+    }
+
+    // Runs the stages and stops what they leave behind. Returns the result, or ends
+    // notch when it was asked to end.
+    ParallelResult run() {
+        startReadyStages();
 
         while (const std::optional<ProcessGroup::Event> event = group_.next()) {
             std::visit([this](const auto &happened) { handle(happened); }, *event);
@@ -95,7 +121,7 @@ public:
             group_.endNotch();
         }
 
-        return exitCode();
+        return result();
     }
 
 private:
@@ -112,28 +138,30 @@ private:
         flush();
         if (cause_) return;
 
-        const std::size_t target = step.target;
+        const std::size_t index = step.target;
+        const TargetProgress &target = targets_[index];
         if (ended.result.end == StepResult::End::kInterrupted) {
             stop(Cause::kInterrupted, StopRequest::kInterrupt);
             key_press_handled_ = kKeyReachesSteps;
         } else if (ended.result.end != StepResult::End::kExited || ended.result.code != 0) {
-            stop(Cause::kFailed, StopRequest::kEnd);
-            writeFailure(log_, targets_[target].shown_name, progress_[target].steps_started, ended.result);
-            writeStopping(target);
-        } else if (progress_[target].steps_started < targets_[target].target->steps.size()) {
-            startNextStep(target);
+            failTarget(index, [&] { writeFailure(log_, target.target->shown_name, target.steps_started, ended.result); });
+            startReadyStages();
+        } else if (target.steps_started < target.target->target->steps.size()) {
+            startNextStep(index);
+            startReadyStages();
         } else {
-            finishTarget(target);
+            endTarget(index, TargetProgress::State::kSucceeded);
+            startReadyStages();
         }
     }
 
     void handle(const ProcessGroup::Killed &killed) {
-        const std::size_t target = steps_[killed.id].target;
-        if (progress_[target].killed) return;
+        TargetProgress &target = targets_[steps_[killed.id].target];
+        if (target.killed) return;
 
-        progress_[target].killed = true;
-        log_ << "notch: killed '" << targets_[target].shown_name << "': still running after "
-             << std::chrono::duration_cast<std::chrono::seconds>(grace_period_).count() << " seconds\n";
+        target.killed = true;
+        log_ << "notch: killed '" << target.target->shown_name << "': still running after "
+             << std::chrono::duration_cast<std::chrono::seconds>(options_.grace_period).count() << " seconds\n";
         flush();
     }
 
@@ -145,7 +173,11 @@ private:
         if (std::exchange(key_press_handled_, false)) return;
 
         group_.killAll();
-        if (cause_ == Cause::kSucceeded) {
+        if (!onlyLeftoversStopped()) return;
+
+        if (options_.keep_going) {
+            interrupted_while_stopping_ = true;
+        } else {
             cause_ = Cause::kInterrupted;
         }
     }
@@ -157,36 +189,83 @@ private:
         }
     }
 
-    // Starts the next Step of a Target, which must have one. Stops the run when that
-    // fails, or when the echo can't be written.
-    void startNextStep(std::size_t target) {
-        const ListedTarget &listed = targets_[target];
-        const std::string &step = listed.target->steps[progress_[target].steps_started++];
+    // Starts the stages that are ready, in order, while a Job is free. Ends the run
+    // when nothing runs after that, since then nothing can start any more either. Does
+    // nothing once the run stops.
+    void startReadyStages() {
+        // One pass is enough: starting a stage never makes another one ready.
+        for (StageProgress &stage : stages_) {
+            if (cause_ || running_stages_ == options_.jobs) break;
+
+            if (!stage.started && isReady(stage)) {
+                startStage(stage);
+            }
+        }
+        if (cause_ || running_stages_ > 0) return;
+
+        stop(failedTargets().empty() ? Cause::kSucceeded : Cause::kNothingLeft, StopRequest::kEnd);
+    }
+
+    bool isReady(const StageProgress &stage) const {
+        return std::all_of(stage.waits_for.begin(), stage.waits_for.end(), [this](std::size_t target) {
+            return targets_[target].state == TargetProgress::State::kSucceeded;
+        });
+    }
+
+    // Starts every Target of a stage, or those before the one that stops the run.
+    void startStage(StageProgress &stage) {
+        stage.started = true;
+        ++running_stages_;
+
+        const std::size_t end = stage.first_target + stage.unfinished;
+        for (std::size_t target = stage.first_target; target < end && !cause_; ++target) {
+            startNextStep(target);
+        }
+    }
+
+    // Starts the next Step of a Target, which must have one. The Target fails when that
+    // can't be done, and the run stops when the echo can't be written.
+    void startNextStep(std::size_t index) {
+        TargetProgress &target = targets_[index];
+        const StageTarget &listed = *target.target;
+        const std::string step = stepText(listed, target.steps_started++, shell_.kind);
 
         writeEcho(log_, listed.shown_name, step);
         flush();
         if (cause_) return;
 
         // Ids count from 0, so they are the indexes in steps_.
-        steps_.push_back({target, PrefixedOutput(listed.shown_name, name_width_, out_), PrefixedOutput(listed.shown_name, name_width_, log_)});
+        steps_.push_back({index, PrefixedOutput(listed.shown_name, name_width_, out_), PrefixedOutput(listed.shown_name, name_width_, log_)});
         try {
             group_.start(shell_, step, listed.root / listed.target->cwd, listed.target->env);
         } catch (const StepStartError &error) {
             steps_.pop_back();
-            stop(Cause::kFailed, StopRequest::kEnd);
-            writeStartFailure(log_, listed.shown_name, progress_[target].steps_started, error);
-            writeStopping(target);
+            failTarget(index, [&] { writeStartFailure(log_, listed.shown_name, target.steps_started, error); });
         }
     }
 
-    // Notes that every Step of a Target succeeded, and ends the run after the last one.
-    void finishTarget(std::size_t target) {
-        progress_[target].finished = true;
-        for (const Progress &progress : progress_) {
-            if (!progress.finished) return;
+    // Notes that a Target failed, and writes its failure line with write_line. Stops the
+    // run, unless it keeps going.
+    template <typename WriteLine>
+    void failTarget(std::size_t index, const WriteLine &write_line) {
+        endTarget(index, TargetProgress::State::kFailed);
+        if (options_.keep_going) {
+            write_line();
+            flush();
+            return;
         }
 
-        stop(Cause::kSucceeded, StopRequest::kEnd);
+        stop(Cause::kFailed, StopRequest::kEnd);
+        write_line();
+        writeUnfinished();
+    }
+
+    // Notes how a Target ended, which frees the Job of its stage after the last one.
+    void endTarget(std::size_t index, TargetProgress::State state) {
+        targets_[index].state = state;
+        if (--stages_[targets_[index].stage].unfinished == 0) {
+            --running_stages_;
+        }
     }
 
     void stop(Cause cause, StopRequest request) {
@@ -194,17 +273,17 @@ private:
         group_.askToStop(request);
     }
 
-    // Writes which Targets are stopped because of failed: all others that haven't
-    // finished.
-    void writeStopping(std::size_t failed) {
+    // Writes which Targets are stopped because another one failed: all of the started
+    // stages that haven't ended.
+    void writeUnfinished() {
         std::vector<std::string> names;
-        for (std::size_t target = 0; target < targets_.size(); ++target) {
-            if (target != failed && !progress_[target].finished) {
-                names.push_back(targets_[target].shown_name);
+        for (const TargetProgress &target : targets_) {
+            if (stages_[target.stage].started && target.state == TargetProgress::State::kUnfinished) {
+                names.push_back(target.target->shown_name);
             }
         }
 
-        writeStoppingLine(log_, names);
+        writeStopping(log_, names);
     }
 
     // Flushes both streams, and stops the run when one of them can't be written.
@@ -215,65 +294,85 @@ private:
 
         if (!cause_) {
             stop(Cause::kFailed, StopRequest::kEnd);
-        } else if (cause_ == Cause::kSucceeded) {
-            // The Targets succeeded, but not everything they wrote was shown.
+        } else if (onlyLeftoversStopped()) {
+            // Every Target had ended, but not everything they wrote was shown.
             cause_ = Cause::kFailed;
         }
     }
 
-    int exitCode() const {
-        if (cause_ == Cause::kSucceeded) return kExitOk;
-        if (cause_ == Cause::kInterrupted) return kExitInterrupted;
-
-        return kExitTargetFailed;
+    // Whether the run stops because every Target that could run has ended.
+    bool onlyLeftoversStopped() const {
+        return cause_ == Cause::kSucceeded || cause_ == Cause::kNothingLeft;
     }
 
-    std::span<const ListedTarget> targets_;
+    std::vector<const Target *> failedTargets() const {
+        std::vector<const Target *> failed;
+        for (const TargetProgress &target : targets_) {
+            if (target.state == TargetProgress::State::kFailed) {
+                failed.push_back(target.target->target);
+            }
+        }
+
+        return failed;
+    }
+
+    ParallelResult result() const {
+        if (cause_ == Cause::kSucceeded) return {kExitOk, {}, interrupted_while_stopping_};
+        if (cause_ == Cause::kNothingLeft) return {kExitTargetFailed, failedTargets(), interrupted_while_stopping_};
+        if (cause_ == Cause::kInterrupted) return {kExitInterrupted, {}};
+
+        return {kExitTargetFailed, {}, interrupted_while_stopping_};
+    }
+
     std::size_t name_width_;
+    const ParallelOptions &options_;
     const Shell &shell_;
     std::ostream &out_;
     std::ostream &log_;
-    std::chrono::milliseconds grace_period_;
     ProcessGroup &group_;
 
-    std::vector<Progress> progress_;  // by index in targets_
+    std::vector<TargetProgress> targets_;  // of all stages
+    std::vector<StageProgress> stages_;
+    std::size_t running_stages_ = 0;  // each takes a Job
     std::vector<StartedStep> steps_;  // by StepId
     std::optional<Cause> cause_;      // empty until the run stops
     bool end_requested_ = false;
+    bool interrupted_while_stopping_ = false;
     bool key_press_handled_ = false;  // the next Interrupted is for the key press that ended a Step
 };
 
 // Writes the lines for a group that can't be set up, as if the first Step of the
-// first Target couldn't start.
-void writeSetUpFailure(std::span<const ListedTarget> targets, std::ostream &log, const StepStartError &error) {
-    const ListedTarget &first = targets.front();
-    writeEcho(log, first.shown_name, first.target->steps.front());
+// first Target couldn't start. targets are those of the first stage.
+void writeSetUpFailure(std::span<const StageTarget> targets, ShellKind kind, std::ostream &log, const StepStartError &error) {
+    const StageTarget &first = targets.front();
+    writeEcho(log, first.shown_name, stepText(first, 0, kind));
     writeStartFailure(log, first.shown_name, 1, error);
 
     std::vector<std::string> others;
-    for (const ListedTarget &target : targets.subspan(1)) {
+    for (const StageTarget &target : targets.subspan(1)) {
         others.push_back(target.shown_name);
     }
-    writeStoppingLine(log, others);
+    writeStopping(log, others);
 }
 
 }  // namespace
 
-int runParallel(std::span<const ListedTarget> targets, std::size_t name_width, const Shell &shell,
-                std::ostream &out, std::ostream &log, std::chrono::milliseconds grace_period) {
+ParallelResult runParallel(std::span<const ParallelStage> stages, std::size_t name_width,
+                           const ParallelOptions &options, const Shell &shell,
+                           std::ostream &out, std::ostream &log) {
     // The group changes how both streams are written while it lives.
     out.flush();
     log.flush();
 
     std::optional<ProcessGroup> group;
     try {
-        group.emplace(grace_period);
+        group.emplace(options.grace_period);
     } catch (const StepStartError &error) {
-        writeSetUpFailure(targets, log, error);
-        return kExitTargetFailed;
+        writeSetUpFailure(stages.front().targets, shell.kind, log, error);
+        return {kExitTargetFailed, {}};
     }
 
-    return ParallelRun(targets, name_width, shell, out, log, grace_period, *group).run();
+    return ParallelRun(stages, name_width, options, shell, out, log, *group).run();
 }
 
 }  // namespace notch

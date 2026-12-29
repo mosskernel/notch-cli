@@ -1,8 +1,8 @@
 #ifndef NOTCH_PREFIXED_OUTPUT_H_
 #define NOTCH_PREFIXED_OUTPUT_H_
 
-// Internal to notch_core: how the output of the Targets that a Parallel Target
-// lists is shown.
+// Internal to notch_core: how the output of Targets that run at the same time is
+// shown: those that a Parallel Target lists, and every Target of a run with -j.
 
 #include <cstddef>
 #include <ostream>

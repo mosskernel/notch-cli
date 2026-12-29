@@ -14,6 +14,7 @@
 
 #include "notch/files.h"
 #include "notch/process.h"
+#include "notch/processor_count.h"
 #include "notch/project.h"
 #include "notch/project_printer.h"
 #include "notch/project_rules.h"
@@ -29,6 +30,9 @@
 namespace notch {
 namespace {
 
+// The highest number of Jobs that `run --jobs` takes, also for `auto`.
+constexpr std::size_t kMaxJobs = 1024;
+
 constexpr std::string_view kUsage =
         "Usage: notch [--help] [--version] [-f|--file <path>] <subcommand>\n"
         "\n"
@@ -41,11 +45,15 @@ constexpr std::string_view kUsage =
         "\n"
         "Subcommands:\n"
         "  project             print the Project as notch understands it\n"
-        "  run [--all] <target>... [-- <arg>...]\n"
+        "  run [--all] [-j|--jobs <n>] [--keep-going] <target>... [-- <arg>...]\n"
         "                      run targets and their dependencies;\n"
         "                      <project>/<target> names a target in another project;\n"
         "                      --all runs them in every project of the workspace;\n"
-        "                      arguments after -- go to the target's last step\n"
+        "                      arguments after -- go to the target's last step;\n"
+        "                      --jobs runs up to <n> of them at the same time,\n"
+        "                      or one per processor core with 'auto';\n"
+        "                      --keep-going goes on after a failure with every\n"
+        "                      target that doesn't depend on the failed one\n"
         "  workspace           print the Workspace as notch understands it\n"
         "  version [--all] [--dry-run] [--json] [--release] [<project>...]\n"
         "                      bump the Version from Conventional Commits;\n"
@@ -165,6 +173,7 @@ struct RunRequest {
     bool all = false;
     std::vector<std::string_view> names;  // at least one; all plain when all is set
     std::vector<std::string> args;        // the Target arguments; only with exactly one name
+    RunOptions options;
 };
 
 // A name that holds a '/' is qualified, also when it is malformed.
@@ -172,7 +181,26 @@ bool isQualified(std::string_view name) {
     return name.find('/') != std::string_view::npos;
 }
 
-// Splits args at the first `--` into names, with --all among them, and Target
+// The number of Jobs that value, that of --jobs, stands for, or std::nullopt when
+// it is neither a number from 1 to kMaxJobs nor `auto`.
+std::optional<std::size_t> parseJobs(std::string_view value) {
+    if (value == "auto") return std::min(processorCount(), kMaxJobs);
+
+    std::size_t jobs = 0;
+    for (const char character : value) {
+        if (character < '0' || character > '9') return std::nullopt;
+
+        // Checked for every digit, so that a long number can't overflow.
+        jobs = jobs * 10 + static_cast<std::size_t>(character - '0');
+        if (jobs > kMaxJobs) return std::nullopt;
+    }
+
+    if (jobs == 0) return std::nullopt;
+
+    return jobs;
+}
+
+// Splits args at the first `--` into names, with the options among them, and Target
 // arguments. Prints the first usage error to err and returns std::nullopt when
 // there is one.
 std::optional<RunRequest> parseRunRequest(std::span<const std::string_view> args, std::ostream &err) {
@@ -185,11 +213,33 @@ std::optional<RunRequest> parseRunRequest(std::span<const std::string_view> args
     RunRequest request;
     request.args.assign(separator == args.end() ? separator : separator + 1, args.end());
 
-    for (const std::string_view arg : std::span<const std::string_view>(args.begin(), separator)) {
+    const std::span<const std::string_view> before(args.begin(), separator);
+    for (std::size_t index = 0; index < before.size(); ++index) {
+        const std::string_view arg = before[index];
+
         if (arg == "--all") {
             if (request.all) return fail("--all given more than once");
 
             request.all = true;
+            continue;
+        }
+
+        if (arg == "--jobs" || arg == "-j") {
+            const std::string problem = "--jobs needs a number from 1 to " + std::to_string(kMaxJobs) + " or 'auto'";
+            if (request.options.jobs) return fail("--jobs given more than once");
+            if (index + 1 == before.size()) return fail(problem);
+
+            const std::string_view value = before[++index];
+            request.options.jobs = parseJobs(value);
+            if (!request.options.jobs) return fail(problem + ", got '" + std::string(value) + "'");
+
+            continue;
+        }
+
+        if (arg == "--keep-going") {
+            if (request.options.keep_going) return fail("--keep-going given more than once");
+
+            request.options.keep_going = true;
             continue;
         }
 
@@ -250,10 +300,10 @@ std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, c
     return loadWorkspaceFile(*file, err);
 }
 
-// Runs `notch run [--all] <target>... [-- <arg>...]`: checks args, loads the
-// current Project and the Workspace, each only when the run needs it, checks
-// the names against their Targets and the arguments against the Target and the
-// Shell, then runs the Targets and their Dependencies.
+// Runs `notch run [--all] [-j|--jobs <n>] [--keep-going] <target>... [-- <arg>...]`:
+// checks args, loads the current Project and the Workspace, each only when the run
+// needs it, checks the names against their Targets and the arguments against the
+// Target and the Shell, then runs the Targets and their Dependencies.
 int runRun(const std::optional<std::filesystem::path> &file, std::span<const std::string_view> args,
            std::ostream &out, std::ostream &err) {
     const std::optional<RunRequest> request = parseRunRequest(args, err);
@@ -318,7 +368,7 @@ int runRun(const std::optional<std::filesystem::path> &file, std::span<const std
     // Nothing of notch's own may interleave with the Steps' output.
     out.flush();
     const NameStyle style = workspace ? NameStyle::kQualified : NameStyle::kPlain;
-    return runTargets(projects, selection.targets, request->args, style, *shell, out, err);
+    return runTargets(projects, selection.targets, request->args, request->options, style, *shell, out, err);
 }
 
 // Today's date for the Changelog, or nullopt after writing why it can't be

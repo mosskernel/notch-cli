@@ -61,10 +61,10 @@ private:
     std::optional<std::string> previous_;
 };
 
-// The handler SIGINT has in the test process right now.
-void (*currentSigintHandler())(int) {
+// The handler signal has in the test process right now.
+void (*currentHandler(int signal))(int) {
     struct sigaction action{};
-    sigaction(SIGINT, nullptr, &action);
+    sigaction(signal, nullptr, &action);
     return action.sa_handler;
 }
 
@@ -195,6 +195,113 @@ TEST(ProcessTest, AStepKilledBySigintIsInterruptedAndNotchSurvives) {
 
     EXPECT_EQ(result.end, End::kInterrupted);
     EXPECT_EQ(result.code, 0);
+    EXPECT_FALSE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchGotIsReportedWhenTheStepSucceeds) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; exit 0", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchGotIsReportedWhenTheStepFails) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; exit 1", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 1);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchAndTheStepGotIsReportedAsBoth) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; kill -INT $$", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kInterrupted);
+    EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessTest, ACtrlCDuringAnEarlierStepIsNotReportedAgain) {
+    const TempDir dir;
+    runStep(findShell(), "kill -INT $PPID", dir.path(), {});
+
+    const StepResult result = runStep(findShell(), "exit 0", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, NotchWaitsForTheStepAfterACtrlC) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; sleep 0.2; echo done > out.txt; exit 3", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.code, 3);
+    EXPECT_EQ(readFile(dir.path() / "out.txt"), "done\n");
+}
+
+TEST(ProcessTest, ASigquitThatNotchGotIsNotACtrlC) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -QUIT $PPID", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessTest, ASigquitThatNotchGotIsReportedHoweverTheStepExits) {
+    const TempDir dir;
+
+    for (const int code : {0, 1}) {
+        const StepResult result = runStep(findShell(), "kill -QUIT $PPID; exit " + std::to_string(code), dir.path(), {});
+
+        EXPECT_TRUE(result.notch_quit) << code;
+        EXPECT_EQ(result.end, End::kExited) << code;
+        EXPECT_EQ(result.code, code);
+    }
+}
+
+TEST(ProcessTest, WithoutASigquitNoneIsReported) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "exit 0", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_quit);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchGotIsNotASigquit) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_quit);
+    EXPECT_TRUE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, ACtrlCAndASigquitAreBothReported) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; kill -QUIT $PPID", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_quit);
+    EXPECT_TRUE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, ASigquitDuringAnEarlierStepIsNotReportedAgain) {
+    const TempDir dir;
+    runStep(findShell(), "kill -QUIT $PPID", dir.path(), {});
+
+    const StepResult result = runStep(findShell(), "exit 0", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_quit);
 }
 
 TEST(ProcessTest, AStepThatExits130ByItselfIsAnOrdinaryExit) {
@@ -208,11 +315,13 @@ TEST(ProcessTest, AStepThatExits130ByItselfIsAnOrdinaryExit) {
 
 TEST(ProcessTest, NotchsSignalHandlersAreRestoredAfterTheStep) {
     const TempDir dir;
-    const auto before = currentSigintHandler();
+    const auto before = currentHandler(SIGINT);
+    const auto before_quit = currentHandler(SIGQUIT);
 
-    runStep(findShell(), "exit 0", dir.path(), {});
+    runStep(findShell(), "kill -QUIT $PPID", dir.path(), {});
 
-    EXPECT_EQ(currentSigintHandler(), before);
+    EXPECT_EQ(currentHandler(SIGINT), before);
+    EXPECT_EQ(currentHandler(SIGQUIT), before_quit);
 }
 
 TEST(ProcessTest, AMissingCwdThrowsNamingTheFolder) {

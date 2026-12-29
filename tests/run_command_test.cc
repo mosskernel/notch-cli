@@ -102,6 +102,132 @@ TEST(RunCommandTest, AnOptionAfterATargetNameIsCheckedBeforeTheProjectLoads) {
     EXPECT_TRUE(result.err.starts_with("notch: run takes only target names before '--', got '--version'\n\nUsage: notch ")) << result.err;
 }
 
+// Jobs and keep-going
+
+TEST(RunCommandTest, JobsAndKeepGoingAreAcceptedBeforeBetweenAndAfterNames) {
+    const std::vector<std::vector<std::string_view>> command_lines = {
+            {"run", "-j", "1", "a", "b"},
+            {"run", "a", "-j", "1024", "b"},
+            {"run", "a", "b", "--jobs", "4"},
+            {"run", "a", "-j", "auto", "b"},
+            {"run", "a", "b", "-j", "04"},
+            {"run", "-j", "0000000000000000000000000000000000000004", "a", "b"},
+            {"run", "--keep-going", "a", "b"},
+            {"run", "a", "--keep-going", "b"},
+            {"run", "a", "b", "--keep-going"},
+            {"run", "--keep-going", "a", "--jobs", "2", "b"},
+    };
+
+    for (const std::vector<std::string_view> &command_line : command_lines) {
+        const TempDir dir;
+        dir.write("notch.toml", kTwoTargetsFile);
+        const ScopedCurrentPath current(dir.path());
+
+        const Result result = runNotch(command_line);
+
+        EXPECT_EQ(result.exit_code, kExitOk) << ::testing::PrintToString(command_line) << result.err;
+        EXPECT_TRUE(std::filesystem::exists(dir.path() / "a.txt")) << ::testing::PrintToString(command_line);
+        EXPECT_TRUE(std::filesystem::exists(dir.path() / "b.txt")) << ::testing::PrintToString(command_line);
+    }
+}
+
+TEST(RunCommandTest, JobsWithAnyOtherValueIsAUsageErrorAndNothingRuns) {
+    const TempDir dir;
+    dir.write("notch.toml", kBuildFile);
+    const ScopedCurrentPath current(dir.path());
+    // The last one is 2^64 + 1, which would wrap around to 1.
+    const std::vector<std::string_view> values = {
+            "0",
+            "00",
+            "1025",
+            "-1",
+            "+4",
+            "4x",
+            "x4",
+            " 4",
+            "4 ",
+            "1.5",
+            "0x4",
+            "build",
+            "",
+            "Auto",
+            "auto ",
+            "--all",
+            "--keep-going",
+            "-j",
+            "123456789012345678901234567890",
+            "18446744073709551617",
+    };
+
+    for (const std::string_view option : {"-j", "--jobs"}) {
+        for (const std::string_view value : values) {
+            const Result result = runNotch({"run", option, value, "build"});
+
+            EXPECT_EQ(result.exit_code, kExitUsage) << value;
+            EXPECT_EQ(result.out, "") << value;
+            EXPECT_TRUE(result.err.starts_with("notch: --jobs needs a number from 1 to 1024 or 'auto', got '" + std::string(value) + "'\n\nUsage: notch ")) << result.err;
+            EXPECT_FALSE(std::filesystem::exists(dir.path() / "marker.txt")) << value;
+        }
+    }
+}
+
+TEST(RunCommandTest, WrongJobsAndKeepGoingAreUsageErrorsEvenWithoutAProjectFile) {
+    struct Case {
+        std::vector<std::string_view> command_line;
+        std::string_view message;
+    };
+
+    const TempDir dir;
+    dir.mkdir(".git");
+    const ScopedCurrentPath current(dir.path());
+    const std::vector<Case> cases = {
+            // No value
+            {{"run", "build", "-j"}, "--jobs needs a number from 1 to 1024 or 'auto'"},
+            {{"run", "build", "--jobs"}, "--jobs needs a number from 1 to 1024 or 'auto'"},
+            {{"run", "build", "-j", "--", "x"}, "--jobs needs a number from 1 to 1024 or 'auto'"},
+            {{"run", "build", "-j", "--", "4"}, "--jobs needs a number from 1 to 1024 or 'auto'"},
+            // Another value
+            {{"run", "build", "-j", "0"}, "--jobs needs a number from 1 to 1024 or 'auto', got '0'"},
+            // More than once
+            {{"run", "-j", "2", "--jobs", "2", "build"}, "--jobs given more than once"},
+            {{"run", "--jobs", "2", "build", "-j", "nope"}, "--jobs given more than once"},
+            {{"run", "build", "-j", "2", "-j"}, "--jobs given more than once"},
+            {{"run", "--keep-going", "build", "--keep-going"}, "--keep-going given more than once"},
+            // No space before the value
+            {{"run", "-j4", "build"}, "run takes only target names before '--', got '-j4'"},
+            {{"run", "--jobs=4", "build"}, "run takes only target names before '--', got '--jobs=4'"},
+            // The first error from left to right
+            {{"run", "-j", "0", "-x"}, "--jobs needs a number from 1 to 1024 or 'auto', got '0'"},
+            {{"run", "-x", "-j", "0"}, "run takes only target names before '--', got '-x'"},
+            {{"run", "--all", "--all", "-j"}, "--all given more than once"},
+            {{"run", "--keep-going", "--keep-going", "-j", "0"}, "--keep-going given more than once"},
+            // Options before names and Target arguments
+            {{"run", "-j", "0"}, "--jobs needs a number from 1 to 1024 or 'auto', got '0'"},
+            {{"run", "a", "b", "-j", "0", "--", "x"}, "--jobs needs a number from 1 to 1024 or 'auto', got '0'"},
+            {{"run", "-j", "2", "--keep-going"}, "run needs at least one target"},
+    };
+
+    for (const Case &test_case : cases) {
+        const Result result = runNotch(test_case.command_line);
+
+        EXPECT_EQ(result.exit_code, kExitUsage) << result.err;
+        EXPECT_EQ(result.out, "");
+        EXPECT_TRUE(result.err.starts_with("notch: " + std::string(test_case.message) + "\n\nUsage: notch ")) << ::testing::PrintToString(test_case.command_line) << result.err;
+    }
+}
+
+TEST(RunCommandTest, JobsAndKeepGoingAfterTheSeparatorAreTargetArguments) {
+    const TempDir dir;
+    dir.write("notch.toml", kBuildFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "--keep-going", "build", "-j", "2", "--", "-j", "--keep-going", "--keep-going"});
+
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_NE(result.err.find("> build: echo ran > marker.txt -j --keep-going --keep-going\n"), std::string::npos) << result.err;
+    EXPECT_TRUE(std::filesystem::exists(dir.path() / "marker.txt"));
+}
+
 // Target arguments
 
 TEST(RunCommandTest, ArgumentsForSeveralNamesAreAUsageErrorEvenWithoutAProjectFile) {
@@ -302,11 +428,15 @@ TEST(RunCommandTest, HelpListsTheRunSubcommand) {
     const Result result = runNotch({"--help"});
 
     EXPECT_EQ(result.exit_code, kExitOk);
-    EXPECT_NE(result.out.find("\n  run [--all] <target>... [-- <arg>...]\n"
+    EXPECT_NE(result.out.find("\n  run [--all] [-j|--jobs <n>] [--keep-going] <target>... [-- <arg>...]\n"
                               "                      run targets and their dependencies;\n"
                               "                      <project>/<target> names a target in another project;\n"
                               "                      --all runs them in every project of the workspace;\n"
-                              "                      arguments after -- go to the target's last step\n"),
+                              "                      arguments after -- go to the target's last step;\n"
+                              "                      --jobs runs up to <n> of them at the same time,\n"
+                              "                      or one per processor core with 'auto';\n"
+                              "                      --keep-going goes on after a failure with every\n"
+                              "                      target that doesn't depend on the failed one\n"),
               std::string::npos)
             << result.out;
 }

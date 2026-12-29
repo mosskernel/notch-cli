@@ -1,6 +1,6 @@
 # Architecture
 
-Verified against d6d784f on 2026-12-28.
+Verified against 198fb53 on 2026-12-28.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, one by one or at the same time, or works out the next
@@ -58,16 +58,21 @@ in several `.cc` files.
 - [`target_selection.h`](src/notch/target_selection.h): turns the names on the command line,
   plain, qualified or with `--all`, into Targets, and Project names into Projects, or into
   problems to print.
-- [`runner.h`](src/notch/runner.h): `runOrder`, which gives stages, and `findOutsideDependency`
-  (`run_order.cc`), and `runTargets` (`runner.cc`), over a set of Projects; without a Workspace that
-  is just the current one. Depends on `project`, `qualified_name`, `process`, `target_arguments`,
-  `parallel_run` and `step_report`.
-- [`parallel_run.h`](src/notch/parallel_run.h): `runParallel` runs the Targets that a Parallel Target
-  lists: one loop over the events of a `ProcessGroup`, which decides what starts, why the run stops
-  and the exit code. Depends on `process`, `prefixed_output` and `step_report`.
+- [`runner.h`](src/notch/runner.h): `runOrder`, which gives stages and what each waits for, and
+  `findOutsideDependency` (`run_order.cc`), and `runTargets` (`runner.cc`), over a set of Projects;
+  without a Workspace that is just the current one. `runTargets` takes `RunOptions` (`-j` and
+  `--keep-going`), works out what a failure skips and writes the summary. Depends on `project`,
+  `qualified_name`, `process`, `target_arguments`, `parallel_run` and `step_report`.
+- [`parallel_run.h`](src/notch/parallel_run.h): `runParallel` runs stages with a number of Jobs: all
+  of a run with `-j`, or the one stage of a Parallel Target without it. One loop over the events of a
+  `ProcessGroup` decides what starts, why the run stops and the exit code. Knows nothing of skipping:
+  it returns which Targets failed. Depends on `process`, `prefixed_output`, `target_arguments` and
+  `step_report`.
+- [`processor_count.h`](src/notch/processor_count.h): the processors that notch may run on, for
+  `-j auto`. Used by `cli.cc`, which limits it to 1024.
 - [`prefixed_output.h`](src/notch/prefixed_output.h): turns the bytes of one stream of a Step into
   whole lines with the Target's name in front. No processes, so it is tested on its own.
-- [`step_report.h`](src/notch/step_report.h): the echo and failure lines, for both ways to run.
+- [`step_report.h`](src/notch/step_report.h): the echo, failure and stopping lines and the summary, for both ways to run.
 - [`target_arguments.h`](src/notch/target_arguments.h): quotes Target arguments for `sh`
   or `cmd.exe` and appends them to a Step.
 - [`version_command.h`](src/notch/version_command.h): the two entries of `notch version`.
@@ -109,6 +114,7 @@ Elsewhere:
   on real folders, in-process or through the built binary.
   `test_support.h` has temporary folders and scoped environment;
   `git_test_support.h` has throwaway repositories isolated from your git configuration;
+  `affinity_test_support.h` limits the processors of a test, on Linux;
   `workspace_test_support.h` has the fixture of the end-to-end tests that version a Workspace.
 - [`scripts/`](scripts/): `install-notch.sh` (install a release), `package.sh` (build an
   archive), `platform.sh` (shared platform detection).
@@ -135,22 +141,31 @@ Elsewhere:
 8. [`src/notch/process_posix.cc`](src/notch/process_posix.cc) or `process_windows.cc`: starts the
    Shell in the Target's `cwd` with its `env`, and waits.
 
-A stage with listed Targets, as for `notch run dev` with `parallel = ["backend", "frontend"]`, takes
-another way from step 7:
+A stage with listed Targets, as for `notch run dev` with `parallel = ["backend", "frontend"]`, and
+every run with `-j`, take another way from step 7:
 
-1. [`src/notch/runner.cc`](src/notch/runner.cc): `runListed` looks up the Targets still to run and the
-   width of the longest name in the whole list, and calls `runParallel`.
-2. [`src/notch/parallel_run.cc`](src/notch/parallel_run.cc): makes the `ProcessGroup`, starts each
-   Target's first Step, and then handles one event at a time: output goes through `PrefixedOutput`, an
-   ended Step starts the next one of its Target.
-3. The first cause to stop (all succeeded, a failure, output that can't be written, Ctrl-C or a signal
-   to end) decides the exit code. It then calls `askToStop`, also after success, for what the Steps left
+1. [`src/notch/runner.cc`](src/notch/runner.cc): with `-j`, `runWithJobs` makes one call of
+   `runParallel` with every stage that has something to run, and the width of the longest name in the Run
+   order. Without it, `runAlone` makes a call for each such stage, with the width of its whole list.
+2. [`src/notch/parallel_run.cc`](src/notch/parallel_run.cc): makes the `ProcessGroup`, starts the ready
+   stages while a Job is free, and then handles one event at a time: output goes through
+   `PrefixedOutput`, an ended Step starts the next one of its Target, and an ended Target may make stages
+   ready or free a Job.
+3. The first cause to stop (nothing left to run, a failure without `--keep-going`, output that can't be
+   written, Ctrl-C or a signal to end) decides the exit code. It then calls `askToStop`, also after success, for what the Steps left
    behind, and goes on handling events until `next` returns nothing.
 4. [`src/notch/process_group_posix.cc`](src/notch/process_group_posix.cc) or `process_group_windows.cc`:
    asks every process to stop, and kills what still runs when the grace period is over. After SIGTERM,
    SIGHUP or SIGQUIT, `endNotch` ends notch by that same signal.
 
-[Spec 0011](docs/specs/0011-parallel-targets.md) has the exact lines and exit codes.
+With `--keep-going`, `runTogether` (with `-j`) or `runInTurn` (without) in `runner.cc` then goes through the
+stages in Run order with a `FailureRecord`: a stage that waits for something that didn't succeed is
+skipped, and the summary ends the run. A failure without failed Targets in the `ParallelResult` means that
+something else ended the run, so its exit code is returned at once. Without `-j`, a SIGQUIT that `runStep`
+reports in `notch_quit` ends notch right after that Step, by `endNotchByQuit`; without `--keep-going` it is not looked at.
+
+[Spec 0011](docs/specs/0011-parallel-targets.md) and [spec 0012](docs/specs/0012-parallel-runs.md) have
+the exact lines and exit codes.
 
 A run that needs the Workspace differs in `runRun` in `cli.cc`:
 
@@ -184,7 +199,7 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
 
 - Results go to `out`, diagnostics and Step echoes to `err`, as streams passed in. Nothing in
   the library uses `std::cout`. A Step inherits notch's real stdio instead, except under a Parallel
-  Target, whose output does go through the streams.
+  Target or with `-j`, where its output does go through the streams.
 - Modules throw typed errors (`ProjectError`, `WorkspaceError`, `GitError`, `StepStartError`); the
   command layer (`cli.cc`, `runner.cc`, `parallel_run.cc`, `version_command.cc`, `version_steps.cc`,
   `chosen_versions.cc`, `workspace_version.cc`) turns them into messages and exit codes.
@@ -228,19 +243,26 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
 - **Two process implementations.** A change to `process.h` needs both, and each platform
   compiles only its own, so only CI checks the other.
 - **One `ProcessGroup` at a time, used from one thread.** It takes over signal handling for the whole
-  process and restores it when it is destroyed. A test that runs a Parallel Target in process and then
+  process and restores it when it is destroyed. With `-j`, one serves the whole run, so what a Step leaves
+  in the background lives until the run ends; without it, until its `parallel` list ends. A test that runs a Parallel Target in process and then
   sends itself a signal gets it as an event.
 - **SIGPIPE is ignored while a `ProcessGroup` lives**, so writing to a closed pipe sets the stream's error
   state instead of ending notch. Check the stream after a flush, as `parallel_run.cc` does; the Steps get
   the old handling back. Unwritten bytes can stay in the stdio buffer (macOS), so `main.cc` doesn't let
   the exit write them again once SIGPIPE is back.
 - **Ended Shells stay unreaped until the stop** on Unix, because their process id is also the id of the
-  process group, which must not be reused and then signalled. So they show up as zombies, and nothing in
-  notch may call `waitpid(-1)`.
+  process group, which must not be reused and then signalled. So they show up as zombies, with `-j` one for every Step until
+  the run ends, which counts towards the system's process limit, and nothing in notch may call `waitpid(-1)`.
+- **The stdin of an ended Step stays open while a process reads it** on Unix, because what a Step left in the
+  background must not see it end. `ProcessGroup::start` closes the ones without a reader, so a run with `-j` can have
+  more Steps than the open-file limit. On Windows every Step
+  keeps its stdin, handles and output buffers until the run ends.
 - **Killed children aren't waited for.** A process of a Step can be there for a moment after `runParallel`
   returned, so a test that checks that nothing is left has to poll.
 - **`/bin/sh` differs**: dash on Ubuntu, bash on Arch and macOS. dash has no `set -m` without a terminal and may
   write "Terminated" to stderr. Tests may not depend on either.
+- **A Shell can miss a Ctrl-C** when the program it waits for just ended by itself: bash then goes on
+  with the next one. A test that needs a Step to end by SIGINT has to give it a trap.
 - **After `fork()`** in `process_posix.cc` and `process_group_posix.cc`, the child may make only async-signal-safe calls;
   build everything it needs before.
 - **Exit codes live in `cli.h`**, so `runner.cc`, `parallel_run.cc`, `version_command.cc`, `version_steps.cc`,

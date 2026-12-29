@@ -65,6 +65,18 @@ holds `.git`), or at the filesystem root.
 - **In code:** `findProjectFile` in `src/notch/project.h`
 - **See also:** [Project file](#project-file), [Project root](#project-root)
 
+## Job
+
+One of the places in a run with `-j` where a Target can run. `-j 4` gives four. A
+Target, or a whole Parallel Target, takes a free Job when it starts and gives it back
+when it ends.
+
+- **Avoid:** worker, slot, thread, a Target itself (a Target runs in a Job)
+- **In code:** `RunOptions::jobs` in `src/notch/runner.h`, `ParallelOptions::jobs` in
+  `src/notch/parallel_run.h`. The "job" in `src/notch/process_group_windows.cc` is a Windows job
+  object, not this
+- **See also:** [Parallel Target](#parallel-target), [Run order](#run-order), [Target](#target)
+
 ## Member
 
 A Project that belongs to a Workspace, because the Workspace file lists its folder
@@ -76,14 +88,16 @@ or a pattern that matches it. Member order is the order the file gives them.
 
 ## Parallel Target
 
-A Target that runs other Targets at the same time, such as a backend and a frontend.
-It lists them in `parallel` and has no Steps of its own. The Targets it lists are
-not its Dependencies: they don't have to finish before it starts.
+A Target that starts other Targets together, such as a backend and a frontend. It
+lists them in `parallel` and has no Steps of its own. The Targets it lists are not
+its Dependencies: they don't have to finish before it starts. With `-j`, other Targets
+can run at the same time too, but only a Parallel Target runs several in one Job.
 
 - **Avoid:** group, composite target, concurrent target
 - **In code:** the `parallel` key of `notch.toml`; `Target::parallel` in `src/notch/project.h`; `runParallel` in
-  `src/notch/parallel_run.h`; `ProcessGroup` in `src/notch/process.h`
-- **See also:** [Dependency](#dependency), [Run order](#run-order), [Target](#target)
+  `src/notch/parallel_run.h`, which also runs every Target of a run with `-j`; `ProcessGroup` in
+  `src/notch/process.h`
+- **See also:** [Dependency](#dependency), [Job](#job), [Run order](#run-order), [Target](#target)
 
 ## Project
 
@@ -136,14 +150,17 @@ git host, is not part of a Release.
 
 ## Run order
 
-The sequence of Targets that one `notch run` runs. Each named Target comes
+The sequence in which one `notch run` places its Targets. Each named Target comes
 after its Dependencies, which come depth-first in `depends_on` order. The named
 Targets come in the order given on the command line, and every Target appears
-at most once. The Targets that a Parallel Target lists share its place in the order.
+at most once. The Targets that a Parallel Target lists share its place in the order,
+except those that already have an earlier one. Without `-j`, each place waits for the
+one before it. With `-j`, a place waits only for its Dependencies, and the Run order
+decides which of those that are ready goes first.
 
 - **Avoid:** schedule, plan (a plan is a build document), pipeline
 - **In code:** `runOrder`, `RunStage` in `src/notch/runner.h`
-- **See also:** [Dependency](#dependency), [Parallel Target](#parallel-target), [Target](#target)
+- **See also:** [Dependency](#dependency), [Job](#job), [Parallel Target](#parallel-target), [Target](#target)
 
 ## Shell
 
@@ -189,7 +206,7 @@ A named task that a Project defines, such as `build`, `test` or `test:unit`.
 It runs one or more Steps, and it can have a description, a working folder,
 environment variables and Dependencies. A Parallel Target runs other Targets instead.
 
-- **Avoid:** task, script, job
+- **Avoid:** task, script, job (a [Job](#job) is a place where a Target runs)
 - **In code:** `Target` in `src/notch/project.h`
 - **See also:** [Dependency](#dependency), [Parallel Target](#parallel-target), [Step](#step)
 

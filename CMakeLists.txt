@@ -63,6 +63,7 @@ add_library(notch_core STATIC
     src/notch/project_rules.cc
     src/notch/project_version.cc
     src/notch/process_support.cc
+    src/notch/processor_count.cc
     src/notch/qualified_name.cc
     src/notch/run_order.cc
     src/notch/runner.cc

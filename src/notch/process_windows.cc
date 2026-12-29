@@ -1,6 +1,7 @@
 #include "notch/process.h"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <future>
@@ -21,29 +22,46 @@ namespace {
 // How much of a program's output is read at a time.
 constexpr std::size_t kReadSize = 16 * 1024;
 
-// Keeps notch alive through Ctrl-C and Ctrl-Break: the Step, which shares
-// the console, receives them and decides.
-BOOL WINAPI ignoreInterrupt(DWORD type) {
-    return type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT ? TRUE : FALSE;
+// Whether notch got a Ctrl-C or Ctrl-Break since the last InterruptGuard was made.
+constinit std::atomic<bool> got_interrupt{false};
+
+// Keeps notch alive through Ctrl-C and Ctrl-Break, and notes them: the Step, which
+// shares the console, receives them and decides.
+BOOL WINAPI noteInterrupt(DWORD type) {
+    if (type != CTRL_C_EVENT && type != CTRL_BREAK_EVENT) return FALSE;
+
+    got_interrupt = true;
+    return TRUE;
 }
 
-// Installs ignoreInterrupt for as long as it lives.
+// Installs noteInterrupt until it stops or goes out of scope.
 class InterruptGuard {
 public:
-    InterruptGuard()
-        : installed_(SetConsoleCtrlHandler(ignoreInterrupt, TRUE) != FALSE) {}
+    InterruptGuard() {
+        got_interrupt = false;
+        installed_ = SetConsoleCtrlHandler(noteInterrupt, TRUE) != FALSE;
+    }
 
     InterruptGuard(const InterruptGuard &) = delete;
     InterruptGuard &operator=(const InterruptGuard &) = delete;
 
-    ~InterruptGuard() {
+    ~InterruptGuard() { stop(); }
+
+    // Removes the handler, and returns whether it noted a key press. Windows runs the
+    // handler in a thread of its own, so the Step can end by a key press just before
+    // that is noted here. Such a press is missed. This doesn't wait for it, since the
+    // Step then mostly ends as kInterrupted anyway.
+    bool stop() {
         if (installed_) {
-            SetConsoleCtrlHandler(ignoreInterrupt, FALSE);
+            installed_ = false;
+            SetConsoleCtrlHandler(noteInterrupt, FALSE);
         }
+
+        return got_interrupt;
     }
 
 private:
-    bool installed_;
+    bool installed_ = false;
 };
 
 // The value of the environment variable name, or empty when it is not set.
@@ -147,7 +165,7 @@ StepResult runStep(const Shell &shell, std::string_view step, const std::filesys
     startup.cb = static_cast<DWORD>(sizeof(startup));
     PROCESS_INFORMATION process{};
 
-    const InterruptGuard interrupt_guard;
+    InterruptGuard interrupt_guard;
 
     const BOOL started = CreateProcessW(shell.program.c_str(), command_line.data(), nullptr, nullptr, TRUE,
                                         CREATE_UNICODE_ENVIRONMENT, environment.data(),
@@ -166,7 +184,14 @@ StepResult runStep(const Shell &shell, std::string_view step, const std::filesys
         throw StepStartError("cannot read a step's exit code: " + errorText(GetLastError()));
     }
 
-    return stepResult(exit_code);
+    StepResult result = stepResult(exit_code);
+    result.notch_interrupted = interrupt_guard.stop();
+
+    return result;
+}
+
+void endNotchByQuit() {
+    ExitProcess(1);
 }
 
 std::optional<std::filesystem::path> findOnPath(std::string_view name) {

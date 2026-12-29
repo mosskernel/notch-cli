@@ -10,11 +10,13 @@ namespace notch {
 // Exit code for a successful run.
 constexpr int kExitOk = 0;
 
-// Exit code for `run` when a Step fails or cannot be started, or when the output
-// of a Parallel Target can't be written.
+// Exit code for `run` when a Step fails or cannot be started, also when --keep-going
+// let the run go on after it, or when the output of a Parallel Target or of a run with
+// --jobs can't be written. With --keep-going, also when notch's own lines can't be.
 constexpr int kExitTargetFailed = 1;
 
-// Exit code for a command line notch does not understand, a Target argument the
+// Exit code for a command line notch does not understand, which includes a missing,
+// invalid or repeated option value, such as that of `run --jobs`, a Target argument the
 // Shell can't pass on, Target arguments for a Parallel Target, or a name that
 // selects no Target: a Target the Project lacks, a malformed qualified name, or,
 // with `run --all`, a Target that no Member has. Also for a name, of `run` or
@@ -49,7 +51,9 @@ constexpr int kExitWrite = 6;
 constexpr int kExitReleaseRefused = 7;
 
 // Exit code for `run` when a Step was ended by an interrupt, or when Ctrl-C
-// stopped a Parallel Target, however its processes ended (128 + SIGINT).
+// stopped a Parallel Target or a run with --jobs, however its processes ended (128 +
+// SIGINT). With --keep-going, a Ctrl-C during any Step gives it, however the Step
+// ended, and also when a Target had failed before.
 constexpr int kExitInterrupted = 130;
 
 // Runs the notch command line.
@@ -83,6 +87,30 @@ constexpr int kExitInterrupted = 130;
 // Target are refused once the names are checked, before anything runs: "notch:
 // arguments after '--' cannot be used with parallel target '<name>'", with the
 // name as given in args, and kExitUsage.
+//
+// run also takes these options, anywhere before the first `--` and in any order with
+// --all and the names. Target arguments work with both. runTargets in runner.h
+// describes what they do.
+// - -j <n> or --jobs <n> runs up to <n> Targets at the same time, where a Parallel
+//   Target counts as one, each once its Dependencies have succeeded. The output of
+//   every Target then goes to out and err with its name in front, also with 1. <n> is
+//   a number from 1 to 1024 in decimal digits only, leading zeros allowed, or exactly
+//   `auto`: processorCount() of processor_count.h, at most 1024. The next argument is
+//   always the value, also when it looks like an option or a name.
+// - --keep-going goes on after a failure with every Target that doesn't depend on the
+//   failed one, and ends with a summary of what failed and what was skipped. The exit
+//   code is then kExitTargetFailed.
+//
+// These are errors, each followed by the usage, with kExitUsage. They are found from
+// left to right, in one pass with a repeated --all and unknown options, before the
+// names and Target arguments are checked and before anything is loaded:
+// - "notch: --jobs given more than once", for either spelling, before the second value
+//   is looked at.
+// - "notch: --jobs needs a number from 1 to 1024 or 'auto'", when the arguments or the
+//   part before the first `--` end after it.
+// - "notch: --jobs needs a number from 1 to 1024 or 'auto', got '<value>'", for any
+//   other value.
+// - "notch: --keep-going given more than once".
 //
 // The workspace subcommand takes no arguments and prints the Workspace.
 //

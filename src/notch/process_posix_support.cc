@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -123,6 +124,21 @@ StepStartError startError(const ChildError &failure, const std::string &program,
     }
 
     return StepStartError(program + ": " + errorText(failure.error));
+}
+
+void endBySignal(int signal) {
+    struct sigaction by_default{};
+    by_default.sa_handler = SIG_DFL;
+    sigemptyset(&by_default.sa_mask);
+    sigaction(signal, &by_default, nullptr);
+
+    sigset_t unblocked;
+    sigemptyset(&unblocked);
+    sigaddset(&unblocked, signal);
+    sigprocmask(SIG_UNBLOCK, &unblocked, nullptr);
+
+    raise(signal);
+    _exit(128 + signal);  // never reached: the signal ends notch
 }
 
 int waitFor(pid_t pid, const std::string &what) {
