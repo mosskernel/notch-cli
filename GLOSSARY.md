@@ -87,9 +87,10 @@ with paths and patterns in `inputs`.
 
 ## Job
 
-One of the places in a run with `-j` where a Target can run. `-j 4` gives four. A
-Target, or a whole Parallel Target, takes a free Job when it starts and gives it back
-when it ends. A Service that the run needs gives it back once it is ready.
+One of the places in a run with `-j` where a Target can run. `-j 4` gives four. A run
+that needs a [Service](#service) has one when `-j` isn't given. A Target, or a whole
+Parallel Target, takes a free Job when it starts and gives it back when it ends. A Service
+that the run needs gives it back once it is ready.
 
 - **Avoid:** worker, slot, thread, a Target itself (a Target runs in a Job)
 - **In code:** `RunOptions::jobs` in `src/notch/runner.h`, `ParallelOptions::jobs` in
@@ -184,9 +185,10 @@ The sequence in which one `notch run` places its Targets. Each named Target come
 after its Dependencies, which come depth-first in `depends_on` order. The named
 Targets come in the order given on the command line, and every Target appears
 at most once. The Targets that a Parallel Target lists share its place in the order,
-except those that already have an earlier one. Without `-j`, each place waits for the
-one before it. With `-j`, a place waits only for its Dependencies, and the Run order
-decides which of those that are ready goes first.
+except those that already have an earlier one. Each place waits for the
+one before it. With `-j`, or when the run needs a [Service](#service), a place waits only
+for its Dependencies and a free Job instead, and the Run order decides which of those that
+can start goes first.
 
 - **Avoid:** schedule, plan (a plan is a build document), pipeline
 - **In code:** `runOrder`, `RunStage` in `src/notch/runner.h`

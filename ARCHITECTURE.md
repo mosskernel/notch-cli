@@ -185,12 +185,12 @@ every run with `-j` or that needs a Service, take another way from step 7:
 1. [`src/notch/runner.cc`](src/notch/runner.cc): with `-j`, or when the run needs a Service, `runWithJobs` makes one call of
    `runParallel` with every stage that has something to run, and the width of the longest name in the Run
    order. Without it, `runAlone` makes a call for each such stage, with the width of its whole list.
-2. [`src/notch/parallel_run.cc`](src/notch/parallel_run.cc): makes the `ProcessGroup` and starts the ready
-   stages while a Job is free. It calls `begin` for all Targets of a stage and then starts those that have to
-   run; a stage without any takes no Job and may make others ready at once. `finish` comes right after
+2. [`src/notch/parallel_run.cc`](src/notch/parallel_run.cc): makes the `ProcessGroup` and starts the
+   stages whose turn has come while a Job is free. It calls `begin` for all Targets of a stage and then starts those that have to
+   run; a stage without any takes no Job and may let others start at once. `finish` comes right after
    a Target ends, or, for one that is stopped, once everything has. It handles one event at a time: output goes through
-   `PrefixedOutput`, an ended Step starts the next one of its Target, and an ended Target may make stages
-   ready or free a Job.
+   `PrefixedOutput`, an ended Step starts the next one of its Target, and an ended Target may let stages
+   start or free a Job.
 3. The first cause to stop (nothing left to run, a failure without `--keep-going`, output that can't be
    written, Ctrl-C or a signal to end) decides the exit code. It then calls `askToStop`, also after success, for what the Steps left
    behind, and goes on handling events until `next` returns nothing.
@@ -206,28 +206,6 @@ reports in `notch_quit` ends notch right after that Step, by `endNotchByQuit`; w
 
 [Spec 0011](docs/specs/0011-parallel-targets.md) and [spec 0012](docs/specs/0012-parallel-runs.md) have
 the exact lines and exit codes.
-
-## Flow: a run with a Service
-
-For `notch run seed`, where `seed` depends on `mail`, which has `ready`:
-
-1. `cli.cc`: without `-j`, `findEndlessService` first refuses a run in which a Service that nothing needs would
-   keep a later Target from starting.
-2. [`runner.cc`](src/notch/runner.cc): `neededServices` isn't empty, so `runWithJobs` makes one call of `runParallel`
-   for the whole run, with one Job unless there is `-j`. Each `StageTarget` says which Services it `needs`, and whether
-   it is itself a needed one. A Service that nothing needs is an ordinary Target.
-3. [`parallel_run.cc`](src/notch/parallel_run.cc): starts `mail`. With its last Step it makes a `ReadyCheck` and starts the
-   first check, another Step of the same `ProcessGroup` whose output goes to the `ReadyCheck` instead of the log.
-4. The loop calls `next` with the moment at which the `ReadyCheck` next has something to do. On `TimedOut` it starts
-   the check that is due, or fails a Service whose time is up. An ended check is discarded at once.
-5. After a check that exited with 0, `mail` goes from `kBegun` to `kReady`. That frees its Job and lets `seed` start.
-6. `updateNeeds` works out after every change of state which Services are still needed. A Service that ends while it is
-   needed has failed. One that isn't needed any more can't fail, and doesn't start when it hadn't yet.
-7. Once every ordinary Target has ended, `stop` asks the Services to stop, like what other Steps left behind.
-   How they end doesn't count.
-
-With `--keep-going`, `runTogether` takes a stage as skipped when all its Targets are in `ParallelResult::skipped`, since
-a Service can also fail after what waited for it began. [Spec 0014](docs/specs/0014-services.md) has the rules.
 
 A run that needs the Workspace differs in `runRun` in `cli.cc`:
 
@@ -256,6 +234,28 @@ Both runs go through `runWithReport` in `version_report.cc`. The steps add each 
 report where they print its `<old> -> <new>` line, before the first write, and fill in the release
 commit and tag as they release. With `--json`, the document is printed once, at the end, also when a
 Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-json.md) has the rules.
+
+## Flow: a run with a Service
+
+For `notch run seed`, where `seed` depends on `mail`, which has `ready`:
+
+1. `cli.cc`: without `-j`, `findEndlessService` first refuses a run in which a Service that nothing needs would
+   keep a later Target from starting.
+2. [`runner.cc`](src/notch/runner.cc): `neededServices` isn't empty, so `runWithJobs` makes one call of `runParallel`
+   for the whole run, with one Job unless there is `-j`. Each `StageTarget` says which Services it `needs`, and whether
+   it is itself a needed one. A Service that nothing needs is an ordinary Target.
+3. [`parallel_run.cc`](src/notch/parallel_run.cc): starts `mail`. With its last Step it makes a `ReadyCheck` and starts the
+   first check, another Step of the same `ProcessGroup` whose output goes to the `ReadyCheck` instead of the log.
+4. The loop calls `next` with the moment at which the `ReadyCheck` next has something to do. On `TimedOut` it starts
+   the check that is due, or fails a Service whose time is up. An ended check is discarded at once.
+5. After a check that exited with 0, `mail` goes from `kBegun` to `kReady`. That frees its Job and lets `seed` start.
+6. `updateNeeds` works out after every change of state which Services are still needed. A Service that ends while it is
+   needed has failed. One that isn't needed any more can't fail, and doesn't start when it hadn't yet.
+7. Once every ordinary Target has ended, `stop` asks the Services to stop, like what other Steps left behind.
+   How they end doesn't count.
+
+With `--keep-going`, `runTogether` takes a stage as skipped when all its Targets are in `ParallelResult::skipped`, since
+a Service can also fail after what waited for it began. [Spec 0014](docs/specs/0014-services.md) has the rules.
 
 ## Conventions
 
