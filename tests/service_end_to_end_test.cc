@@ -417,15 +417,15 @@ TEST_F(RunningServiceEndToEndTest, TheSeedExampleShowsTheLastCheckWhenItIsNotRea
     EXPECT_TRUE(isSeedExampleNotReadyInTime(out())) << out();
 
     // The comparison takes both ways in which the check can be shown, and no other.
-    const auto withCheck = [](const std::string &how_it_ended) {
+    const auto with_check = [](const std::string &how_it_ended) {
         return "> mail: node dist/main.js\n"
                "notch: target 'mail' failed: not ready after 2 seconds\n"
                "notch: the last ready check of 'mail' " +
                how_it_ended + "\nmail | curl: (7) Failed to connect to 127.0.0.1 port 3001\n";
     };
-    EXPECT_TRUE(isSeedExampleNotReadyInTime(withCheck("exited with 7")));
-    EXPECT_TRUE(isSeedExampleNotReadyInTime(withCheck("was still running")));
-    EXPECT_FALSE(isSeedExampleNotReadyInTime(withCheck("exited with 9")));
+    EXPECT_TRUE(isSeedExampleNotReadyInTime(with_check("exited with 7")));
+    EXPECT_TRUE(isSeedExampleNotReadyInTime(with_check("was still running")));
+    EXPECT_FALSE(isSeedExampleNotReadyInTime(with_check("exited with 9")));
 }
 
 TEST_F(RunningServiceEndToEndTest, TheReadmeExampleOfARefusalHasTheTwoWaysOutThatItNames) {
