@@ -37,7 +37,7 @@ constexpr bool kKeyReachesSteps = false;
 // Why a run stops: the first thing that ended it.
 enum class Cause {
     kSucceeded,
-    kNothingLeft,  // with keep_going: a Target failed, and nothing runs or can start
+    kNothingLeft,  // with keep_going: a Target failed, and no ordinary one runs or can start
     kFailed,       // also when output can't be written
     kInterrupted,
     kEndRequested,
@@ -116,7 +116,7 @@ public:
     // Runs the stages and stops what they leave behind. Returns the result, or ends
     // notch when it was asked to end.
     ParallelResult run() {
-        startReadyStages();
+        startStages();
 
         while (const std::optional<ProcessGroup::Event> event = group_.next(nextCheckMoment())) {
             std::visit([this](const auto &happened) { handle(happened); }, *event);
@@ -187,17 +187,17 @@ private:
             key_press_handled_ = kKeyReachesSteps;
         } else if (ended.result.end != StepResult::End::kExited || ended.result.code != 0) {
             failTarget(index, [&] { writeFailure(log_, listed.shown_name, target.steps_started, ended.result); });
-            startReadyStages();
+            startStages();
         } else if (target.steps_started < listed.target->steps.size()) {
             startNextStep(index);
-            startReadyStages();
+            startStages();
         } else if (listed.is_needed_service) {
             failTarget(index, [&] { writeEndedWhileNeeded(log_, listed.shown_name); });
-            startReadyStages();
+            startStages();
         } else {
             setState(index, State::kSucceeded);
             finishTarget(index);
-            startReadyStages();
+            startStages();
         }
     }
 
@@ -211,7 +211,7 @@ private:
         if (!ready) return;
 
         setState(index, State::kReady);
-        startReadyStages();
+        startStages();
     }
 
     void handle(const ProcessGroup::Killed &killed) {
@@ -268,7 +268,7 @@ private:
             }
         }
 
-        startReadyStages();
+        startStages();
     }
 
     // When a ready check may have to start or a time limit passes, or empty when none is
@@ -284,9 +284,9 @@ private:
         return next;
     }
 
-    // Starts the stages that are ready, in order, while a Job is free. Ends the run when
-    // nothing is left to do after that. Does nothing once the run stops.
-    void startReadyStages() {
+    // Starts the stages whose turn has come, in order, while a Job is free. Ends the run
+    // when nothing is left to do after that. Does nothing once the run stops.
+    void startStages() {
         // Looks from the start again each time: what fails to start can end the need for a
         // Service that held up an earlier stage.
         while (!cause_ && running_stages_ < options_.jobs) {
@@ -568,12 +568,13 @@ private:
         if (!cause_) {
             stop(Cause::kFailed, StopRequest::kEnd);
         } else if (onlyLeftoversStopped()) {
-            // Every Target had ended, but not everything they wrote was shown.
+            // Every ordinary Target had ended, but not everything that was written was shown.
             cause_ = Cause::kFailed;
         }
     }
 
-    // Whether the run stops because every Target that could run has ended.
+    // Whether the run stops because every ordinary Target that could run has ended. Only
+    // Services and what Steps left in the background can still run then.
     bool onlyLeftoversStopped() const {
         return cause_ == Cause::kSucceeded || cause_ == Cause::kNothingLeft;
     }
