@@ -305,7 +305,7 @@ struct ProcessGroup::Impl {
 
     // Gives at most size bytes that a stream of Step id holds as an event.
     void readOutput(StepId id, OutputStream stream, std::size_t size) {
-        FileDescriptor &fd = stream == OutputStream::kOut ? steps[id].out : steps[id].err;
+        FileDescriptor &fd = stream == OutputStream::kOut ? steps.at(id).out : steps.at(id).err;
         if (fd.get() < 0) return;
 
         std::string bytes = readAvailable(fd, size);
@@ -318,7 +318,7 @@ struct ProcessGroup::Impl {
     // goes on writing meanwhile is left, so this always ends.
     void drain(StepId id) {
         for (const OutputStream stream : {OutputStream::kOut, OutputStream::kErr}) {
-            const FileDescriptor &fd = stream == OutputStream::kOut ? steps[id].out : steps[id].err;
+            const FileDescriptor &fd = stream == OutputStream::kOut ? steps.at(id).out : steps.at(id).err;
             int size = 0;
             if (fd.get() < 0 || ioctl(fd.get(), FIONREAD, &size) != 0 || size <= 0) continue;
 
@@ -329,7 +329,7 @@ struct ProcessGroup::Impl {
     // Gives Ended when the Shell of Step id ended, after what it wrote. Leaves the
     // Shell unreaped: until the stop its id has to stay that of the process group.
     void checkShell(StepId id) {
-        Step &step = steps[id];
+        Step &step = steps.at(id);
         if (step.ended) return;
 
         siginfo_t info{};
@@ -354,21 +354,21 @@ struct ProcessGroup::Impl {
     // group can run more Steps than notch may have descriptors open. The end of the
     // Shell isn't enough: what it left behind may still read, and must see no end.
     void closeUnreadInputs() {
-        std::vector<StepId> ids;
+        std::vector<Step *> candidates;
         std::vector<pollfd> polled;
-        for (StepId id = 0; id < steps.size(); ++id) {
-            if (!steps[id].ended || steps[id].input.get() < 0) continue;
+        for (auto &[id, step] : steps) {
+            if (!step.ended || step.input.get() < 0) continue;
 
-            ids.push_back(id);
+            candidates.push_back(&step);
             // macOS reports nothing for an entry that asks for no events.
-            polled.push_back({steps[id].input.get(), POLLOUT, 0});
+            polled.push_back({step.input.get(), POLLOUT, 0});
         }
         if (polled.empty() || poll(polled.data(), static_cast<nfds_t>(polled.size()), 0) <= 0) return;
 
         for (std::size_t i = 0; i < polled.size(); ++i) {
             // Without a reader Linux gives POLLERR, and macOS POLLHUP.
             if ((polled[i].revents & (POLLERR | POLLHUP)) != 0) {
-                steps[ids[i]].input.close();
+                candidates[i]->input.close();
             }
         }
     }
@@ -399,7 +399,7 @@ struct ProcessGroup::Impl {
     }
 
     void settleAll(bool check_zombies) {
-        for (Step &step : steps) {
+        for (auto &[id, step] : steps) {
             settle(step, check_zombies);
         }
     }
@@ -416,9 +416,64 @@ struct ProcessGroup::Impl {
         step.reaped = true;
     }
 
+    // Reaps the Shell pid of a discarded Step, and before that kills what was started in
+    // its process group since the first SIGKILL. Returns false when the Shell still runs,
+    // which is only possible when waits is false.
+    static bool reapDiscarded(pid_t pid, bool waits) {
+        siginfo_t info{};
+        int result;
+        do {
+            result = waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOWAIT | (waits ? 0 : WNOHANG));
+        } while (result != 0 && errno == EINTR);
+        // On a failure something else in notch waited for it, so its id may be that of
+        // another process.
+        if (result != 0) return true;
+        if (info.si_pid == 0) return false;
+
+        kill(-pid, SIGKILL);
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
+
+        return true;
+    }
+
+    // Reaps the Shells of discarded Steps that were out of reach and have ended since.
+    void reapDiscardedShells() {
+        std::erase_if(discarded_shells, [](pid_t pid) { return reapDiscarded(pid, false); });
+    }
+
+    void discard(StepId id) {
+        const auto entry = steps.find(id);
+        if (entry == steps.end()) return;
+
+        const Step &step = entry->second;
+        if (!step.reaped) {
+            // The id is still that of this Shell, since nobody waited for it.
+            kill(-step.pid, SIGKILL);
+            const bool is_out_of_reach = kill(step.pid, SIGKILL) != 0 && errno == EPERM;
+            if (!reapDiscarded(step.pid, !is_out_of_reach)) {
+                discarded_shells.push_back(step.pid);
+            }
+        } else if (!step.gone) {
+            kill(-step.pid, SIGKILL);
+        }
+
+        steps.erase(entry);
+        std::erase_if(events, [id](const Event &event) { return isOf(event, id); });
+    }
+
+    // Whether event is about Step id.
+    static bool isOf(const Event &event, StepId id) {
+        if (const auto *output = std::get_if<Output>(&event)) return output->id == id;
+        if (const auto *ended = std::get_if<Ended>(&event)) return ended->id == id;
+        if (const auto *killed = std::get_if<Killed>(&event)) return killed->id == id;
+
+        return false;
+    }
+
     // Sends signal to every process group that may have processes left.
     void signalAll(int signal) const {
-        for (const Step &step : steps) {
+        for (const auto &[id, step] : steps) {
             if (!step.gone) {
                 kill(-step.pid, signal);
             }
@@ -444,9 +499,9 @@ struct ProcessGroup::Impl {
         settleAll(check_zombies);
 
         if (is_over) {
-            for (StepId id = 0; id < steps.size(); ++id) {
+            for (const auto &[id, step] : steps) {
                 // This fails when all that is left is out of reach.
-                if (!steps[id].gone && kill(-steps[id].pid, SIGKILL) == 0) {
+                if (!step.gone && kill(-step.pid, SIGKILL) == 0) {
                     events.push_back(Killed{id});
                 }
             }
@@ -454,11 +509,11 @@ struct ProcessGroup::Impl {
             settleAll(false);
         }
 
-        if (!std::all_of(steps.begin(), steps.end(), [](const Step &step) { return step.gone; })) return;
+        if (!std::all_of(steps.begin(), steps.end(), [](const auto &entry) { return entry.second.gone; })) return;
 
         // Not until the end of each stream: a process that left its group may hold
         // it open.
-        for (StepId id = 0; id < steps.size(); ++id) {
+        for (const auto &[id, step] : steps) {
             drain(id);
         }
         phase = Phase::kFinished;
@@ -467,7 +522,8 @@ struct ProcessGroup::Impl {
     // Takes in everything that happened, without waiting.
     void update() {
         readSignals();
-        for (StepId id = 0; id < steps.size(); ++id) {
+        reapDiscardedShells();
+        for (const auto &[id, step] : steps) {
             readOutput(id, OutputStream::kOut, kReadSize);
             readOutput(id, OutputStream::kErr, kReadSize);
             checkShell(id);
@@ -478,22 +534,29 @@ struct ProcessGroup::Impl {
         }
     }
 
-    // How long poll may wait, in milliseconds; -1 is until something happens.
-    int pollTimeout() const {
-        if (phase != Phase::kAsked) return -1;
+    // How long poll may wait, in milliseconds; -1 is until something happens. Rounds up,
+    // so that waiting for a moment doesn't take many short polls.
+    int pollTimeout(std::optional<Clock::time_point> until) const {
+        const bool is_asked = phase == Phase::kAsked;
+        if (!is_asked && !until) return -1;
 
-        const bool probes = std::any_of(steps.begin(), steps.end(), [](const Step &step) { return step.ended && !step.gone; });
-        const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+        Clock::time_point moment = is_asked ? deadline : *until;
+        if (until) {
+            moment = std::min(moment, *until);
+        }
+
+        const bool probes = is_asked && std::any_of(steps.begin(), steps.end(), [](const auto &entry) { return entry.second.ended && !entry.second.gone; });
+        const auto left = std::chrono::ceil<std::chrono::milliseconds>(moment - Clock::now());
         const std::chrono::milliseconds longest = probes ? kProbeInterval : std::chrono::minutes(1);
 
         return static_cast<int>(std::clamp(left, std::chrono::milliseconds(0), longest).count());
     }
 
-    // Waits until update may have something to do. A failing poll only makes that
-    // sooner.
-    void wait() const {
+    // Waits until update may have something to do, or until has passed. A failing poll
+    // only makes that sooner.
+    void wait(std::optional<Clock::time_point> until) const {
         std::vector<pollfd> polled = {{signals.read_end.get(), POLLIN, 0}};
-        for (const Step &step : steps) {
+        for (const auto &[id, step] : steps) {
             // poll skips an entry whose descriptor is negative, but macOS counts it.
             for (const int fd : {step.out.get(), step.err.get()}) {
                 if (fd >= 0) {
@@ -502,18 +565,23 @@ struct ProcessGroup::Impl {
             }
         }
 
-        poll(polled.data(), static_cast<nfds_t>(polled.size()), pollTimeout());
+        poll(polled.data(), static_cast<nfds_t>(polled.size()), pollTimeout(until));
     }
 
     const std::chrono::milliseconds grace_period;
     Pipe signals;
     std::optional<SignalTakeover> takeover;  // empty once the signal handling is restored
-    std::vector<Step> steps;                 // by StepId
-    std::deque<int> caught;                  // signals to report, oldest first
-    std::deque<Event> events;                // what else to report, oldest first
+    std::map<StepId, Step> steps;            // those that weren't discarded
+    StepId next_id = 0;
+    std::vector<pid_t> discarded_shells;  // of discarded Steps, that may still run and weren't reaped
+    std::deque<int> caught;               // signals to report, oldest first
+    std::deque<Event> events;             // what else to report, oldest first
     Phase phase = Phase::kRunning;
     Clock::time_point deadline{};  // the end of the grace period, once asked
     Clock::time_point next_zombie_check{};
+    // When the last update of next began, if the until of that call had passed by then.
+    // Empty again once next gave TimedOut, so that every TimedOut follows a look of its own.
+    std::optional<Clock::time_point> last_look;
     int end_signal = SIGTERM;  // the signal behind the last EndRequested
 };
 
@@ -523,11 +591,12 @@ ProcessGroup::ProcessGroup(std::chrono::milliseconds grace_period)
 
 ProcessGroup::~ProcessGroup() {
     impl_->killAll();
-    for (Step &step : impl_->steps) {
+    for (auto &[id, step] : impl_->steps) {
         if (!step.reaped) {
             Impl::reap(step);
         }
     }
+    impl_->reapDiscardedShells();
 
     impl_->takeover.reset();
     impl_->readSignals();
@@ -557,7 +626,9 @@ ProcessGroup::StepId ProcessGroup::start(const Shell &shell, std::string_view st
     setNonBlocking(err_pipe.read_end);
 
     // Nothing may throw between the fork and keeping the Step.
-    impl_->steps.reserve(impl_->steps.size() + 1);
+    const StepId id = impl_->next_id;
+    std::map<StepId, Step> started;
+    started.try_emplace(id, Step{-1, std::move(in_pipe.write_end), std::move(out_pipe.read_end), std::move(err_pipe.read_end)});
 
     pid_t pid;
     int fork_error;
@@ -591,13 +662,14 @@ ProcessGroup::StepId ProcessGroup::start(const Shell &shell, std::string_view st
         throw startError(failure, arguments[0], folder);
     }
 
-    impl_->steps.push_back({pid, std::move(in_pipe.write_end), std::move(out_pipe.read_end), std::move(err_pipe.read_end)});
+    started.at(id).pid = pid;
+    impl_->steps.merge(started);
+    ++impl_->next_id;
 
-    return impl_->steps.size() - 1;
+    return id;
 }
 
-// A stub: it ignores the moment to wait until.
-std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono::steady_clock::time_point> /*until*/) {
+std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono::steady_clock::time_point> until) {
     while (true) {
         if (!impl_->caught.empty()) {
             const int signal = impl_->caught.front();
@@ -616,15 +688,25 @@ std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono:
 
         if (impl_->phase == Impl::Phase::kFinished) return std::nullopt;
 
+        if (until && impl_->last_look && *impl_->last_look >= *until) {
+            impl_->last_look.reset();
+            return TimedOut{};
+        }
+
+        const Clock::time_point now = Clock::now();
+        const bool has_passed = until && now >= *until;
+        impl_->last_look = has_passed ? std::optional(now) : std::nullopt;
         impl_->update();
-        if (impl_->caught.empty() && impl_->events.empty() && impl_->phase != Impl::Phase::kFinished) {
-            impl_->wait();
+
+        const bool has_event = !impl_->caught.empty() || !impl_->events.empty();
+        if (!has_event && !has_passed && impl_->phase != Impl::Phase::kFinished) {
+            impl_->wait(until);
         }
     }
 }
 
-// A stub: it does nothing yet.
-void ProcessGroup::discard(StepId /*id*/) {
+void ProcessGroup::discard(StepId id) {
+    impl_->discard(id);
 }
 
 void ProcessGroup::askToStop(StopRequest request) {
