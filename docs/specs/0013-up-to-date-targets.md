@@ -1,6 +1,6 @@
 # 0013. Up-to-date Targets
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-29
 
 ## Problem
