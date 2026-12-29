@@ -249,7 +249,7 @@ Use a build folder of your own when tasks share a checkout.
   Targets that need it, with and without `-j`; a Parallel Target with nothing left to start that depends on a Service;
   `--keep-going` with a failed Service and with one that never had to start; qualified names across two Projects.
 - **Verify:** `notch run test -- -R "Runner|UpToDate"`
-- [ ] Done
+- [x] Done
 
 ### H. A run that would never go on is refused
 
@@ -316,3 +316,5 @@ Where these differ from the text above, these and the header comments count.
   fine before its Service crashed.
 - **C, outside the brief:** `hasOnlyZombies` threw when a process ended while its `/proc` entry was read, which could
   crash notch during a stop. That bug is older than this feature, and is fixed in a commit of its own.
+- **G, known limit:** a Parallel Target with nothing left to start isn't in `ParallelResult::skipped`. When its turn
+  came and its Service crashed later, the summary of `--keep-going` still calls it skipped. Only that line is wrong.
