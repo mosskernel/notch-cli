@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.25)
+cmake_minimum_required(VERSION 3.29)
 
 # notch.toml is the only place the Version is written: notch version bumps it.
 # CMake has no TOML parser, so this looks for the one line version = "<Version>".
@@ -32,6 +32,11 @@ if(MSVC)
 else()
     target_compile_options(notch_warnings INTERFACE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion $<$<BOOL:${NOTCH_WARNINGS_AS_ERRORS}>:-Werror>)
 endif()
+
+# Visual Studio compiles the files of one CMake target one at a time without /MP, and almost
+# all files are in notch_core and notch_tests. It stands before the first FetchContent, so
+# that GoogleTest is compiled with it too.
+add_compile_options("$<$<CXX_COMPILER_ID:MSVC>:/MP>")
 
 include(FetchContent)
 
