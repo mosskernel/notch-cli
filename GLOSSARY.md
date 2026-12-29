@@ -72,7 +72,8 @@ settings, and the Fingerprints of its Dependencies. notch stores the one of a Ta
 success. A Target without Inputs, or with a Dependency that has no Fingerprint, has none.
 
 - **Avoid:** hash, checksum, cache key
-- **In code:** `src/notch/fingerprint.h`; stored in `.notch/` in the Project root
+- **In code:** `Fingerprint`, `fingerprintOf`, `storeFingerprint` in `src/notch/fingerprint.h`; stored in `.notch/` in the
+  Project root
 - **See also:** [Input](#input), [Up to date](#up-to-date)
 
 ## Input
@@ -81,7 +82,7 @@ A file that a Target reads and that can change its result. A Target declares its
 with paths and patterns in `inputs`.
 
 - **Avoid:** source, a Dependency (that is a Target), what a Step reads from the terminal (stdin)
-- **In code:** `Target::inputs` in `src/notch/project.h`; `src/notch/input_files.h`
+- **In code:** `Target::inputs` in `src/notch/project.h`; `InputFile`, `findInputFiles` in `src/notch/input_files.h`
 - **See also:** [Fingerprint](#fingerprint), [Output](#output)
 
 ## Job
@@ -254,7 +255,8 @@ What a Target is when it doesn't have to run: its Fingerprint equals the one of 
 success and all its Outputs exist. It counts as succeeded.
 
 - **Avoid:** skipped (a skipped Target couldn't run, because a Dependency failed), cached, fresh
-- **In code:** `src/notch/fingerprint.h`
+- **In code:** `isUpToDate` in `src/notch/fingerprint.h`; `TargetTurn::kUpToDate` in `src/notch/target_check.h`;
+  `UpToDateCheck` in `src/notch/up_to_date_check.h`
 - **See also:** [Fingerprint](#fingerprint), [Output](#output)
 
 ## Use

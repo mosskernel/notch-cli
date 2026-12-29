@@ -1,10 +1,10 @@
 # Architecture
 
-Verified against 198fb53 on 2026-12-28.
+Verified against df18877 on 2026-12-29.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
-prints the Project, runs its Targets through the Shell, one by one or at the same time, or works out the next
-Version from git history. A `notch-workspace.toml` groups Projects, so that a run or
+prints the Project, runs its Targets through the Shell, one by one or at the same time and without
+those that are up to date, or works out the next Version from git history. A `notch-workspace.toml` groups Projects, so that a run or
 a Release can span them. Everything lives in one static library, `notch_core`;
 [`src/main.cc`](src/main.cc) only calls `notch::run()` and exits with its result, also when
 output can't be written, so tests can drive the whole CLI in-process. The two outside worlds, processes and git, each sit behind one
@@ -36,7 +36,7 @@ in several `.cc` files.
 - [`cli.h`](src/notch/cli.h) / `cli.cc`: parses the command line, dispatches the
   Subcommands and defines every exit code. Depends on all the modules below.
 - [`project.h`](src/notch/project.h): the `Project`, `Target`, `TargetReference`
-  (an entry of `depends_on` or `parallel`), `Relationship` and `Diagnostic` types and `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
+  (an entry of `depends_on` or `parallel`), `PathEntry` (one of `inputs` or `outputs`), `Relationship` and `Diagnostic` types and `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
   (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate) and
   `project_version.cc` (`withVersion`: replaces only the bytes of the Version and of recorded Versions).
 - [`workspace.h`](src/notch/workspace.h): the `Workspace` type and `WorkspaceError`.
@@ -50,7 +50,7 @@ in several `.cc` files.
 - [`qualified_name.h`](src/notch/qualified_name.h): `QualifiedName`, the identity of a Target
   in every run, with or without a Workspace.
 - [`project_rules.h`](src/notch/project_rules.h), [`dependency_graph.h`](src/notch/dependency_graph.h):
-  value rules (names, SemVer, Tag patterns, `cwd`), and what can be wrong between Targets: cycles, also
+  value rules (names, SemVer, Tag patterns, `cwd`, Inputs and Outputs), and what can be wrong between Targets: cycles, also
   among bundles, and entries of a `parallel` list that would have to finish first
   (`findBlockedEntries`). Used by both loaders.
 - [`project_printer.h`](src/notch/project_printer.h): the `notch project` report.
@@ -58,21 +58,37 @@ in several `.cc` files.
 - [`target_selection.h`](src/notch/target_selection.h): turns the names on the command line,
   plain, qualified or with `--all`, into Targets, and Project names into Projects, or into
   problems to print.
-- [`runner.h`](src/notch/runner.h): `runOrder`, which gives stages and what each waits for, and
-  `findOutsideDependency` (`run_order.cc`), and `runTargets` (`runner.cc`), over a set of Projects;
-  without a Workspace that is just the current one. `runTargets` takes `RunOptions` (`-j` and
-  `--keep-going`), works out what a failure skips and writes the summary. Depends on `project`,
-  `qualified_name`, `process`, `target_arguments`, `parallel_run` and `step_report`.
+- [`runner.h`](src/notch/runner.h): `runOrder`, which gives stages and what each waits for,
+  `ownDependencies` and `findOutsideDependency` (`run_order.cc`), and `runTargets` (`runner.cc`), over a set of Projects;
+  without a Workspace that is just the current one. `runTargets` takes `RunOptions` (`-j`,
+  `--keep-going` and `--force`), makes the run's one `UpToDateCheck`, works out what a failure skips and
+  writes the summary. Depends on `project`, `qualified_name`, `process`, `target_arguments`,
+  `parallel_run`, `up_to_date_check` and `step_report`.
 - [`parallel_run.h`](src/notch/parallel_run.h): `runParallel` runs stages with a number of Jobs: all
   of a run with `-j`, or the one stage of a Parallel Target without it. One loop over the events of a
   `ProcessGroup` decides what starts, why the run stops and the exit code. Knows nothing of skipping:
-  it returns which Targets failed. Depends on `process`, `prefixed_output`, `target_arguments` and
-  `step_report`.
+  it returns which Targets failed. Depends on `process`, `prefixed_output`, `target_arguments`,
+  `target_check` and `step_report`.
+- [`target_check.h`](src/notch/target_check.h): `TargetCheck`, the interface through which both ways to
+  run ask whether a Target has to run (`begin`) and tell how it ended (`finish`).
+- [`up_to_date_check.h`](src/notch/up_to_date_check.h): `UpToDateCheck`, the `TargetCheck` of a real run:
+  which Targets have a Fingerprint, and when one is stored or removed, also for shared Outputs.
+  Depends on `fingerprint`, `entry_path` and `step_report`.
+- [`fingerprint.h`](src/notch/fingerprint.h): works out a Fingerprint (`fingerprint.cc`), and stores,
+  compares and removes it (`fingerprint_store.cc`, the only code that knows `.notch/`). Depends on
+  `input_files`, `sha256`, `entry_path` and `files`.
+- [`input_files.h`](src/notch/input_files.h): the files that the `inputs` of a Target stand for.
+  Knows nothing of runs or Fingerprints.
+- [`entry_path.h`](src/notch/entry_path.h): what an entry of `inputs` or `outputs` means as a path, on
+  the text alone. [`sha256.h`](src/notch/sha256.h): SHA-256 of bytes that come in pieces (ADR 0006). Both are pure.
+- [`outside_entries.h`](src/notch/outside_entries.h): the problems of `inputs` and `outputs` that lead
+  out of the Project. Finds the Workspace file without reading it. Used by `cli.cc`.
 - [`processor_count.h`](src/notch/processor_count.h): the processors that notch may run on, for
   `-j auto`. Used by `cli.cc`, which limits it to 1024.
 - [`prefixed_output.h`](src/notch/prefixed_output.h): turns the bytes of one stream of a Step into
   whole lines with the Target's name in front. No processes, so it is tested on its own.
-- [`step_report.h`](src/notch/step_report.h): the echo, failure and stopping lines and the summary, for both ways to run.
+- [`step_report.h`](src/notch/step_report.h): the echo, up-to-date, failure and stopping lines, the warnings
+  about Inputs and Fingerprints, and the summary, for both ways to run.
 - [`target_arguments.h`](src/notch/target_arguments.h): quotes Target arguments for `sh`
   or `cmd.exe` and appends them to a Step.
 - [`version_command.h`](src/notch/version_command.h): the two entries of `notch version`.
@@ -115,6 +131,8 @@ Elsewhere:
   `test_support.h` has temporary folders and scoped environment;
   `git_test_support.h` has throwaway repositories isolated from your git configuration;
   `affinity_test_support.h` limits the processors of a test, on Linux;
+  `running_notch_test_support.h` starts the built notch and sends it signals, on Unix;
+  `target_check_test_support.h` has a `TargetCheck` that is told which Targets are up to date;
   `workspace_test_support.h` has the fixture of the end-to-end tests that version a Workspace.
 - [`scripts/`](scripts/): `install-notch.sh` (install a release), `package.sh` (build an
   archive), `platform.sh` (shared platform detection).
@@ -123,6 +141,8 @@ Elsewhere:
 - [`.githooks/`](.githooks/): commit message and formatting checks, enabled by `make dev-setup`.
 - [`docs/`](docs/): specs and ADRs. The specs hold the exact messages and edge cases.
 - `build/`, `dist/`: generated and ignored by git.
+- `.notch/`: in the root of every Project that has a Target with `inputs`, not only this one: a file with the
+  Fingerprint of each such Target, and a `.gitignore` that covers the folder. Always safe to delete.
 
 ## Flow: `notch run test -- -R Foo`
 
@@ -132,14 +152,25 @@ Elsewhere:
 4. [`src/notch/project_loader.cc`](src/notch/project_loader.cc): parses and validates it, using
    `files`, `project_rules` and `dependency_graph`. It collects every problem before throwing.
 5. [`src/notch/target_selection.cc`](src/notch/target_selection.cc): checks the Target names. Then
-   `cli.cc` finds the Shell and checks that it can pass the arguments.
+   `cli.cc` lets [`outside_entries.cc`](src/notch/outside_entries.cc) refuse `inputs` and `outputs` that
+   lead out of the Workspace, finds the Shell and checks that it can pass the arguments.
 6. [`src/notch/run_order.cc`](src/notch/run_order.cc): puts Dependencies first (`build`, `test`). Each
    Target is a stage; the Targets of a Parallel Target share its stage.
-7. [`src/notch/runner.cc`](src/notch/runner.cc): echoes each Step to stderr and runs it, stopping at
-   the first failure. [`target_arguments.cc`](src/notch/target_arguments.cc) adds the arguments to
-   the named Target's last Step only.
+7. [`src/notch/runner.cc`](src/notch/runner.cc): `runTarget` asks `UpToDateCheck::begin` about each
+   Target. When it is up to date, that has written its line and the next Target follows. Otherwise
+   `runSteps` echoes each Step to stderr and runs it, stopping at the first failure.
+   [`target_arguments.cc`](src/notch/target_arguments.cc) adds the arguments to the named Target's last
+   Step only.
 8. [`src/notch/process_posix.cc`](src/notch/process_posix.cc) or `process_windows.cc`: starts the
    Shell in the Target's `cwd` with its `env`, and waits.
+9. `UpToDateCheck::finish` stores the Fingerprint after a success.
+
+In [`up_to_date_check.cc`](src/notch/up_to_date_check.cc), `begin` gives a Target a Fingerprint only when it
+has `inputs` and each of its own Dependencies has one in this run. `fingerprintOf` finds the Inputs, reads
+them and hashes them with the rest. When that equals the stored one and every Output exists, the Target is up to date,
+unless there is `--force`. When it isn't, its stored Fingerprint is removed before the first Step, with those
+of Targets that share an Output. `finish` removes the latter again and stores what `begin` worked out.
+[Spec 0013](docs/specs/0013-up-to-date-targets.md) has the exact rules.
 
 A stage with listed Targets, as for `notch run dev` with `parallel = ["backend", "frontend"]`, and
 every run with `-j`, take another way from step 7:
@@ -147,8 +178,10 @@ every run with `-j`, take another way from step 7:
 1. [`src/notch/runner.cc`](src/notch/runner.cc): with `-j`, `runWithJobs` makes one call of
    `runParallel` with every stage that has something to run, and the width of the longest name in the Run
    order. Without it, `runAlone` makes a call for each such stage, with the width of its whole list.
-2. [`src/notch/parallel_run.cc`](src/notch/parallel_run.cc): makes the `ProcessGroup`, starts the ready
-   stages while a Job is free, and then handles one event at a time: output goes through
+2. [`src/notch/parallel_run.cc`](src/notch/parallel_run.cc): makes the `ProcessGroup` and starts the ready
+   stages while a Job is free. It calls `begin` for all Targets of a stage and then starts those that have to
+   run; a stage without any takes no Job and may make others ready at once. `finish` comes right after
+   a Target ends, or, for one that is stopped, once everything has. It handles one event at a time: output goes through
    `PrefixedOutput`, an ended Step starts the next one of its Target, and an ended Target may make stages
    ready or free a Job.
 3. The first cause to stop (nothing left to run, a failure without `--keep-going`, output that can't be
@@ -242,6 +275,16 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
   [`tests/CMakeLists.txt`](tests/CMakeLists.txt); an unlisted test file is silently not built.
 - **Two process implementations.** A change to `process.h` needs both, and each platform
   compiles only its own, so only CI checks the other.
+- **Change `kFormat` in `fingerprint.cc`** with everything that goes into a Fingerprint, or with which files
+  `inputs` stand for. Otherwise a notch that works them out differently trusts those of the older one.
+- **Every `begin` that returns `kRun` needs one `finish`**, on every way out, also right before notch ends itself by a
+  signal. Without it, a shared Output that was overwritten can still count as up to date.
+- **Text and disk differ for paths in `inputs` and `outputs`.** Whether Outputs overlap or hold an Input, and what an
+  entry with `!` leaves out, is decided on the text of the path, without following symlinks; an entry that includes does
+  follow one that it names.
+- **notch reads Inputs on the thread that handles events**, so with `-j` output and Ctrl-C wait meanwhile.
+- **Tests that use `**` as an Input** must keep notch's redirected output and other files that change out of the
+  Project folder, or the Target never is up to date.
 - **One `ProcessGroup` at a time, used from one thread.** It takes over signal handling for the whole
   process and restores it when it is destroyed. With `-j`, one serves the whole run, so what a Step leaves
   in the background lives until the run ends; without it, until its `parallel` list ends. A test that runs a Parallel Target in process and then
