@@ -261,70 +261,70 @@ Readings made while planning, where the text above leaves room:
 
 Project file:
 
-- [ ] A Target with `ready`, with or without `ready_timeout`, is valid, and appears in `notch project`
+- [x] A Target with `ready`, with or without `ready_timeout`, is valid, and appears in `notch project`
       like any other.
-- [ ] `ready_timeout` accepts 1 and 86400, and refuses 0, 86401, -1, `1.5` and `"60"`.
-- [ ] Each problem in the table gives its message at its position and exit 3. Several in one file
+- [x] `ready_timeout` accepts 1 and 86400, and refuses 0, 86401, -1, `1.5` and `"60"`.
+- [x] Each problem in the table gives its message at its position and exit 3. Several in one file
       are all reported.
-- [ ] A `parallel` list with an entry that another entry, or the Parallel Target, depends on is valid
+- [x] A `parallel` list with an entry that another entry, or the Parallel Target, depends on is valid
       when that entry is a Service, and still refused when it isn't, within a Project and across two.
-- [ ] A cycle through a Service is refused.
+- [x] A cycle through a Service is refused.
 
 Waiting:
 
-- [ ] What depends on a Service starts only after its check exited 0, and the Service still runs then.
-- [ ] A check that fails twice and then succeeds is run three times, and not again after that.
-- [ ] The check starts only when the last Step does: with a first Step that removes the file the check
+- [x] What depends on a Service starts only after its check exited 0, and the Service still runs then.
+- [x] A check that fails twice and then succeeds is run three times, and not again after that.
+- [x] The check starts only when the last Step does: with a first Step that removes the file the check
       looks for, an old file doesn't make the Service ready.
-- [ ] The check runs in the Service's `cwd` with its `env`. Its echo and output don't appear on success.
-- [ ] A check that reads stdin gets neither input nor its end.
-- [ ] Two Targets that need the same Service share one process, with and without `-j`.
-- [ ] A Service that depends on another Service starts after that one is ready.
-- [ ] What depends on a Parallel Target that lists two Services starts when both are ready.
-- [ ] `parallel = ["bundler", "server"]`, with `server` depending on `bundler`, starts `server` when
+- [x] The check runs in the Service's `cwd` with its `env`. Its echo and output don't appear on success.
+- [x] A check that reads stdin gets neither input nor its end.
+- [x] Two Targets that need the same Service share one process, with and without `-j`.
+- [x] A Service that depends on another Service starts after that one is ready.
+- [x] What depends on a Parallel Target that lists two Services starts when both are ready.
+- [x] `parallel = ["bundler", "server"]`, with `server` depending on `bundler`, starts `server` when
       `bundler` is ready. When `server` exits 0, `bundler` is stopped and notch exits 0.
-- [ ] A Service in another Project of the Workspace works, with qualified names in every line.
+- [x] A Service in another Project of the Workspace works, with qualified names in every line.
 
 Running:
 
-- [ ] `notch run mail` runs without prefixes and check, with notch's own stdin, and exits 0 when
+- [x] `notch run mail` runs without prefixes and check, with notch's own stdin, and exits 0 when
       `mail` does.
-- [ ] Without `-j`, a run that needs a Service has the name in front of every line, also of Targets
+- [x] Without `-j`, a run that needs a Service has the name in front of every line, also of Targets
       that don't need it, and never runs two Targets at once apart from ready Services.
-- [ ] With `-j 1`, what depends on a Service runs. With `-j 2` and a ready Service, two other Targets
+- [x] With `-j 1`, what depends on a Service runs. With `-j 2` and a ready Service, two other Targets
       run at once. While a Service isn't ready, it takes a Job.
-- [ ] `notch run api web`, with two Services that nothing needs, gives the refusal, runs nothing and
+- [x] `notch run api web`, with two Services that nothing needs, gives the refusal, runs nothing and
       exits 2. So does `--all serve` with two Projects. `notch run api test` is refused too.
-- [ ] `notch run build api` and `notch run -j 2 api web` aren't refused.
-- [ ] `notch run mail seed` runs `mail` once and ends after `seed`.
-- [ ] What depends on a Service runs again although its own `inputs` didn't change.
+- [x] `notch run build api` and `notch run -j 2 api web` aren't refused.
+- [x] `notch run mail seed` runs `mail` once and ends after `seed`.
+- [x] What depends on a Service runs again although its own `inputs` didn't change.
 
 Failure:
 
-- [ ] A Service that ends before it is ready fails the run at once, with exit code 0 and with 3, each
+- [x] A Service that ends before it is ready fails the run at once, with exit code 0 and with 3, each
       with its line. notch exits 1 and nothing that depends on it starts.
-- [ ] A ready Service that ends while a Target that needs it runs fails the run, and that Target is
+- [x] A ready Service that ends while a Target that needs it runs fails the run, and that Target is
       stopped.
-- [ ] A Service that crashes after everything that needs it ended, while another Target still runs,
+- [x] A Service that crashes after everything that needs it ended, while another Target still runs,
       doesn't change the exit code.
-- [ ] A Service that is never ready fails after `ready_timeout` seconds, with the line about its last
+- [x] A Service that is never ready fails after `ready_timeout` seconds, with the line about its last
       check and that check's output.
-- [ ] A check that hangs doesn't extend the time limit, and is gone afterwards.
-- [ ] A slow first Step doesn't count towards the time limit.
-- [ ] With `--keep-going`, a failed Service is in the `failed` line, what depends on it in the `skipped`
+- [x] A check that hangs doesn't extend the time limit, and is gone afterwards.
+- [x] A slow first Step doesn't count towards the time limit.
+- [x] With `--keep-going`, a failed Service is in the `failed` line, what depends on it in the `skipped`
       line, an unrelated Target still runs, and notch exits 1.
-- [ ] When a Target that needs a Service fails, the stopping line names the Service.
+- [x] When a Target that needs a Service fails, the stopping line names the Service.
 
 Stopping:
 
-- [ ] After success, failure, Ctrl-C and, on Unix, SIGTERM, no Service, check or child process of
+- [x] After success, failure, Ctrl-C and, on Unix, SIGTERM, no Service, check or child process of
       either is left running.
-- [ ] After success, a Service that exits with 1 when asked to stop leaves the exit code at 0. One that
+- [x] After success, a Service that exits with 1 when asked to stop leaves the exit code at 0. One that
       ignores the request is killed after the grace period, with its line.
-- [ ] Ctrl-C while notch waits for a Service exits 130 with `notch: interrupted`.
-- [ ] What a check leaves in the background is gone before the next check starts.
-- [ ] On Unix, ended checks leave no zombie processes while the run goes on.
+- [x] Ctrl-C while notch waits for a Service exits 130 with `notch: interrupted`.
+- [x] What a check leaves in the background is gone before the next check starts.
+- [x] On Unix, ended checks leave no zombie processes while the run goes on.
 
 Existing behaviour:
 
-- [ ] Every earlier acceptance criterion of `notch run` still holds in a run that needs no Service.
+- [x] Every earlier acceptance criterion of `notch run` still holds in a run that needs no Service.

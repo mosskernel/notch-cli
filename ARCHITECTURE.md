@@ -1,6 +1,6 @@
 # Architecture
 
-Verified against df18877 on 2026-12-29.
+Verified against 345f679 on 2026-12-29.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, one by one or at the same time and without
@@ -52,23 +52,26 @@ in several `.cc` files.
 - [`project_rules.h`](src/notch/project_rules.h), [`dependency_graph.h`](src/notch/dependency_graph.h):
   value rules (names, SemVer, Tag patterns, `cwd`, Inputs and Outputs), and what can be wrong between Targets: cycles, also
   among bundles, and entries of a `parallel` list that would have to finish first
-  (`findBlockedEntries`). Used by both loaders.
+  (`findBlockedEntries`), which a Service never has to. Used by both loaders.
 - [`project_printer.h`](src/notch/project_printer.h): the `notch project` report.
   [`workspace_printer.h`](src/notch/workspace_printer.h) is the `notch workspace` one.
 - [`target_selection.h`](src/notch/target_selection.h): turns the names on the command line,
   plain, qualified or with `--all`, into Targets, and Project names into Projects, or into
   problems to print.
 - [`runner.h`](src/notch/runner.h): `runOrder`, which gives stages and what each waits for,
-  `ownDependencies` and `findOutsideDependency` (`run_order.cc`), and `runTargets` (`runner.cc`), over a set of Projects;
+  `ownDependencies` and `findOutsideDependency`, which Services a run needs (`neededServices`) and which one would
+  keep it from going on (`findEndlessService`), all in `run_order.cc`, and `runTargets` (`runner.cc`), over a set of Projects;
   without a Workspace that is just the current one. `runTargets` takes `RunOptions` (`-j`,
   `--keep-going` and `--force`), makes the run's one `UpToDateCheck`, works out what a failure skips and
   writes the summary. Depends on `project`, `qualified_name`, `process`, `target_arguments`,
   `parallel_run`, `up_to_date_check` and `step_report`.
 - [`parallel_run.h`](src/notch/parallel_run.h): `runParallel` runs stages with a number of Jobs: all
-  of a run with `-j`, or the one stage of a Parallel Target without it. One loop over the events of a
-  `ProcessGroup` decides what starts, why the run stops and the exit code. Knows nothing of skipping:
-  it returns which Targets failed. Depends on `process`, `prefixed_output`, `target_arguments`,
-  `target_check` and `step_report`.
+  of a run with `-j` or that needs a Service, or else the one stage of a Parallel Target. One loop over the events of a
+  `ProcessGroup` decides what starts, why the run stops and the exit code. It knows which
+  Services are still needed, and returns which Targets failed and which never began. Depends on `process`,
+  `prefixed_output`, `ready_check`, `target_arguments`, `target_check` and `step_report`.
+- [`ready_check.h`](src/notch/ready_check.h): `ReadyCheck`, when the next ready check of one Service is due, when its
+  time is up, and what its last check wrote. No processes and no clock of its own, so it is tested on its own.
 - [`target_check.h`](src/notch/target_check.h): `TargetCheck`, the interface through which both ways to
   run ask whether a Target has to run (`begin`) and tell how it ended (`finish`).
 - [`up_to_date_check.h`](src/notch/up_to_date_check.h): `UpToDateCheck`, the `TargetCheck` of a real run:
@@ -88,7 +91,7 @@ in several `.cc` files.
 - [`prefixed_output.h`](src/notch/prefixed_output.h): turns the bytes of one stream of a Step into
   whole lines with the Target's name in front. No processes, so it is tested on its own.
 - [`step_report.h`](src/notch/step_report.h): the echo, up-to-date, failure and stopping lines, the warnings
-  about Inputs and Fingerprints, and the summary, for both ways to run.
+  about Inputs and Fingerprints, those about Services and their last ready check, and the summary, for both ways to run.
 - [`target_arguments.h`](src/notch/target_arguments.h): quotes Target arguments for `sh`
   or `cmd.exe` and appends them to a Step.
 - [`version_command.h`](src/notch/version_command.h): the two entries of `notch version`.
@@ -114,7 +117,8 @@ in several `.cc` files.
   finds nested Projects, from the `notch.toml` files git tracks.
 - [`process.h`](src/notch/process.h): starts processes (ADR 0002). `runStep` goes through the
   Shell with inherited stdio; `runCaptured` runs a program directly and captures its output;
-  `ProcessGroup` runs several Steps at once and stops them with everything they started.
+  `ProcessGroup` runs several Steps at once, waits for what happens to them or until a moment, and stops them
+  with everything they started, all together or one at once (`discard`).
   CMake picks the platform's files: `process_posix.cc` or `process_windows.cc` for the two
   functions, `process_group_posix.cc` (process groups, `poll`) or `process_group_windows.cc` (job
   objects, an I/O completion port) for the class, and `process_posix_support.cc` or
@@ -132,6 +136,7 @@ Elsewhere:
   `git_test_support.h` has throwaway repositories isolated from your git configuration;
   `affinity_test_support.h` limits the processors of a test, on Linux;
   `running_notch_test_support.h` starts the built notch and sends it signals, on Unix;
+  `parallel_run_test_support.h` has the fixture of the `runParallel` tests, and Steps for tests that run several Targets;
   `target_check_test_support.h` has a `TargetCheck` that is told which Targets are up to date;
   `workspace_test_support.h` has the fixture of the end-to-end tests that version a Workspace.
 - [`scripts/`](scripts/): `install-notch.sh` (install a release), `package.sh` (build an
@@ -175,9 +180,9 @@ A stored Fingerprint that can't be removed is emptied in its place, so that it d
 [Spec 0013](docs/specs/0013-up-to-date-targets.md) has the exact rules.
 
 A stage with listed Targets, as for `notch run dev` with `parallel = ["backend", "frontend"]`, and
-every run with `-j`, take another way from step 7:
+every run with `-j` or that needs a Service, take another way from step 7:
 
-1. [`src/notch/runner.cc`](src/notch/runner.cc): with `-j`, `runWithJobs` makes one call of
+1. [`src/notch/runner.cc`](src/notch/runner.cc): with `-j`, or when the run needs a Service, `runWithJobs` makes one call of
    `runParallel` with every stage that has something to run, and the width of the longest name in the Run
    order. Without it, `runAlone` makes a call for each such stage, with the width of its whole list.
 2. [`src/notch/parallel_run.cc`](src/notch/parallel_run.cc): makes the `ProcessGroup` and starts the ready
@@ -193,7 +198,7 @@ every run with `-j`, take another way from step 7:
    asks every process to stop, and kills what still runs when the grace period is over. After SIGTERM,
    SIGHUP or SIGQUIT, `endNotch` ends notch by that same signal.
 
-With `--keep-going`, `runTogether` (with `-j`) or `runInTurn` (without) in `runner.cc` then goes through the
+With `--keep-going`, `runTogether` (with `-j` or a needed Service) or `runInTurn` (without) in `runner.cc` then goes through the
 stages in Run order with a `FailureRecord`: a stage that waits for something that didn't succeed is
 skipped, and the summary ends the run. A failure without failed Targets in the `ParallelResult` means that
 something else ended the run, so its exit code is returned at once. Without `-j`, a SIGQUIT that `runStep`
@@ -201,6 +206,28 @@ reports in `notch_quit` ends notch right after that Step, by `endNotchByQuit`; w
 
 [Spec 0011](docs/specs/0011-parallel-targets.md) and [spec 0012](docs/specs/0012-parallel-runs.md) have
 the exact lines and exit codes.
+
+## Flow: a run with a Service
+
+For `notch run seed`, where `seed` depends on `mail`, which has `ready`:
+
+1. `cli.cc`: without `-j`, `findEndlessService` first refuses a run in which a Service that nothing needs would
+   keep a later Target from starting.
+2. [`runner.cc`](src/notch/runner.cc): `neededServices` isn't empty, so `runWithJobs` makes one call of `runParallel`
+   for the whole run, with one Job unless there is `-j`. Each `StageTarget` says which Services it `needs`, and whether
+   it is itself a needed one. A Service that nothing needs is an ordinary Target.
+3. [`parallel_run.cc`](src/notch/parallel_run.cc): starts `mail`. With its last Step it makes a `ReadyCheck` and starts the
+   first check, another Step of the same `ProcessGroup` whose output goes to the `ReadyCheck` instead of the log.
+4. The loop calls `next` with the moment at which the `ReadyCheck` next has something to do. On `TimedOut` it starts
+   the check that is due, or fails a Service whose time is up. An ended check is discarded at once.
+5. After a check that exited with 0, `mail` goes from `kBegun` to `kReady`. That frees its Job and lets `seed` start.
+6. `updateNeeds` works out after every change of state which Services are still needed. A Service that ends while it is
+   needed has failed. One that isn't needed any more can't fail, and doesn't start when it hadn't yet.
+7. Once every ordinary Target has ended, `stop` asks the Services to stop, like what other Steps left behind.
+   How they end doesn't count.
+
+With `--keep-going`, `runTogether` takes a stage as skipped when all its Targets are in `ParallelResult::skipped`, since
+a Service can also fail after what waited for it began. [Spec 0014](docs/specs/0014-services.md) has the rules.
 
 A run that needs the Workspace differs in `runRun` in `cli.cc`:
 
@@ -288,14 +315,19 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
 - **Tests that use `**` as an Input** must keep notch's redirected output and other files that change out of the
   Project folder, or the Target never is up to date.
 - **One `ProcessGroup` at a time, used from one thread.** It takes over signal handling for the whole
-  process and restores it when it is destroyed. With `-j`, one serves the whole run, so what a Step leaves
+  process and restores it when it is destroyed. With `-j` or a needed Service, one serves the whole run, so what a Step leaves
   in the background lives until the run ends; without it, until its `parallel` list ends. A test that runs a Parallel Target in process and then
   sends itself a signal gets it as an event.
 - **SIGPIPE is ignored while a `ProcessGroup` lives**, so writing to a closed pipe sets the stream's error
   state instead of ending notch. Check the stream after a flush, as `parallel_run.cc` does; the Steps get
   the old handling back. Unwritten bytes can stay in the stdio buffer (macOS), so `main.cc` doesn't let
   the exit write them again once SIGPIPE is back.
-- **Ended Shells stay unreaped until the stop** on Unix, because their process id is also the id of the
+- **`ProcessGroup::discard` is only for ready checks.** It kills a Step at once, without asking, and gives no event for
+  it, not even its end. The event loop would wait forever for a Target whose Step was discarded.
+- **`finish` can come long after a Service failed.** One that isn't ready in time, or whose check can't start, runs
+  on with `--keep-going`, and its `outputs` count as being written until its Shell has ended. So `finish` isn't
+  the moment of the failure line, and for a Service that the run needs it never says that it succeeded.
+- **Ended Shells stay unreaped until the stop**, except those of ready checks, on Unix, because their process id is also the id of the
   process group, which must not be reused and then signalled. So they show up as zombies, with `-j` one for every Step until
   the run ends, which counts towards the system's process limit, and nothing in notch may call `waitpid(-1)`.
 - **The stdin of an ended Step stays open while a process reads it** on Unix, because what a Step left in the
