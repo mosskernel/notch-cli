@@ -21,7 +21,6 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -220,7 +219,9 @@ bool hasOnlyZombies(pid_t group) {
 
         // "<pid> (<name>) <state> <parent> <group> ...", where the name may hold anything.
         std::ifstream file(entry->path() / "stat", std::ios::binary);
-        const std::string stat{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        // Not through the buffer's iterators: those throw when the process is gone by now.
+        std::string stat;
+        std::getline(file, stat, '\0');
         const std::size_t name_end = stat.rfind(')');
         if (name_end == std::string::npos) continue;
 
