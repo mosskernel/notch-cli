@@ -202,7 +202,7 @@ Use a build folder of your own when tasks share a checkout.
   that make sense here.
 - **Verify:** this can't be compiled on Linux, so only the `windows-latest` job of CI proves it. Until then: review it
   against the contract and `notch run lint`. The box is ticked when that job is green.
-- [ ] Done
+- [x] Done
 
 ### F. The event loop runs Services
 
