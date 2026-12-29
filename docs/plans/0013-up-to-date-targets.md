@@ -100,7 +100,7 @@ behave as today: no Target is ever up to date.
   input in pieces of different sizes, also empty ones. Get expected values from the standard or
   `sha256sum`, not from the implementation.
 - **Verify:** `notch run build && notch run test -- -R Sha256`
-- [ ] Done
+- [x] Done
 
 ### B. Find the Inputs of a Target
 
@@ -123,7 +123,7 @@ behave as today: no Target is ever up to date.
   - Test every criterion under **Patterns** that needs no run, and a symlink to the own parent folder. Tests
     with symlinks or permissions skip where those can't be made, as when the tests run as root.
 - **Verify:** `notch run build && notch run test -- -R InputFiles`
-- [ ] Done
+- [x] Done
 
 ### C. Store and compare Fingerprints
 
@@ -139,7 +139,7 @@ behave as today: no Target is ever up to date.
   - Outputs are found with `resolveEntry`. An empty folder exists; a broken symlink doesn't.
   - Turn every file error into a `StoreProblem`; nothing but `std::bad_alloc` escapes.
 - **Verify:** `notch run build && notch run test -- -R FingerprintStore`
-- [ ] Done
+- [x] Done
 
 ### D. Up-to-date Targets in `runParallel`
 
@@ -157,7 +157,7 @@ behave as today: no Target is ever up to date.
   - When the `ProcessGroup` can't be set up, neither is called.
   - A run in which everything is up to date gives `kExitOk`, with `-j 1` and more, in the order of the stages.
 - **Verify:** `notch run build && notch run test -- -R Parallel`
-- [ ] Done
+- [x] Done
 
 ### E. The new keys in the Project file
 
@@ -172,7 +172,7 @@ behave as today: no Target is ever up to date.
   still checked, as for `cwd` and `env`. Test every row of the table, and what is accepted: `outputs = []`,
   `inputs_env = []` next to `inputs`, `outputs` alone, `.` and `..` as an Input.
 - **Verify:** `notch run build && notch run test -- -R 'ProjectLoader|ProjectRules'`
-- [ ] Done
+- [x] Done
 
 ### F. Work out a Fingerprint
 
@@ -244,7 +244,7 @@ behave as today: no Target is ever up to date.
   be certain, as in CI. Say that a Dependency without `inputs` makes everything after it run, and that Targets
   that share an Output make each other run again. Link to the spec for the exact rules.
 - **Verify:** read it against the spec; the example is valid by the spec's **File format**
-- [ ] Done
+- [x] Done
 
 ## Integration
 
