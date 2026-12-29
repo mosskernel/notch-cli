@@ -32,6 +32,10 @@
 // from the Steps' pipes, Shells that ended, and Ctrl-C. next takes one packet at a
 // time, so no thread of notch's own reads, and what is held in memory is limited to
 // one buffer for each stream: a Step that writes faster than next is called blocks.
+//
+// Packets come out in the order in which they went in. So to see everything that
+// happened up to a moment, next sends a packet of its own, the marker, and takes packets
+// until that comes out.
 
 namespace notch {
 namespace {
@@ -45,14 +49,20 @@ constexpr DWORD kPipeSize = 64 * 1024;
 // How often a stopping group looks whether its jobs are empty.
 constexpr std::chrono::milliseconds kJobPollInterval(5);
 
+// The longest that next waits for a moment in one go, since Windows counts in 32 bits.
+constexpr std::chrono::milliseconds kLongestWait = std::chrono::hours(1);
+
 // How long the destructor waits for killed processes to be gone.
 constexpr std::chrono::seconds kKillWait(5);
 
 // The exit code of processes that notch kills, and of notch in endNotch.
 constexpr UINT kKilledExit = 1;
 
-// The completion keys: kInterruptKey, and after it kKeysPerStep for each Step.
+// The completion keys: kInterruptKey, kMarkerKey, and from kFirstStepKey on kKeysPerStep
+// for each Step.
 constexpr ULONG_PTR kInterruptKey = 0;
+constexpr ULONG_PTR kMarkerKey = 1;
+constexpr ULONG_PTR kFirstStepKey = 2;
 constexpr ULONG_PTR kKeysPerStep = 3;
 
 // What happened to a Step, as an offset in its completion keys.
@@ -61,7 +71,16 @@ constexpr ULONG_PTR kOutRead = 1;
 constexpr ULONG_PTR kErrRead = 2;
 
 constexpr ULONG_PTR completionKey(ProcessGroup::StepId id, ULONG_PTR what) {
-    return 1 + static_cast<ULONG_PTR>(id) * kKeysPerStep + what;
+    return kFirstStepKey + static_cast<ULONG_PTR>(id) * kKeysPerStep + what;
+}
+
+// The Step that event is about, or std::nullopt when it isn't about one.
+std::optional<ProcessGroup::StepId> stepOf(const ProcessGroup::Event &event) {
+    if (const auto *output = std::get_if<ProcessGroup::Output>(&event)) return output->id;
+    if (const auto *ended = std::get_if<ProcessGroup::Ended>(&event)) return ended->id;
+    if (const auto *killed = std::get_if<ProcessGroup::Killed>(&event)) return killed->id;
+
+    return std::nullopt;
 }
 
 // The error of the Windows call that just failed, while doing what.
@@ -276,7 +295,8 @@ private:
 };
 
 // Reads one output stream of a Step. While the pipe is open, one read is always under
-// way, except within a call.
+// way, except within a call. Windows writes to the object until the packet of that read
+// has come, so it has to live until then, also after cancel.
 class StreamReader {
 public:
     // pipe is the read end of makeOutputPipe.
@@ -287,6 +307,9 @@ public:
     StreamReader &operator=(const StreamReader &) = delete;
 
     bool isOpen() const { return pipe_.get() != nullptr; }
+
+    // Whether a read is under way, whose packet still has to come.
+    bool isReading() const { return reading_; }
 
     void startRead() {
         overlapped_ = OVERLAPPED{};
@@ -332,6 +355,17 @@ public:
         return bytes;
     }
 
+    // Ends the read that is under way, for a stream that nobody wants any more. Its
+    // packet still comes, also when it had ended already.
+    void cancel() {
+        if (reading_) {
+            CancelIoEx(pipe_.get(), &overlapped_);
+        }
+    }
+
+    // Notes that the packet of the read came, and drops what it read.
+    void dropRead() { reading_ = false; }
+
     // Only when no read is under way.
     void close() { pipe_.close(); }
 
@@ -371,6 +405,14 @@ struct RunningStep {
         return accounting.ActiveProcesses > 0;
     }
 
+    // Whether the Shell ended, but its Ended is still to come: its packet, or the last of
+    // its output, is on its way.
+    bool isEnding() const {
+        return !end_given && (shell_ended || WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0);
+    }
+
+    bool isReading() const { return readers[0].isReading() || readers[1].isReading(); }
+
     void kill() const { TerminateJobObject(job.get(), kKilledExit); }
 
     Handle job;
@@ -383,6 +425,14 @@ struct RunningStep {
     bool end_given = false;
 };
 
+// One time that next takes everything that happened before it gives TimedOut. That can
+// take several calls, since each gives one event.
+struct Look {
+    DWORD number;               // what its marker carries
+    Clock::time_point started;  // when the marker was sent
+    bool marker_came = false;
+};
+
 }  // namespace
 
 struct ProcessGroup::Impl {
@@ -392,6 +442,9 @@ struct ProcessGroup::Impl {
     // Waits at most timeout for a packet and handles it, which may add events.
     // Returns false when there was none.
     bool handlePacket(DWORD timeout);
+
+    // Takes a packet of a Step that was discarded.
+    void handleDiscarded(StepId id, ULONG_PTR what);
 
     void handleShellEnd(StepId id);
     void handleRead(StepId id, std::size_t reader, std::size_t count, DWORD error);
@@ -410,15 +463,27 @@ struct ProcessGroup::Impl {
 
     void killEverything();
 
-    // How long next may wait for a packet.
-    DWORD waitTime() const;
+    // Starts to look at everything that happened until now.
+    void startLook();
+
+    // Whether everything that happened before the look started was given.
+    bool hasLooked() const;
+
+    // Frees the discarded Steps that Windows is done with.
+    void freeDiscarded();
+
+    // How long next, which was asked to wait until a moment, may wait for a packet.
+    DWORD waitTime(std::optional<Clock::time_point> until) const;
 
     std::chrono::milliseconds grace_period;
     Handle port;
     BinaryMode out_mode;
     BinaryMode err_mode;
-    std::vector<std::unique_ptr<RunningStep>> steps;  // by StepId
+    std::vector<std::unique_ptr<RunningStep>> steps;           // by StepId; nullptr once discarded
+    std::map<StepId, std::unique_ptr<RunningStep>> discarded;  // killed, but not free yet
     std::deque<Event> events;
+    std::optional<Look> look;  // the one under way
+    DWORD look_count = 0;
     std::optional<Clock::time_point> deadline;  // while stopping, before the kill
     bool stopping = false;                      // asked to stop, or killed
     bool reading_rest = false;
@@ -439,15 +504,35 @@ bool ProcessGroup::Impl::handlePacket(DWORD timeout) {
         return true;
     }
 
-    const StepId id = static_cast<StepId>((key - 1) / kKeysPerStep);
-    const ULONG_PTR what = (key - 1) % kKeysPerStep;
-    if (what == kShellEnded) {
+    if (key == kMarkerKey) {
+        // The marker of a look that was given up can still come.
+        if (look && look->number == count) {
+            look->marker_came = true;
+        }
+        return true;
+    }
+
+    const StepId id = static_cast<StepId>((key - kFirstStepKey) / kKeysPerStep);
+    const ULONG_PTR what = (key - kFirstStepKey) % kKeysPerStep;
+    if (steps[id] == nullptr) {
+        handleDiscarded(id, what);
+    } else if (what == kShellEnded) {
         handleShellEnd(id);
     } else {
         handleRead(id, what == kOutRead ? 0 : 1, count, error);
     }
 
     return true;
+}
+
+void ProcessGroup::Impl::handleDiscarded(StepId id, ULONG_PTR what) {
+    if (what == kShellEnded) return;
+
+    // It is there: it isn't freed before the packets of its reads came.
+    const auto found = discarded.find(id);
+    if (found != discarded.end()) {
+        found->second->readers[what == kOutRead ? 0 : 1].dropRead();
+    }
 }
 
 void ProcessGroup::Impl::handleShellEnd(StepId id) {
@@ -499,7 +584,7 @@ void ProcessGroup::Impl::enforceGracePeriod() {
 
     deadline.reset();
     for (StepId id = 0; id < steps.size(); ++id) {
-        if (!steps[id]->isRunning()) continue;
+        if (steps[id] == nullptr || !steps[id]->isRunning()) continue;
 
         steps[id]->kill();
         events.push_back(Killed{id});
@@ -508,7 +593,7 @@ void ProcessGroup::Impl::enforceGracePeriod() {
 
 bool ProcessGroup::Impl::allGone() const {
     return std::all_of(steps.begin(), steps.end(), [](const std::unique_ptr<RunningStep> &step) {
-        return step->end_given && !step->isRunning();
+        return step == nullptr || (step->end_given && !step->isRunning());
     });
 }
 
@@ -516,13 +601,15 @@ bool ProcessGroup::Impl::readRest() {
     if (!reading_rest) {
         reading_rest = true;
         for (const std::unique_ptr<RunningStep> &step : steps) {
+            if (step == nullptr) continue;
+
             step->readers[0].catchUp();
             step->readers[1].catchUp();
         }
     }
 
     return std::all_of(steps.begin(), steps.end(), [](const std::unique_ptr<RunningStep> &step) {
-        return !step->readers[0].isOpen() && !step->readers[1].isOpen();
+        return step == nullptr || (!step->readers[0].isOpen() && !step->readers[1].isOpen());
     });
 }
 
@@ -530,21 +617,61 @@ void ProcessGroup::Impl::killEverything() {
     stopping = true;
     deadline.reset();
     for (const std::unique_ptr<RunningStep> &step : steps) {
+        if (step == nullptr) continue;
+
         step->kill();
     }
 }
 
-DWORD ProcessGroup::Impl::waitTime() const {
-    // Once the processes are gone, only cancelled reads are left, which always end.
-    if (!stopping || reading_rest) return INFINITE;
+void ProcessGroup::Impl::startLook() {
+    look = Look{++look_count, Clock::now()};
+    if (PostQueuedCompletionStatus(port.get(), look->number, kMarkerKey, nullptr) == FALSE) {
+        // Without memory for a marker, giving TimedOut too soon is better than never.
+        look->marker_came = true;
+    }
+}
 
-    // Nothing announces that a job became empty.
-    std::chrono::milliseconds time = kJobPollInterval;
-    if (deadline) {
-        time = std::min(time, std::chrono::ceil<std::chrono::milliseconds>(*deadline - Clock::now()));
+bool ProcessGroup::Impl::hasLooked() const {
+    if (!look || !look->marker_came) return false;
+
+    // The packets with the last output of a Shell that ended come after the marker. There
+    // is no more of them than what was in its pipes when it ended.
+    return std::none_of(steps.begin(), steps.end(), [](const std::unique_ptr<RunningStep> &step) {
+        return step != nullptr && step->isEnding();
+    });
+}
+
+void ProcessGroup::Impl::freeDiscarded() {
+    std::erase_if(discarded, [](const auto &entry) {
+        return !entry.second->isReading() && !entry.second->isRunning();
+    });
+}
+
+DWORD ProcessGroup::Impl::waitTime(std::optional<Clock::time_point> until) const {
+    const Clock::time_point now = Clock::now();
+    std::optional<std::chrono::milliseconds> time;
+    const auto waitAtMost = [&time](std::chrono::milliseconds most) {
+        time = time ? std::min(*time, most) : most;
+    };
+
+    // Nothing announces that a job became empty. Once the processes are gone, only
+    // cancelled reads are left, which always end.
+    if (stopping && !reading_rest) {
+        waitAtMost(kJobPollInterval);
+        if (deadline) {
+            waitAtMost(std::chrono::ceil<std::chrono::milliseconds>(*deadline - now));
+        }
     }
 
-    return static_cast<DWORD>(std::max(time, std::chrono::milliseconds(0)).count());
+    // During a look, its marker or the last output of a Shell always comes. Subtracting
+    // from a moment far in the past would overflow.
+    if (until && !look) {
+        waitAtMost(*until <= now ? std::chrono::milliseconds(0) : std::min(kLongestWait, std::chrono::ceil<std::chrono::milliseconds>(*until - now)));
+    }
+
+    if (!time) return INFINITE;
+
+    return static_cast<DWORD>(std::max(*time, std::chrono::milliseconds(0)).count());
 }
 
 ProcessGroup::ProcessGroup(std::chrono::milliseconds grace_period)
@@ -555,14 +682,25 @@ ProcessGroup::~ProcessGroup() {
     impl_->killEverything();
 
     const Clock::time_point give_up = Clock::now() + kKillWait;
-    for (const std::unique_ptr<RunningStep> &step : impl_->steps) {
-        while (step->isRunning() && Clock::now() < give_up) {
+    const auto waitUntilGone = [give_up](const RunningStep &step) {
+        while (step.isRunning() && Clock::now() < give_up) {
             Sleep(1);
         }
+    };
+    for (const std::unique_ptr<RunningStep> &step : impl_->steps) {
+        if (step == nullptr) continue;
+
+        waitUntilGone(*step);
+    }
+    for (const auto &entry : impl_->discarded) {
+        waitUntilGone(*entry.second);
     }
 
     // Windows writes to the buffer of a read until its packet has come.
-    while (!impl_->readRest()) {
+    const auto isReadingDiscarded = [this] {
+        return std::any_of(impl_->discarded.begin(), impl_->discarded.end(), [](const auto &entry) { return entry.second->isReading(); });
+    };
+    while (!impl_->readRest() || isReadingDiscarded()) {
         impl_->handlePacket(INFINITE);
     }
 
@@ -638,10 +776,16 @@ ProcessGroup::StepId ProcessGroup::start(const Shell &shell, std::string_view st
     return id;
 }
 
-// A stub: it ignores the moment to wait until.
-std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono::steady_clock::time_point> /*until*/) {
+std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono::steady_clock::time_point> until) {
+    // A look that an earlier call started counts for this one only when it started after
+    // the moment of this one.
+    if (impl_->look && (!until || impl_->look->started < *until)) {
+        impl_->look.reset();
+    }
+
     while (!impl_->done) {
         impl_->enforceGracePeriod();
+        impl_->freeDiscarded();
 
         if (!impl_->events.empty()) {
             Event event = std::move(impl_->events.front());
@@ -653,18 +797,39 @@ std::optional<ProcessGroup::Event> ProcessGroup::next(std::optional<std::chrono:
         }
 
         if (impl_->stopping && impl_->allGone() && impl_->readRest()) {
-            // Only a Ctrl-C can still be there.
+            // Only a Ctrl-C can still be there, or packets that mean nothing any more.
             impl_->done = !impl_->handlePacket(0);
-        } else {
-            impl_->handlePacket(impl_->waitTime());
+            continue;
         }
+
+        if (until && !impl_->look && Clock::now() >= *until) {
+            impl_->startLook();
+        }
+        if (impl_->hasLooked()) {
+            impl_->look.reset();
+            return TimedOut{};
+        }
+
+        impl_->handlePacket(impl_->waitTime(until));
     }
 
     return std::nullopt;
 }
 
-// A stub: it does nothing yet.
-void ProcessGroup::discard(StepId /*id*/) {
+void ProcessGroup::discard(StepId id) {
+    if (impl_->steps[id] == nullptr) return;
+
+    // Its place in steps is empty from here on, so that packets that still come for it
+    // are dropped.
+    RunningStep &step = *impl_->discarded.emplace(id, std::move(impl_->steps[id])).first->second;
+    step.end_watch.reset();
+    step.kill();
+    for (StreamReader &reader : step.readers) {
+        reader.cancel();
+    }
+
+    std::erase_if(impl_->events, [id](const Event &event) { return stepOf(event) == id; });
+    impl_->freeDiscarded();
 }
 
 void ProcessGroup::askToStop(StopRequest /*request*/) {
@@ -676,7 +841,7 @@ void ProcessGroup::askToStop(StopRequest /*request*/) {
     // The group of a Shell that ended lives on in what it left behind. When this fails,
     // as without a console, the grace period decides.
     for (const std::unique_ptr<RunningStep> &step : impl_->steps) {
-        if (step->isRunning()) {
+        if (step != nullptr && step->isRunning()) {
             GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, step->process_id);
         }
     }
