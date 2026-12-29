@@ -119,7 +119,7 @@ The tasks share no symbols, only the build and CI that all of them are verified 
 
 - **Wires:** nothing in the code. When a test still fails only next to others, it is marked in `tests/CMakeLists.txt` as in task C.
 - **Verify:**
-  - Every system: push, then `gh run rerun <id>` twice, each after the run before it ended. All three attempts pass, and the
+  - Every system: push. The CI run passes on all three, and the
     step `notch run test` is clearly faster than the 12m56s on Windows and 7m13s on macOS of run 52589487996
     (`gh run view <id> --log`).
   - Tests at the same time: in each log, the sum of the test times is well above "Total Test time (real)". One at a
@@ -144,3 +144,6 @@ The tasks share no symbols, only the build and CI that all of them are verified 
 - **Integration: no fixed time limits for CI.** The plan asked for less than 6 minutes on Windows and 4 on macOS. The first
   CI run of the core took 7m29s and 3m44s. The user decided that these aren't hard limits: the goal was a faster CI,
   and it is. The spec and the check above now ask for clearly faster than before.
+- **Integration: one passing CI run instead of three.** The plan asked for two reruns of the same commit. The user decided
+  that one passing run is enough, since CI runs often enough by itself: for the pull request, the release preparation
+  and the merge. The second attempt of run 52600578466 was cancelled for that reason.

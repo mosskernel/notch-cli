@@ -101,6 +101,9 @@ order, its exit code or how it stops.
   on Windows and 4 on macOS, before parallel tests had run there. The first run with them (52596817313)
   took 7m29s and 3m44s, against 12m56s and 7m13s before. That reaches the goal, a shorter wait, and
   going below a number isn't worth more work.
+- **One passing CI run is enough.** This spec first asked for three in a row on the same commit. CI runs
+  often enough by itself, for the pull request, the release preparation and the merge, so a test
+  that fails now and then shows up there without manual reruns.
 - **CI runs on pushes only.** This halves the work for a branch with a pull request. The price is
   that the merge with `develop` is first tested on `develop`, and that forks get no CI. No
   pull request has come from a fork so far.
@@ -151,8 +154,8 @@ CI:
 
 - [ ] A push to a branch with an open pull request starts one CI run, and the pull request shows its result.
 - [ ] A push to a branch without a pull request starts one CI run.
-- [ ] In three CI runs in a row on the same commit, every job passes, and `notch run test` is clearly
-      faster than in run 52589487996, where it took 12m56s on Windows and 7m13s on macOS.
+- [ ] In one CI run, every job passes, and `notch run test` is clearly faster than in run
+      52589487996, where it took 12m56s on Windows and 7m13s on macOS.
 
 Finished Steps on Windows:
 
