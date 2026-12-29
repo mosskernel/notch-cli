@@ -33,6 +33,8 @@ script for `scripts/install-notch.sh`.
   Merging that pull request tags `v<Version>` and creates a draft GitHub release. Once
   every archive is attached, the release is published, and only then is `master` merged
   back into `develop`. Never edit the Version, `CHANGELOG.md` or tags by hand.
+- CI runs once for each push to a branch, with or without a pull request, and a newer push to
+  that branch cancels the run before it. Pull requests from forks get no CI.
 - CI installs the latest released notch. If that release is broken, set the GitHub
   repository variable `NOTCH_VERSION` to an earlier Version, and remove it once a fixed
   release is out.
@@ -47,7 +49,7 @@ to update notch. The Targets are declared in `notch.toml`:
 |---------------------|----------------------------------------------------------|
 | `notch run build`   | debug build of notch and its tests, warnings as errors   |
 | `notch run dev`     | runs the notch you just built, after `build`             |
-| `notch run test`    | runs every test, after `build`                           |
+| `notch run test`    | runs every test, on every core, after `build`            |
 | `notch run lint`    | checks formatting with clang-format                      |
 | `notch run format`  | formats every source file                                |
 | `notch run package` | release build, archived in `dist/` with a checksum       |
