@@ -66,7 +66,7 @@ The tasks share no symbols, only the build and CI that all of them are verified 
   - The existing tests in this file stay as they are.
 - **Verify:** `notch run lint`. This code compiles only on Windows, so push and see in CI that the Windows job
   builds without warnings and that all `ProcessGroupWindowsTest` tests pass.
-- [ ] Done
+- [x] Done
 
 ### B. Ready check tests without a race
 
