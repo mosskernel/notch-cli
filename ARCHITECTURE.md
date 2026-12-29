@@ -339,7 +339,11 @@ Release failed after that point; [spec 0010](docs/specs/0010-version-output-as-j
 - **`/bin/sh` differs**: dash on Ubuntu, bash on Arch and macOS. dash has no `set -m` without a terminal and may
   write "Terminated" to stderr. Tests may not depend on either.
 - **A Shell can miss a Ctrl-C** when the program it waits for just ended by itself: bash then goes on
-  with the next one. A test that needs a Step to end by SIGINT has to give it a trap.
+  with the next one. A trap doesn't help with bash 3.2, the `sh` of macOS, which can lose the SIGINT and never run
+  it. So a Step in a test that has to act on a SIGINT may not start programs in a loop, such as `sleep`, nor
+  run one just before the signal: it writes its file with `: > file` instead of `touch`. A Step without a trap then
+  ends with `exec sleep 60`, and one with a trap waits in `while :; do :; done`, which keeps a core busy, so only
+  until the signal. SIGTERM and SIGQUIT don't have this problem.
 - **After `fork()`** in `process_posix.cc` and `process_group_posix.cc`, the child may make only async-signal-safe calls;
   build everything it needs before.
 - **Exit codes live in `cli.h`**, so `runner.cc`, `parallel_run.cc`, `version_command.cc`, `version_steps.cc`,
