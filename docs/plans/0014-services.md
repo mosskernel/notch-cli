@@ -142,7 +142,7 @@ Use a build folder of your own when tasks share a checkout.
   cycle through a Service is still reported. `notch project` lists a Service like any other.
 - **Verify:** `notch run test -- -R "ProjectLoader|WorkspaceLoader|DependencyGraph|BlockedEntries|ProjectCommand"`,
   after checking with `ctest -N` that the expression matches the suites of all four files.
-- [ ] Done
+- [x] Done
 
 ### B. A Run order tells which Services it needs
 
@@ -155,7 +155,7 @@ Use a build folder of your own when tasks share a checkout.
   stage with something to run (Steps, or a non-empty `listed`). A Service in a `listed` never counts. Cover
   `api web`, `api test`, `build api`, `mail seed`, `api seed` where `seed` needs `mail`, and two Projects.
 - **Verify:** `notch run test -- -R "RunOrder|WaitsFor|OwnDependencies|OutsideDependency"`, checked with `ctest -N` as in A.
-- [ ] Done
+- [x] Done
 
 ### C. ProcessGroup waits until a moment and discards a Step, on Unix
 
@@ -172,7 +172,7 @@ Use a build folder of your own when tasks share a checkout.
   events after it; a second call; discarding during a stop; no zombie and no open descriptor after 100
   discarded Steps, while another Step runs on.
 - **Verify:** `notch run test -- -R ProcessGroupTest --repeat until-fail:5`
-- [ ] Done
+- [x] Done
 
 ### D. The ready check and its lines
 
@@ -186,7 +186,7 @@ Use a build folder of your own when tasks share a checkout.
   Failure section. An interrupted check is shown as `killed by signal 2`. The output is stdout first, then
   stderr, all to `log`, each ending with a newline.
 - **Verify:** `notch run test -- -R "ReadyCheck|StepReport"`
-- [ ] Done
+- [x] Done
 
 ### E. ProcessGroup waits until a moment and discards a Step, on Windows
 
@@ -273,7 +273,7 @@ Use a build folder of your own when tasks share a checkout.
   Services stop at the end of the run, and that a `ready` that finds an old file or an old server passes too soon.
   Link to spec 0014.
 - **Verify:** every example is valid by the spec's file format. Integration runs them.
-- [ ] Done
+- [x] Done
 
 ## Integration
 
@@ -314,3 +314,5 @@ Where these differ from the text above, these and the header comments count.
 - **G** replaces the rule for skipped stages in the summary: in a run that needs a Service, a stage with Targets is
   skipped exactly when all of them are in `ParallelResult::skipped`. The old rule would also name a Target that ran
   fine before its Service crashed.
+- **C, outside the brief:** `hasOnlyZombies` threw when a process ended while its `/proc` entry was read, which could
+  crash notch during a stop. That bug is older than this feature, and is fixed in a commit of its own.
