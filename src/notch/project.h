@@ -222,7 +222,8 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // its value, so that one mistake doesn't give a second problem.
 //
 // For inputs, inputs_env and outputs, two entries are the same when their texts are, so
-// "src" and "src/" may both be there. "Absolute" and the separators are as for cwd. A '!' in outputs is part of the name.
+// "src" and "src/" may both be there. "Absolute" and the separators are as for cwd. A '!'
+// in outputs is part of the name.
 //
 // A cycle, "dependency cycle: a -> b -> a", runs over the entries of depends_on
 // and parallel that name another, existing Target of this Project. It is at the
