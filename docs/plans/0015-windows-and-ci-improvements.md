@@ -83,7 +83,7 @@ The tasks share no symbols, only the build and CI that all of them are verified 
   - No other test changes. Nothing in `src/` changes.
 - **Verify:** `notch run build`, then these four tests 50 times with `ctest --test-dir build/debug --repeat until-fail:50 -j 16 -R '<names>'`,
   then `notch run test` and `notch run lint`.
-- [ ] Done
+- [x] Done
 
 ### C. How CTest lists and runs the tests
 
@@ -100,7 +100,7 @@ The tasks share no symbols, only the build and CI that all of them are verified 
   - When there are none: one call, and say so in the report.
 - **Verify:** `notch run test`; `ctest --test-dir build/debug -N` lists at least 1984 tests;
   `grep TEST_DISCOVERY_TIMEOUT build/debug/tests/*_discovery.cmake` shows 60 everywhere.
-- [ ] Done
+- [x] Done
 
 ### D. Documentation
 
@@ -113,7 +113,7 @@ The tasks share no symbols, only the build and CI that all of them are verified 
     `tests/CMakeLists.txt`, with the reason.
   - `AGENTS.md`: `notch run test` runs the tests on every core. CI runs once for each push, and not for pull requests from forks.
 - **Verify:** `grep -n -i 'j 8\|parallel\|until the run ends' ARCHITECTURE.md AGENTS.md` shows nothing outdated.
-- [ ] Done
+- [x] Done
 
 ## Integration
 
