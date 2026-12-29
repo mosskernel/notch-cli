@@ -671,6 +671,22 @@ TEST_F(UpToDateEndToEndTest, OfTwoTargetsThatWroteTheSameOutputAtOnceAtMostOneIs
     EXPECT_LE(up_to_date, 1);
 }
 
+TEST_F(UpToDateEndToEndTest, WhatRanOnAnOverwrittenOutputRunsAgain) {
+    dir_.write("src", "1");
+    dir_.mkdir("dist");
+    writeProject(
+            target("build", "echo dev > dist/a", inputs("\"src\"") + outputs("\"dist/a\"")) +
+            target("build:prod", "echo prod > dist/a", inputs("\"src\"") + outputs("\"dist/a\"")) +
+            target("test", "cat dist/a", inputs("\"src\"") + needs("\"build\"")));
+
+    logOf("run build build:prod test");
+    EXPECT_EQ(out(), "prod\n");
+
+    logOf("run test");
+    EXPECT_EQ(out(), "dev\n");
+    EXPECT_EQ(logOf("run test"), "> build: up to date\n> test: up to date\n");
+}
+
 // Storage
 
 TEST_F(UpToDateEndToEndTest, GitShowsNothingNew) {

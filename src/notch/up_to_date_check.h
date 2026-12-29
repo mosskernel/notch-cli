@@ -46,8 +46,8 @@ public:
 
     // Works out the Fingerprint of target, which must be in targets. It has none when it
     // has no inputs, or when one of its dependencies has none in this run: because that
-    // one has none itself, failed, or hasn't had its turn. Its Inputs aren't looked at
-    // then. It has none either when fingerprintOf says so, which writes a warning for
+    // one has none itself, failed, hasn't had its turn, or lost it as below. Its Inputs
+    // aren't looked at then. It has none either when fingerprintOf says so, which writes a warning for
     // each unmatched entry, or the one for what is unreadable.
     //
     // Returns kUpToDate, after the up-to-date line, when target has a Fingerprint,
@@ -58,6 +58,11 @@ public:
     // Output, whether or not they are in targets. Outputs overlap when isSameOrInside
     // holds for what resolveEntry gives for them, in one order or the other.
     //
+    // Those others then have no Fingerprint any more in this run for what depends on them,
+    // also when they were up to date. Nor has a Target that depends on one, directly or
+    // through others, and that has begun or ended by now. One that has ended keeps what
+    // is stored for it. target itself keeps its Fingerprint, also when it depends on one.
+    //
     // A Fingerprint that can't be removed gives its warning, here and in finish, at
     // most once for each path in the life of this object. It changes nothing else.
     TargetTurn begin(const Target &target) override;
@@ -65,9 +70,11 @@ public:
     // Removes the stored Fingerprints of the other Targets with an overlapping Output
     // again. Then, when target succeeded and has a Fingerprint, stores the one that begin
     // worked out, not that of what is on disk now. When it can't be stored, that gives the
-    // warning, but target still has its Fingerprint in this run. When target didn't
-    // succeed, nothing is stored and it has no Fingerprint any more, so that what depends
-    // on it doesn't have one either.
+    // warning, but target still has its Fingerprint in this run. While a Target with an
+    // overlapping Output is between begin and finish, it is stored too, but what depends
+    // on target doesn't get it. When target didn't succeed or lost its Fingerprint since
+    // begin, nothing is stored and it has none any more, so that what depends on it
+    // doesn't have one either.
     void finish(const Target &target, bool succeeded) override;
 
 private:

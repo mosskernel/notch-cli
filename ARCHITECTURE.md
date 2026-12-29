@@ -169,7 +169,8 @@ In [`up_to_date_check.cc`](src/notch/up_to_date_check.cc), `begin` gives a Targe
 has `inputs` and each of its own Dependencies has one in this run. `fingerprintOf` finds the Inputs, reads
 them and hashes them with the rest. When that equals the stored one and every Output exists, the Target is up to date,
 unless there is `--force`. When it isn't, its stored Fingerprint is removed before the first Step, with those
-of Targets that share an Output. `finish` removes the latter again and stores what `begin` worked out.
+of Targets that share an Output. `finish` removes the latter again and stores what `begin` worked out. What
+depends on a Target whose Output another one overwrites in this run loses its Fingerprint, so it runs and stores nothing.
 [Spec 0013](docs/specs/0013-up-to-date-targets.md) has the exact rules.
 
 A stage with listed Targets, as for `notch run dev` with `parallel = ["backend", "frontend"]`, and

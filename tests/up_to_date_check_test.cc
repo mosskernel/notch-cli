@@ -428,6 +428,133 @@ TEST_F(UpToDateCheckTest, AnOverlappingTargetThatFailsLastLeavesNeitherUpToDate)
     EXPECT_EQ(startRun({"a"})->begin(targetCalled("a")), TargetTurn::kRun);
 }
 
+TEST_F(UpToDateCheckTest, WhatDependsOnAnOverwrittenOutputRunsAndStoresNothing) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("build:prod", {"in"}, {"dist"});
+    addTarget("test", {"in"}, {}, {"build"});
+
+    EXPECT_EQ(run({"build", "build:prod", "test"}), (Names{"build", "build:prod", "test"}));
+
+    EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+    EXPECT_EQ(run({"build", "test"}), Names{});
+}
+
+TEST_F(UpToDateCheckTest, AnOverwrittenOutputCountsAlsoWhenItsTargetWasUpToDate) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("clean", {}, {"dist"});
+    addTarget("test", {"in"}, {}, {"build"});
+    run({"build", "test"});
+
+    EXPECT_EQ(run({"build", "clean", "test"}), (Names{"clean", "test"}));
+
+    EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+}
+
+TEST_F(UpToDateCheckTest, AnOverwrittenOutputCountsForWhatDependsOnItInAnotherProject) {
+    app_root_.write("in", "1");
+    core_root_.write("in", "1");
+    core_root_.mkdir("dist");
+    addTarget("core/build", {"in"}, {"dist"});
+    addTarget("core/clean", {}, {"dist"});
+    addTarget("test", {"in"}, {}, {"core/build"});
+    run({"core/build", "core/clean", "test"});
+
+    EXPECT_EQ(run({"core/build", "test"}), (Names{"core/build", "test"}));
+}
+
+TEST_F(UpToDateCheckTest, AnOverwrittenOutputCountsForWhatDependsOnItThroughAnother) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("build:prod", {"in"}, {"dist"});
+    addTarget("lint", {"in"}, {}, {"build"});
+    addTarget("test", {"in"}, {}, {"lint"});
+    run({"build", "lint", "build:prod", "test"});
+
+    // lint ended before its Dependency's Output was overwritten.
+    EXPECT_EQ(run({"build", "lint", "test"}), (Names{"build", "test"}));
+}
+
+TEST_F(UpToDateCheckTest, WhatRunsWhileAnOutputItNeedsIsOverwrittenStoresNothing) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("build:prod", {"in"}, {"dist"});
+    addTarget("test", {"in"}, {}, {"build"});
+    addTarget("report", {"in"}, {}, {"test"});
+
+    const std::unique_ptr<UpToDateCheck> check = startRun({"build", "build:prod", "test", "report"});
+    check->begin(targetCalled("build"));
+    check->finish(targetCalled("build"), true);
+    check->begin(targetCalled("test"));
+    check->begin(targetCalled("build:prod"));
+    check->finish(targetCalled("test"), true);
+    check->begin(targetCalled("report"));
+    check->finish(targetCalled("build:prod"), true);
+    check->finish(targetCalled("report"), true);
+
+    EXPECT_EQ(run({"build", "test", "report"}), (Names{"build", "test", "report"}));
+}
+
+TEST_F(UpToDateCheckTest, ATargetThatSucceedsWhileAnotherWritesItsOutputHasNoFingerprintForItsDependants) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("clean", {}, {"dist"});
+    addTarget("test", {"in"}, {}, {"build"});
+
+    for (const Names &begun : {Names{"build", "clean"}, Names{"clean", "build"}}) {
+        SCOPED_TRACE(begun.front());
+        const std::unique_ptr<UpToDateCheck> check = startRun({"build", "clean", "test"});
+        for (const std::string &name : begun) {
+            check->begin(targetCalled(name));
+        }
+        check->finish(targetCalled("build"), true);
+        check->begin(targetCalled("test"));
+        check->finish(targetCalled("test"), true);
+        check->finish(targetCalled("clean"), false);
+
+        EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+    }
+}
+
+TEST_F(UpToDateCheckTest, WhatEndedBeforeAnOutputIsOverwrittenStaysUpToDate) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("build:prod", {"in"}, {"dist"});
+    addTarget("test", {"in"}, {}, {"build"});
+    run({"build", "test", "build:prod"});
+
+    EXPECT_EQ(run({"build", "test"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, ATargetThatRunsAfterTheOverlappingOneHasAFingerprintForItsDependants) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("build:prod", {"in"}, {"dist"});
+    addTarget("test", {"in"}, {}, {"build"});
+    run({"build:prod", "build", "test"});
+
+    EXPECT_EQ(run({"build", "test"}), Names{});
+}
+
+TEST_F(UpToDateCheckTest, ATargetThatRewritesTheOutputOfItsOwnDependencyKeepsItsFingerprint) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("strip", {"in"}, {"dist"}, {"build"});
+    addTarget("test", {"in"}, {}, {"strip"});
+    run({"build", "strip", "test"});
+
+    EXPECT_EQ(run({"build", "strip", "test"}), (Names{"build", "strip"}));
+}
+
 TEST_F(UpToDateCheckTest, AFingerprintThatCannotBeRemovedOrStoredGivesOneWarningForItsPath) {
     app_root_.write("in", "1");
     app_root_.mkdir("dist");

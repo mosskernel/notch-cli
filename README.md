@@ -154,7 +154,9 @@ Two things make a target run although its own inputs are the same:
 - It depends on a target without `inputs`, directly or through another one. notch can't tell
   what that one changed, so everything that depends on it always runs.
 - Another target in the project with the same output, or one inside it, ran since. If `build`
-  and `build:prod` both have `dist` in `outputs`, each makes the other run again.
+  and `build:prod` both have `dist` in `outputs`, each makes the other run again. In
+  `notch run build build:prod test`, a `test` that depends on `build` used the `dist` of
+  `build:prod`, so it runs again the next time too.
 
 notch keeps what it needs to compare in `.notch/`, next to `notch.toml`. Git ignores that
 folder without any setup, and you can always delete it: every target then runs once.

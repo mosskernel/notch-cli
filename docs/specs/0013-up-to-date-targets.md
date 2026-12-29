@@ -156,6 +156,13 @@ Target with Outputs runs, notch removes the stored Fingerprints of all other Tar
 Project with an overlapping Output, before its first Step and again when it ends, however it
 ends. So after `build:prod` wrote `dist`, `build` runs again.
 
+What depends on `build` may then have used the `dist` of `build:prod`. So once a Target begins to run,
+the others that share an Output with it have no Fingerprint any more in this run for what depends on
+them, directly or through other Targets, also when they were up to date. The same holds for a Target that
+succeeds while one that shares an Output with it is still running. A dependant that starts after that runs
+and stores nothing. One that was already running stores nothing when it ends, and has no Fingerprint
+for its own dependants. What a dependant stored before that stays.
+
 ### Storage
 
 Fingerprints are in `.notch/` in the root of each Project, with a `.gitignore` in it that holds
@@ -226,6 +233,11 @@ All lines go to stderr, with the Target's name plain or qualified as in the rest
   error would break a run in which a file doesn't exist yet.
 - **Outputs only have to exist.** Comparing their contents would mean reading all of `build/`
   every time, and tools such as `ctest` write there later. Shared Outputs get the rule above.
+- **What depends on an overwritten Output has no Fingerprint.** In `notch run build build:prod test`, where
+  `test` depends on `build`, `test` tests the Output of `build:prod`. Storing that success would make a later
+  `notch run test` build again and then call `test` up to date, for an Output it never tested. notch can't
+  tell which of the two Outputs a dependant read, so it runs once more than may be needed. A Target
+  that rewrites the Output of its own Dependency keeps its Fingerprint, since that is what it is for.
 - **Contents, not file times**, so that changing branches or a fresh checkout changes nothing.
   See [ADR 0006](../adr/0006-detect-changes-with-own-sha-256-of-contents.md).
 - **`--force` is for the whole run**, so it always means "as if nothing were stored".
