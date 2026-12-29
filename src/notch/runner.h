@@ -94,6 +94,22 @@ struct RunStage {
 // must exist in projects (see findOutsideDependency).
 std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<const QualifiedName> targets);
 
+// The Targets that the depends_on of the Target called target stands for, each once: its
+// own Dependencies, of which its Fingerprint holds the Fingerprints. All have Steps.
+//
+// An entry with Steps gives itself. An entry that is a Parallel Target gives what its own
+// depends_on gives, in the same way, and then every Target in its parallel. They are in
+// the order in which they are first reached. What those Targets depend on themselves
+// isn't here.
+//
+// This holds for target alone, whatever else runs and wherever target runs from. That is
+// how it differs from the waits_for of a stage, which merges the Dependencies of all
+// Targets in its listed. For a Parallel Target, it doesn't give the Targets it lists.
+//
+// target, and every entry of depends_on and parallel reached, must exist in projects,
+// which holds for every Target in the result of runOrder with the same projects.
+std::vector<QualifiedName> ownDependencies(std::span<const Project> projects, const QualifiedName &target);
+
 // How runTargets runs, as the options of `notch run` ask.
 struct RunOptions {
     // How many stages may run at the same time, at least 1; empty for a run without
@@ -104,6 +120,10 @@ struct RunOptions {
     // Whether to go on after a failure with every stage that doesn't depend on the
     // failed Target.
     bool keep_going = false;
+
+    // Whether to run every Target, also one that is up to date. What succeeds is still
+    // stored, so the next run without it can be up to date.
+    bool force = false;
 };
 
 // Runs the stages of runOrder(projects, targets), which has the same conditions.
@@ -112,6 +132,19 @@ struct RunOptions {
 // Target fails when one of its Steps does or can't be started, and its later Steps
 // then don't run. The echo and failure lines of spec 0002 and the lines of specs 0011
 // and 0012 go to log. All of them name every Target in style.
+//
+// A Target that is up to date, by the rules of spec 0013, doesn't run: "> <name>: up to
+// date" goes to log in place of its echo lines, and it has succeeded, for everything
+// below. One UpToDateCheck decides this for the whole run, with options.force, and
+// stores and removes Fingerprints; its warnings go to log too. It is asked just before
+// the first Step of a Target would start, so after its Dependencies, and told how the
+// Target ended, however the run ends. The same Target has the same Fingerprint
+// whether it is named, a Dependency or in a parallel list, with and without
+// options.jobs, except that Target arguments count for the Target that gets them. In a
+// parallel list, only the Targets that aren't up to date start. A Step that exits 0
+// although notch got a Ctrl-C or SIGQUIT while it ran counts as a failure for the
+// UpToDateCheck alone. No problem with an Input or a stored Fingerprint makes a Target
+// fail.
 //
 // Without options.jobs, the stages run one after another. The Steps of a Target that
 // isn't run from a list inherit notch's own stdin, stdout and stderr, so their output
@@ -126,7 +159,7 @@ struct RunOptions {
 // then has its output prefixed, padded to the longest name of all Targets with Steps
 // in the Run order, and a stdin without input, also when jobs is 1. What a Step leaves
 // in the background is stopped when the run ends. A Parallel Target with nothing left
-// to run takes no Job.
+// to run takes no Job, and neither does a stage in which every Target is up to date.
 //
 // Without options.keep_going, the first failure ends the run: nothing starts after it,
 // and what still runs is stopped.

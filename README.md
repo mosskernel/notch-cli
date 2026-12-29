@@ -89,6 +89,79 @@ With `-j`, only `depends_on` gives an order: `notch run -j 4 clean build` may ru
 once. When the order matters, use `notch run clean && notch run -j 4 build`.
 [Spec 0012](docs/specs/0012-parallel-runs.md) has the exact rules.
 
+## Running only what changed
+
+A target that declares what it reads doesn't run again while none of that has changed:
+
+```toml
+[targets.build]
+command = "node esbuild.config.cjs"
+inputs = ["src/**", "!src/**/*.test.ts", "esbuild.config.cjs", "package-lock.json"]
+inputs_env = ["NODE_ENV"]
+outputs = ["dist"]
+
+[targets.test]
+command = "npx jest"
+depends_on = ["build"]
+inputs = ["src/**", "jest.config.js"]
+```
+
+After a successful `notch run test`, a second one has nothing to do:
+
+```
+$ notch run test
+> build: up to date
+> test: up to date
+```
+
+When you then change only a test file, `build` is still up to date and `test` runs. A
+change to any input of `build` makes both run.
+
+- **`inputs`** are the files the target reads. A target without them always runs.
+- **`inputs_env`** names the environment variables that change what it does.
+- **`outputs`** are the files and folders it makes. When one is missing, the target runs.
+  They are plain paths, without `*`.
+
+notch also runs a target again when its command, `cwd`, `env` or the arguments after `--`
+change.
+
+Paths are relative to the folder of `notch.toml`:
+
+| Entry in `inputs`     | Stands for                                                          |
+|-----------------------|---------------------------------------------------------------------|
+| `src` or `src/**`     | every file in `src`, at any depth                                   |
+| `src/*`               | only the files directly in `src`                                    |
+| `src/**/*.ts`         | every `.ts` file in `src`, at any depth                             |
+| `!src/generated`      | leaves these files out, wherever it is in the list                  |
+| `../../tsconfig.json` | a file outside the project, but inside its [workspace](#workspaces) |
+
+An entry that matches no file gives a warning, and the target then always runs.
+
+### Declaring enough inputs
+
+**When you forget an input, notch says "up to date" when it isn't**, such as for tests of
+code that was never tested. So:
+
+- List lock files and shared configuration too, not only sources.
+- With a pattern such as `**` in a folder that holds `node_modules`, add `"!node_modules"`.
+  Patterns also match hidden files and files that git ignores.
+- Use `notch run --force <target>` where the result must be certain, as in CI. It runs every
+  target of the run, also those that are up to date. Use it too after a change that notch
+  can't see, such as a new compiler.
+
+Two things make a target run although its own inputs are the same:
+
+- It depends on a target without `inputs`, directly or through another one. notch can't tell
+  what that one changed, so everything that depends on it always runs.
+- Another target in the project with the same output, or one inside it, ran since. If `build`
+  and `build:prod` both have `dist` in `outputs`, each makes the other run again. In
+  `notch run build build:prod test`, a `test` that depends on `build` used the `dist` of
+  `build:prod`, so it runs again the next time too.
+
+notch keeps what it needs to compare in `.notch/`, next to `notch.toml`. Git ignores that
+folder without any setup, and you can always delete it: every target then runs once.
+[Spec 0013](docs/specs/0013-up-to-date-targets.md) has the exact rules.
+
 ## Workspaces
 
 A workspace groups projects, in one git repository or in several cloned side by

@@ -77,6 +77,16 @@ std::vector<std::string> relationshipLines(const std::vector<Relationship> &rela
     return lines;
 }
 
+// The entries of inputs or outputs as "<line>:<column>: <text>", in order.
+std::vector<std::string> pathLines(const std::vector<PathEntry> &entries) {
+    std::vector<std::string> lines;
+    for (const PathEntry &entry : entries) {
+        lines.push_back(std::to_string(entry.line) + ":" + std::to_string(entry.column) + ": " + entry.text);
+    }
+
+    return lines;
+}
+
 // The entries of depends_on or parallel as "<line>:<column>: <project>|<target>", in order.
 std::vector<std::string> referenceLines(const std::vector<TargetReference> &references) {
     std::vector<std::string> lines;
@@ -1214,6 +1224,232 @@ TEST(ProjectLoaderTest, ACycleOfParallelTargetsIsReportedNextToTheirNesting) {
                                 "6:13: parallel lists 'y', which has a 'parallel' list itself",
                                 "8:13: parallel lists 'x', which has a 'parallel' list itself",
                         }));
+}
+
+// Inputs and Outputs
+
+// The problems of a file with the Target build, whose keys after command are on line
+// 7 and on.
+std::vector<std::string> buildProblems(const TempDir &temp, std::string_view keys) {
+    return targetProblems(temp, "[targets.build]\ncommand = \"x\"\n" + std::string(keys));
+}
+
+// The Target build of a file in which it has a command and keys, on line 7 and on.
+Target loadBuild(const TempDir &temp, std::string_view keys) {
+    return loadTarget(temp, "[targets.build]\ncommand = \"x\"\n" + std::string(keys)).targets.at("build");
+}
+
+TEST(ProjectLoaderTest, LoadsInputsAndOutputsAsWrittenWithTheirPositions) {
+    const TempDir temp;
+
+    const Target target = loadBuild(temp,
+                                    "inputs = [\"src/**\", \"!src/**/*.spec.ts\",\n"
+                                    "  \"./../../package-lock.json\"]\n"
+                                    "inputs_env = [\"NODE_ENV\", \"CI\"]\n"
+                                    "outputs = [\"dist/\", \"!a\"]\n");
+
+    EXPECT_EQ(pathLines(target.inputs), (std::vector<std::string>{"7:11: src/**", "7:21: !src/**/*.spec.ts", "8:3: ./../../package-lock.json"}));
+    EXPECT_EQ(target.inputs_env, (std::vector<std::string>{"NODE_ENV", "CI"}));
+    EXPECT_EQ(pathLines(target.outputs), (std::vector<std::string>{"10:12: dist/", "10:21: !a"}));
+}
+
+TEST(ProjectLoaderTest, ATargetWithoutInputsAndOutputsHasNone) {
+    const TempDir temp;
+
+    const Target target = loadBuild(temp, "");
+
+    EXPECT_TRUE(target.inputs.empty());
+    EXPECT_TRUE(target.inputs_env.empty());
+    EXPECT_TRUE(target.outputs.empty());
+}
+
+TEST(ProjectLoaderTest, AcceptsEmptyInputsEnvAndOutputs) {
+    const TempDir temp;
+
+    const Target target = loadBuild(temp, "inputs = [\"src\"]\ninputs_env = []\noutputs = []\n");
+
+    EXPECT_EQ(pathLines(target.inputs), std::vector<std::string>{"7:11: src"});
+    EXPECT_TRUE(target.inputs_env.empty());
+    EXPECT_TRUE(target.outputs.empty());
+}
+
+TEST(ProjectLoaderTest, AcceptsOutputsWithoutInputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(pathLines(loadBuild(temp, "outputs = [\"dist\"]\n").outputs), std::vector<std::string>{"7:12: dist"});
+}
+
+TEST(ProjectLoaderTest, AcceptsTheProjectRootAndAFolderAboveItAsInputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(pathLines(loadBuild(temp, "inputs = [\".\", \"..\"]\n").inputs), (std::vector<std::string>{"7:11: .", "7:16: .."}));
+}
+
+TEST(ProjectLoaderTest, DifferentTextsForTheSamePathAreNotRepeated) {
+    const TempDir temp;
+
+    const Target target = loadBuild(temp, "inputs = [\"src\", \"src/\", \"!src\"]\noutputs = [\"dist\", \"./dist\"]\n");
+
+    EXPECT_EQ(target.inputs.size(), 3U);
+    EXPECT_EQ(target.outputs.size(), 2U);
+}
+
+TEST(ProjectLoaderTest, InputsAndOutputsThatAreNotArraysOfStringsAreAWrongType) {
+    const TempDir temp;
+
+    for (const std::string value : {"\"a\"", "1", "[1]", "[\"a\", 2]", "{ a = \"b\" }"}) {
+        EXPECT_EQ(buildProblems(temp, "inputs = " + value + "\ninputs_env = " + value + "\noutputs = " + value + "\n"),
+                  (std::vector<std::string>{
+                          "7:10: inputs must be an array of strings",
+                          "8:14: inputs_env must be an array of strings",
+                          "9:11: outputs must be an array of strings",
+                  }))
+                << value;
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsEmptyInputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = []\n"), std::vector<std::string>{"7:10: inputs must not be empty"});
+}
+
+TEST(ProjectLoaderTest, RejectsInputsThatOnlyExclude) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = [\"!a\", \"!b\"]\n"), std::vector<std::string>{"7:10: inputs needs an entry without '!'"});
+}
+
+TEST(ProjectLoaderTest, InputsThatOnlyExcludeAreReportedNextToTheProblemsOfTheEntries) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = [\"!\"]\n"),
+              (std::vector<std::string>{
+                      "7:10: inputs needs an entry without '!'",
+                      "7:11: invalid input '!': expected a relative path or pattern, with '..' only at the start",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsARepeatedInputOrOutputAtTheRepeatedEntry) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = [\"a\", \"b\", \"a\"]\ninputs_env = [\"A\", \"A\"]\noutputs = [\"c\", \"c\"]\n"),
+              (std::vector<std::string>{
+                      "7:21: inputs lists 'a' more than once",
+                      "8:20: inputs_env lists 'A' more than once",
+                      "9:17: outputs lists 'c' more than once",
+              }));
+}
+
+TEST(ProjectLoaderTest, ARepeatedInvalidEntryIsOnlyReportedAsRepeated) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = [\"/a\", \"/a\"]\ninputs_env = [\"1\", \"1\"]\noutputs = [\"*\", \"*\"]\n"),
+              (std::vector<std::string>{
+                      "7:11: invalid input '/a': expected a relative path or pattern, with '..' only at the start",
+                      "7:17: inputs lists '/a' more than once",
+                      "8:15: invalid environment variable name '1'",
+                      "8:20: inputs_env lists '1' more than once",
+                      "9:12: invalid output '*': expected a relative path without '*', with '..' only at the start",
+                      "9:17: outputs lists '*' more than once",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsInvalidInputPathsAtTheEntry) {
+    const TempDir temp;
+
+    for (const std::string entry : {"", "!", "/abs", "!/abs", "a/..", "!a/../b", "../a/../b", "/src**"}) {
+        EXPECT_EQ(buildProblems(temp, "inputs = [\"ok\", \"" + entry + "\"]\n"),
+                  std::vector<std::string>{"7:17: invalid input '" + entry + "': expected a relative path or pattern, with '..' only at the start"});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsADoubleStarNextToOtherCharactersAtTheEntry) {
+    const TempDir temp;
+
+    for (const std::string entry : {"src**", "!src/**.ts", "a/***/b"}) {
+        EXPECT_EQ(buildProblems(temp, "inputs = [\"ok\", \"" + entry + "\"]\n"),
+                  std::vector<std::string>{"7:17: invalid input '" + entry + "': '**' must be a whole folder name"});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsInvalidOutputPathsAtTheEntry) {
+    const TempDir temp;
+
+    for (const std::string entry : {"", "/abs", "a/..", "dist/*", "**"}) {
+        EXPECT_EQ(buildProblems(temp, "outputs = [\"ok\", \"" + entry + "\"]\n"),
+                  std::vector<std::string>{"7:18: invalid output '" + entry + "': expected a relative path without '*', with '..' only at the start"});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsAnOutputThatHoldsTheWholeProject) {
+    const TempDir temp;
+
+    const std::vector<std::string> entries = {".", "./", "..", "../..", "../" + temp.path().filename().string()};
+    for (const std::string &entry : entries) {
+        EXPECT_EQ(buildProblems(temp, "outputs = [\"" + entry + "\"]\n"),
+                  std::vector<std::string>{"7:12: invalid output '" + entry + "': it holds the whole project"});
+    }
+}
+
+TEST(ProjectLoaderTest, AcceptsAnOutputNextToTheProject) {
+    const TempDir temp;
+
+    EXPECT_EQ(pathLines(loadBuild(temp, "outputs = [\"../dist\"]\n").outputs), std::vector<std::string>{"7:12: ../dist"});
+}
+
+TEST(ProjectLoaderTest, RejectsInvalidNamesInInputsEnvAtTheEntry) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = [\"a\"]\ninputs_env = [\"OK\", \"1X\", \"\"]\n"),
+              (std::vector<std::string>{
+                      "8:21: invalid environment variable name '1X'",
+                      "8:27: invalid environment variable name ''",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsInputsEnvWithoutInputsAtTheKey) {
+    const TempDir temp;
+
+    for (const std::string value : {"[\"A\"]", "[]"}) {
+        EXPECT_EQ(buildProblems(temp, " inputs_env = " + value + "\n"), std::vector<std::string>{"7:2: 'inputs_env' needs 'inputs' in [targets.build]"}) << value;
+    }
+}
+
+TEST(ProjectLoaderTest, InputsWithAProblemStillCountForInputsEnv) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = []\ninputs_env = [\"A\"]\n"), std::vector<std::string>{"7:10: inputs must not be empty"});
+}
+
+TEST(ProjectLoaderTest, RejectsInputsAndOutputsWithParallelAtTheirKeys) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\ninputs = [\"src\"]\n inputs_env = [\"A\"]\noutputs = [\"dist\"]\n"),
+              (std::vector<std::string>{
+                      "7:1: 'inputs' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "8:2: 'inputs_env' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "9:1: 'outputs' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+              }));
+}
+
+TEST(ProjectLoaderTest, InputsEnvWithParallelDoesNotAlsoNeedInputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\ninputs_env = [\"A\"]\n"),
+              std::vector<std::string>{"7:1: 'inputs_env' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists"});
+}
+
+TEST(ProjectLoaderTest, ChecksTheValuesOfInputsAndOutputsAlsoWithParallel) {
+    const TempDir temp;
+
+    EXPECT_EQ(devProblems(temp, "parallel = [\"a\"]\ninputs = []\noutputs = [\".\"]\n"),
+              (std::vector<std::string>{
+                      "7:1: 'inputs' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "7:10: inputs must not be empty",
+                      "8:1: 'outputs' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
+                      "8:12: invalid output '.': it holds the whole project",
+              }));
 }
 
 // Collecting every problem

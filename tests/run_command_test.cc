@@ -422,13 +422,155 @@ TEST(RunCommandTest, EveryUnknownTargetIsReportedOnceInOrderAndNothingRuns) {
     EXPECT_FALSE(std::filesystem::exists(dir.path() / "marker.txt"));
 }
 
+// Force
+
+TEST(RunCommandTest, ForceIsAcceptedBeforeBetweenAndAfterNames) {
+    const std::vector<std::vector<std::string_view>> command_lines = {
+            {"run", "--force", "a", "b"},
+            {"run", "a", "--force", "b"},
+            {"run", "a", "-j", "2", "b", "--keep-going", "--force"},
+    };
+
+    for (const std::vector<std::string_view> &command_line : command_lines) {
+        const TempDir dir;
+        dir.write("notch.toml", kTwoTargetsFile);
+        const ScopedCurrentPath current(dir.path());
+
+        const Result result = runNotch(command_line);
+
+        EXPECT_EQ(result.exit_code, kExitOk) << ::testing::PrintToString(command_line) << result.err;
+        EXPECT_TRUE(std::filesystem::exists(dir.path() / "a.txt")) << ::testing::PrintToString(command_line);
+        EXPECT_TRUE(std::filesystem::exists(dir.path() / "b.txt")) << ::testing::PrintToString(command_line);
+    }
+}
+
+TEST(RunCommandTest, ForceGivenTwiceIsAUsageErrorFoundFromLeftToRight) {
+    const TempDir dir;
+    dir.mkdir(".git");
+    const ScopedCurrentPath current(dir.path());
+
+    struct TestCase {
+        std::vector<std::string_view> command_line;
+        std::string_view message;
+    };
+    const std::vector<TestCase> test_cases = {
+            {{"run", "--force", "--force"}, "--force given more than once"},
+            {{"run", "--force", "build", "--force", "-j", "0"}, "--force given more than once"},
+            {{"run", "--keep-going", "--force", "--keep-going", "--force"}, "--keep-going given more than once"},
+            {{"run", "--force"}, "run needs at least one target"},
+    };
+
+    for (const TestCase &test_case : test_cases) {
+        const Result result = runNotch(test_case.command_line);
+
+        EXPECT_EQ(result.exit_code, kExitUsage) << result.err;
+        EXPECT_EQ(result.out, "");
+        EXPECT_TRUE(result.err.starts_with("notch: " + std::string(test_case.message) + "\n\nUsage: notch ")) << result.err;
+    }
+}
+
+TEST(RunCommandTest, ForceAfterTheSeparatorIsATargetArgument) {
+    const TempDir dir;
+    dir.write("notch.toml", kBuildFile);
+    const ScopedCurrentPath current(dir.path());
+
+    const Result result = runNotch({"run", "--force", "build", "--", "--force", "--force"});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_NE(result.err.find("> build: echo ran > marker.txt --force --force\n"), std::string::npos) << result.err;
+}
+
+// Entries outside the Project
+
+// A Project with a Target that has an Input directly above the Project root, and
+// one that has none. Both leave a marker file in the Project root.
+constexpr std::string_view kOutsideFile =
+        "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n"
+        "[targets.build]\ncommand = \"echo ran > marker.txt\"\ninputs = [\"../shared.txt\"]\n"
+        "[targets.plain]\ncommand = \"echo ran > plain.txt\"\n";
+
+TEST(RunCommandTest, AnOutsideEntryWithoutAWorkspaceFileRunsNothingAlsoWithForce) {
+    const TempDir dir;
+    const std::filesystem::path file = dir.write("app/notch.toml", kOutsideFile);
+    const ScopedCurrentPath current(file.parent_path());
+    const std::vector<std::vector<std::string_view>> command_lines = {{"run", "plain", "build"}, {"run", "--force", "plain", "build"}};
+
+    for (const std::vector<std::string_view> &command_line : command_lines) {
+        const Result result = runNotch(command_line);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err, file.string() + ":6:11: '../shared.txt' is outside the project, but there is no notch-workspace.toml in " +
+                                      file.parent_path().string() + " or its parents\n");
+        EXPECT_FALSE(std::filesystem::exists(file.parent_path() / "plain.txt"));
+        EXPECT_FALSE(std::filesystem::exists(file.parent_path() / "marker.txt"));
+    }
+}
+
+TEST(RunCommandTest, AnOutsideEntryBelowABrokenWorkspaceFileRunsWithPlainNames) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[broken\n");
+    dir.write("shared.txt", "shared");
+    const std::filesystem::path file = dir.write("app/notch.toml", kOutsideFile);
+    const ScopedCurrentPath current(file.parent_path());
+
+    const Result result = runNotch({"run", "build"});
+
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_EQ(result.err, "> build: echo ran > marker.txt\n");
+    EXPECT_TRUE(std::filesystem::exists(file.parent_path() / "marker.txt"));
+}
+
+TEST(RunCommandTest, AnEntryAboveTheWorkspaceRootOfAnotherProjectRunsNothing) {
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\", \"lib\"]\n");
+    const std::filesystem::path lib = dir.write("lib/notch.toml",
+                                                "[project]\nname = \"lib\"\nversion = \"1.0.0\"\n"
+                                                "[targets.build]\ncommand = \"echo ran > marker.txt\"\noutputs = [\"../../out\"]\n");
+    const std::filesystem::path app = dir.write("app/notch.toml",
+                                                "[project]\nname = \"app\"\nversion = \"1.0.0\"\n"
+                                                "[targets.build]\ncommand = \"echo ran > marker.txt\"\ndepends_on = [\"lib/build\"]\n");
+    const ScopedCurrentPath current(app.parent_path());
+    const std::vector<std::vector<std::string_view>> command_lines = {{"run", "build"}, {"run", "app/build"}, {"run", "--all", "build"}};
+
+    for (const std::vector<std::string_view> &command_line : command_lines) {
+        const Result result = runNotch(command_line);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.err, lib.string() + ":6:12: '../../out' is outside the workspace root " + dir.path().string() + "\n");
+        EXPECT_FALSE(std::filesystem::exists(lib.parent_path() / "marker.txt"));
+    }
+}
+
+TEST(RunCommandTest, ARunWithoutTheTargetThatHasAnOutsideEntryNeedsNoWorkspaceFile) {
+    const TempDir dir;
+    const std::filesystem::path file = dir.write("app/notch.toml", kOutsideFile);
+    const ScopedCurrentPath current(file.parent_path());
+
+    const Result result = runNotch({"run", "plain"});
+
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_TRUE(std::filesystem::exists(file.parent_path() / "plain.txt"));
+}
+
+TEST(RunCommandTest, ProjectWithAnOutsideEntryNeedsNoWorkspaceFile) {
+    const TempDir dir;
+    const std::filesystem::path file = dir.write("app/notch.toml", kOutsideFile);
+    const ScopedCurrentPath current(file.parent_path());
+
+    const Result result = runNotch({"project"});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.err, "");
+}
+
 // Help
 
 TEST(RunCommandTest, HelpListsTheRunSubcommand) {
     const Result result = runNotch({"--help"});
 
     EXPECT_EQ(result.exit_code, kExitOk);
-    EXPECT_NE(result.out.find("\n  run [--all] [-j|--jobs <n>] [--keep-going] <target>... [-- <arg>...]\n"
+    EXPECT_NE(result.out.find("\n  run [--all] [-j|--jobs <n>] [--keep-going] [--force] <target>... [-- <arg>...]\n"
                               "                      run targets and their dependencies;\n"
                               "                      <project>/<target> names a target in another project;\n"
                               "                      --all runs them in every project of the workspace;\n"
@@ -436,7 +578,8 @@ TEST(RunCommandTest, HelpListsTheRunSubcommand) {
                               "                      --jobs runs up to <n> of them at the same time,\n"
                               "                      or one per processor core with 'auto';\n"
                               "                      --keep-going goes on after a failure with every\n"
-                              "                      target that doesn't depend on the failed one\n"),
+                              "                      target that doesn't depend on the failed one;\n"
+                              "                      --force also runs targets that are up to date\n"),
               std::string::npos)
             << result.out;
 }

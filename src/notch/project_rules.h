@@ -41,6 +41,16 @@ bool isBlankStep(std::string_view step);
 // climbs above the root.
 std::optional<std::filesystem::path> normalizeCwd(std::string_view cwd);
 
+// Returns true when path, an entry of a Target's inputs or outputs in UTF-8 and without
+// the '!' of an entry that excludes, isn't empty, has no root (absolute, or a root name
+// such as C:), and has ".." only after parts that are "." or ".." too. A '*' has no
+// meaning here.
+bool isValidEntryPath(std::string_view path);
+
+// Returns true when every part of pattern, an entry of a Target's inputs in UTF-8, that
+// holds "**" is exactly that.
+bool hasOnlyWholeDoubleStars(std::string_view pattern);
+
 }  // namespace notch
 
 #endif  // NOTCH_PROJECT_RULES_H_

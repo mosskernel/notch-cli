@@ -89,7 +89,7 @@ private:
     std::vector<RunStage> order_;
 };
 
-// Collects what one stage waits for. Every Project it reaches must be in projects.
+// Collects what one stage waits for, or one Target depends on. Every Project it reaches must be in projects.
 class WaitsForWalk {
 public:
     explicit WaitsForWalk(std::span<const Project> projects)
@@ -148,6 +148,13 @@ std::optional<OutsideDependency> findOutsideDependency(std::span<const Project> 
     }
 
     return std::nullopt;
+}
+
+std::vector<QualifiedName> ownDependencies(std::span<const Project> projects, const QualifiedName &target) {
+    WaitsForWalk walk(projects);
+    walk.addDependencies(target);
+
+    return walk.found();
 }
 
 std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<const QualifiedName> targets) {

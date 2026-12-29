@@ -102,6 +102,11 @@ bool isTagName(std::string_view tag) {
     });
 }
 
+// A path made from a plain string would be read in the ANSI code page on Windows.
+std::filesystem::path pathFromUtf8(std::string_view text) {
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
 }  // namespace
 
 bool isValidProjectName(std::string_view name) {
@@ -157,8 +162,7 @@ bool isBlankStep(std::string_view step) {
 }
 
 std::optional<std::filesystem::path> normalizeCwd(std::string_view cwd) {
-    // A path made from a plain string would be read in the ANSI code page on Windows.
-    const std::filesystem::path path(std::u8string(cwd.begin(), cwd.end()));
+    const std::filesystem::path path = pathFromUtf8(cwd);
     if (path.has_root_path()) return std::nullopt;
 
     std::filesystem::path normal = path.lexically_normal();
@@ -170,6 +174,26 @@ std::optional<std::filesystem::path> normalizeCwd(std::string_view cwd) {
     if (!normal.empty() && *normal.begin() == "..") return std::nullopt;
 
     return normal;
+}
+
+bool isValidEntryPath(std::string_view path) {
+    const std::filesystem::path parts = pathFromUtf8(path);
+    if (parts.empty() || parts.has_root_path()) return false;
+
+    const auto first_name = std::find_if(parts.begin(), parts.end(), [](const std::filesystem::path &part) {
+        return part != "." && part != "..";
+    });
+
+    return std::find(first_name, parts.end(), std::filesystem::path("..")) == parts.end();
+}
+
+bool hasOnlyWholeDoubleStars(std::string_view pattern) {
+    const std::filesystem::path parts = pathFromUtf8(pattern);
+
+    return std::all_of(parts.begin(), parts.end(), [](const std::filesystem::path &part) {
+        const std::u8string name = part.u8string();
+        return name == u8"**" || name.find(u8"**") == std::u8string::npos;
+    });
 }
 
 }  // namespace notch

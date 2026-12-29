@@ -16,8 +16,13 @@ add_executable(notch_tests
     cli_test.cc
     dependency_graph_test.cc
     discovery_test.cc
+    entry_path_test.cc
     files_test.cc
+    fingerprint_store_test.cc
+    fingerprint_test.cc
     git_test.cc
+    input_files_test.cc
+    outside_entries_test.cc
     parallel_end_to_end_test.cc
     parallel_run_test.cc
     prefixed_output_test.cc
@@ -36,9 +41,12 @@ add_executable(notch_tests
     run_end_to_end_test.cc
     run_order_test.cc
     runner_test.cc
+    sha256_test.cc
     step_report_test.cc
     target_arguments_test.cc
     target_selection_test.cc
+    up_to_date_check_test.cc
+    up_to_date_end_to_end_test.cc
     version_command_test.cc
     version_end_to_end_test.cc
     version_json_end_to_end_test.cc

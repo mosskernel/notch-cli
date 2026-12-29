@@ -1,5 +1,7 @@
 #include "notch/step_report.h"
 
+#include <filesystem>
+#include <functional>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -41,6 +43,38 @@ std::string summary(const Names &failed, const Names &skipped) {
     writeSummary(log, failed, skipped);
 
     return buffer.flushed();
+}
+
+// What write_lines writes to the log it gets, as far as that was flushed.
+std::string linesOf(const std::function<void(std::ostream &)> &write_lines) {
+    FlushedBuffer buffer;
+    std::ostream log(&buffer);
+    write_lines(log);
+
+    return buffer.flushed();
+}
+
+TEST(StepReportTest, AnUpToDateTargetGivesOneLine) {
+    EXPECT_EQ(linesOf([](std::ostream &log) { writeUpToDate(log, "core/build"); }), "> core/build: up to date\n");
+}
+
+TEST(StepReportTest, AnInputWithoutAMatchIsNamedAsWritten) {
+    EXPECT_EQ(linesOf([](std::ostream &log) { writeUnmatchedInput(log, "build", "./src/**/*.ts"); }),
+              "notch: warning: input './src/**/*.ts' of target 'build' matches no file, so it always runs\n");
+}
+
+TEST(StepReportTest, AnUnreadableInputIsNamedWithTheReason) {
+    EXPECT_EQ(linesOf([](std::ostream &log) { writeUnreadableInput(log, "api/build", "../secret", "Permission denied"); }),
+              "notch: warning: cannot read input '../secret' of target 'api/build': Permission denied\n");
+}
+
+TEST(StepReportTest, AStoreProblemNamesThePathInUtf8) {
+    std::filesystem::path path = std::filesystem::path("work") / u8"caf\u00e9" / ".notch";
+    path.make_preferred();
+    const std::string separator(1, static_cast<char>(std::filesystem::path::preferred_separator));
+
+    EXPECT_EQ(linesOf([&](std::ostream &log) { writeStoreProblem(log, path, "Read-only file system"); }),
+              "notch: warning: cannot update work" + separator + "caf\xC3\xA9" + separator + ".notch: Read-only file system\n");
 }
 
 TEST(StepReportTest, StoppingNamesOneTarget) {

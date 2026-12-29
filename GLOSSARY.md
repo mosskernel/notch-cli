@@ -65,6 +65,26 @@ holds `.git`), or at the filesystem root.
 - **In code:** `findProjectFile` in `src/notch/project.h`
 - **See also:** [Project file](#project-file), [Project root](#project-root)
 
+## Fingerprint
+
+A short value that stands for everything a Target declared: its Inputs, its Steps and their
+settings, and the Fingerprints of its Dependencies. notch stores the one of a Target's last
+success. A Target without Inputs, or with a Dependency that has no Fingerprint, has none.
+
+- **Avoid:** hash, checksum, cache key
+- **In code:** `Fingerprint`, `fingerprintOf`, `storeFingerprint` in `src/notch/fingerprint.h`; stored in `.notch/` in the
+  Project root
+- **See also:** [Input](#input), [Up to date](#up-to-date)
+
+## Input
+
+A file that a Target reads and that can change its result. A Target declares its Inputs
+with paths and patterns in `inputs`.
+
+- **Avoid:** source, a Dependency (that is a Target), what a Step reads from the terminal (stdin)
+- **In code:** `Target::inputs` in `src/notch/project.h`; `InputFile`, `findInputFiles` in `src/notch/input_files.h`
+- **See also:** [Fingerprint](#fingerprint), [Output](#output)
+
 ## Job
 
 One of the places in a run with `-j` where a Target can run. `-j 4` gives four. A
@@ -85,6 +105,15 @@ or a pattern that matches it. Member order is the order the file gives them.
 - **Avoid:** package, subproject, child
 - **In code:** `Workspace::projects` in `src/notch/workspace.h`, `memberFolders` in `src/notch/workspace_members.h`
 - **See also:** [Project](#project), [Workspace](#workspace)
+
+## Output
+
+A file or folder that a Target makes, declared in `outputs`. In lower case, output is the
+text that a Step prints.
+
+- **Avoid:** artifact, result
+- **In code:** `Target::outputs` in `src/notch/project.h`
+- **See also:** [Input](#input), [Up to date](#up-to-date)
 
 ## Parallel Target
 
@@ -219,6 +248,16 @@ don't get them.
 - **Avoid:** extra args, passthrough, parameters
 - **In code:** `appendArguments` in `src/notch/target_arguments.h`
 - **See also:** [Step](#step), [Target](#target)
+
+## Up to date
+
+What a Target is when it doesn't have to run: its Fingerprint equals the one of its last
+success and all its Outputs exist. It counts as succeeded.
+
+- **Avoid:** skipped (a skipped Target couldn't run, because a Dependency failed), cached, fresh
+- **In code:** `isUpToDate` in `src/notch/fingerprint.h`; `TargetTurn::kUpToDate` in `src/notch/target_check.h`;
+  `UpToDateCheck` in `src/notch/up_to_date_check.h`
+- **See also:** [Fingerprint](#fingerprint), [Output](#output)
 
 ## Use
 

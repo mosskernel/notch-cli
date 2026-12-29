@@ -18,6 +18,7 @@
 #include "notch/project.h"
 #include "notch/step_report.h"
 #include "notch/target_arguments.h"
+#include "notch/target_check.h"
 
 namespace notch {
 namespace {
@@ -43,15 +44,16 @@ enum class Cause {
 // How far one Target is.
 struct TargetProgress {
     enum class State {
-        kUnfinished,  // also before its stage starts
-        kSucceeded,
+        kWaiting,    // its turn hasn't come
+        kBegun,      // it has to run, and hasn't ended; also before its first Step
+        kSucceeded,  // also when it was up to date
         kFailed,
     };
 
     const StageTarget *target;
     std::size_t stage;  // index of its stage
     std::size_t steps_started = 0;
-    State state = State::kUnfinished;
+    State state = State::kWaiting;
     bool killed = false;  // the line about it was written
 };
 
@@ -60,7 +62,7 @@ struct StageProgress {
     std::size_t first_target;            // index of its first Target; the others follow it
     std::size_t unfinished;              // how many of its Targets haven't ended
     std::vector<std::size_t> waits_for;  // indexes of Targets
-    bool started = false;
+    bool begun = false;                  // its turn came, also when all its Targets were up to date
 };
 
 // A Step that was started, and where its output goes.
@@ -82,8 +84,8 @@ class ParallelRun {
 public:
     // Everything passed must outlive this object.
     ParallelRun(std::span<const ParallelStage> stages, std::size_t name_width, const ParallelOptions &options,
-                const Shell &shell, std::ostream &out, std::ostream &log, ProcessGroup &group)
-        : name_width_(name_width), options_(options), shell_(shell), out_(out), log_(log), group_(group) {
+                TargetCheck &check, const Shell &shell, std::ostream &out, std::ostream &log, ProcessGroup &group)
+        : name_width_(name_width), options_(options), check_(check), shell_(shell), out_(out), log_(log), group_(group) {
         std::unordered_map<const Target *, std::size_t> indexes;
         for (const ParallelStage &stage : stages) {
             StageProgress progress{targets_.size(), stage.targets.size(), {}};
@@ -117,6 +119,7 @@ public:
         if (cause_ == Cause::kInterrupted) {
             writeInterrupted(log_);
         }
+        finishStoppedTargets();
         if (end_requested_) {
             group_.endNotch();
         }
@@ -151,6 +154,7 @@ private:
             startReadyStages();
         } else {
             endTarget(index, TargetProgress::State::kSucceeded);
+            finishTarget(index);
             startReadyStages();
         }
     }
@@ -193,11 +197,12 @@ private:
     // when nothing runs after that, since then nothing can start any more either. Does
     // nothing once the run stops.
     void startReadyStages() {
-        // One pass is enough: starting a stage never makes another one ready.
+        // One pass is enough: only a Target that is up to date makes other stages ready here,
+        // and those come later.
         for (StageProgress &stage : stages_) {
             if (cause_ || running_stages_ == options_.jobs) break;
 
-            if (!stage.started && isReady(stage)) {
+            if (!stage.begun && isReady(stage)) {
                 startStage(stage);
             }
         }
@@ -212,14 +217,32 @@ private:
         });
     }
 
-    // Starts every Target of a stage, or those before the one that stops the run.
+    // Finds out which Targets of a stage have to run and starts those, or the ones before
+    // the one that stops the run. The stage takes a Job only when there are any.
     void startStage(StageProgress &stage) {
-        stage.started = true;
-        ++running_stages_;
+        stage.begun = true;
 
         const std::size_t end = stage.first_target + stage.unfinished;
-        for (std::size_t target = stage.first_target; target < end && !cause_; ++target) {
-            startNextStep(target);
+        for (std::size_t index = stage.first_target; index < end; ++index) {
+            TargetProgress &target = targets_[index];
+            if (check_.begin(*target.target->target) == TargetTurn::kRun) {
+                target.state = TargetProgress::State::kBegun;
+            } else {
+                target.state = TargetProgress::State::kSucceeded;
+                --stage.unfinished;
+            }
+
+            // The check writes lines of its own.
+            flush();
+            if (cause_) return;
+        }
+        if (stage.unfinished == 0) return;
+
+        ++running_stages_;
+        for (std::size_t index = stage.first_target; index < end && !cause_; ++index) {
+            if (targets_[index].state == TargetProgress::State::kBegun) {
+                startNextStep(index);
+            }
         }
     }
 
@@ -244,20 +267,21 @@ private:
         }
     }
 
-    // Notes that a Target failed, and writes its failure line with write_line. Stops the
-    // run, unless it keeps going.
+    // Notes that a Target failed, writes its failure line with write_line, and tells the
+    // check. Stops the run, unless it keeps going.
     template <typename WriteLine>
     void failTarget(std::size_t index, const WriteLine &write_line) {
         endTarget(index, TargetProgress::State::kFailed);
         if (options_.keep_going) {
             write_line();
             flush();
-            return;
+        } else {
+            stop(Cause::kFailed, StopRequest::kEnd);
+            write_line();
+            writeUnfinished();
         }
 
-        stop(Cause::kFailed, StopRequest::kEnd);
-        write_line();
-        writeUnfinished();
+        finishTarget(index);
     }
 
     // Notes how a Target ended, which frees the Job of its stage after the last one.
@@ -268,17 +292,33 @@ private:
         }
     }
 
+    // Tells the check how a Target ended. One that is still unfinished was stopped.
+    void finishTarget(std::size_t index) {
+        const TargetProgress &target = targets_[index];
+        check_.finish(*target.target->target, target.state == TargetProgress::State::kSucceeded);
+        flush();
+    }
+
+    // Tells the check about every Target that the stop ended, or kept from starting.
+    void finishStoppedTargets() {
+        for (std::size_t index = 0; index < targets_.size(); ++index) {
+            if (targets_[index].state == TargetProgress::State::kBegun) {
+                finishTarget(index);
+            }
+        }
+    }
+
     void stop(Cause cause, StopRequest request) {
         cause_ = cause;
         group_.askToStop(request);
     }
 
-    // Writes which Targets are stopped because another one failed: all of the started
-    // stages that haven't ended.
+    // Writes which Targets are stopped because another one failed: all that
+    // began and haven't ended.
     void writeUnfinished() {
         std::vector<std::string> names;
         for (const TargetProgress &target : targets_) {
-            if (stages_[target.stage].started && target.state == TargetProgress::State::kUnfinished) {
+            if (target.state == TargetProgress::State::kBegun) {
                 names.push_back(target.target->shown_name);
             }
         }
@@ -326,6 +366,7 @@ private:
 
     std::size_t name_width_;
     const ParallelOptions &options_;
+    TargetCheck &check_;
     const Shell &shell_;
     std::ostream &out_;
     std::ostream &log_;
@@ -358,7 +399,7 @@ void writeSetUpFailure(std::span<const StageTarget> targets, ShellKind kind, std
 }  // namespace
 
 ParallelResult runParallel(std::span<const ParallelStage> stages, std::size_t name_width,
-                           const ParallelOptions &options, const Shell &shell,
+                           const ParallelOptions &options, TargetCheck &check, const Shell &shell,
                            std::ostream &out, std::ostream &log) {
     // The group changes how both streams are written while it lives.
     out.flush();
@@ -372,7 +413,7 @@ ParallelResult runParallel(std::span<const ParallelStage> stages, std::size_t na
         return {kExitTargetFailed, {}};
     }
 
-    return ParallelRun(stages, name_width, options, shell, out, log, *group).run();
+    return ParallelRun(stages, name_width, options, check, shell, out, log, *group).run();
 }
 
 }  // namespace notch
