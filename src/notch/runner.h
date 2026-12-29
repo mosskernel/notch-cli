@@ -94,6 +94,22 @@ struct RunStage {
 // must exist in projects (see findOutsideDependency).
 std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<const QualifiedName> targets);
 
+// The Targets that the depends_on of the Target called target stands for, each once: its
+// own Dependencies, of which its Fingerprint holds the Fingerprints. All have Steps.
+//
+// An entry with Steps gives itself. An entry that is a Parallel Target gives what its own
+// depends_on gives, in the same way, and then every Target in its parallel. They are in
+// the order in which they are first reached. What those Targets depend on themselves
+// isn't here.
+//
+// This holds for target alone, whatever else runs and wherever target runs from. That is
+// how it differs from the waits_for of a stage, which merges the Dependencies of all
+// Targets in its listed. For a Parallel Target, it doesn't give the Targets it lists.
+//
+// target, and every entry of depends_on and parallel reached, must exist in projects,
+// which holds for every Target in the result of runOrder with the same projects.
+std::vector<QualifiedName> ownDependencies(std::span<const Project> projects, const QualifiedName &target);
+
 // How runTargets runs, as the options of `notch run` ask.
 struct RunOptions {
     // How many stages may run at the same time, at least 1; empty for a run without

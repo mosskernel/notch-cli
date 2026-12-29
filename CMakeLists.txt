@@ -53,6 +53,7 @@ add_library(notch_core STATIC
     src/notch/cli.cc
     src/notch/dependency_graph.cc
     src/notch/discovery.cc
+    src/notch/entry_path.cc
     src/notch/files.cc
     src/notch/git.cc
     src/notch/parallel_run.cc

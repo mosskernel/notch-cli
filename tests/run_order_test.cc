@@ -488,6 +488,59 @@ TEST(WaitsForTest, AParallelTargetWaitsForTheDependenciesOfListedTargetsInOtherP
     EXPECT_EQ(waitsForAcross(projects, {"all/dev"}, "all/dev"), (Names{"all/build", "api/build", "web/build"}));
 }
 
+// What ownDependencies gives for target across projects. Takes and returns qualified names.
+Names ownDependenciesAcross(const std::vector<Project> &projects, const std::string &target) {
+    Names names;
+    for (const QualifiedName &name : ownDependencies(projects, parseQualifiedName(target).value())) {
+        names.push_back(formatQualifiedName(name));
+    }
+
+    return names;
+}
+
+TEST(OwnDependenciesTest, ATargetWithoutDependenciesHasNone) {
+    EXPECT_EQ(ownDependenciesAcross({projectWith({{"build", {}}})}, "demo/build"), Names{});
+}
+
+TEST(OwnDependenciesTest, OnlyDirectDependenciesAreGivenInDependsOnOrder) {
+    const Project project = projectWith({{"install", {}}, {"lint", {}}, {"build", {"install"}}, {"test", {"lint", "build"}}});
+
+    EXPECT_EQ(ownDependenciesAcross({project}, "demo/test"), (Names{"demo/lint", "demo/build"}));
+}
+
+TEST(OwnDependenciesTest, AParallelTargetStandsForItsDependenciesAndThenItsList) {
+    const Project project = withParallel(projectWith({{"setup", {}}, {"lint", {}}, {"test", {}}, {"check", {"setup"}}, {"release", {"check"}}}), "check", {"test", "lint"});
+
+    EXPECT_EQ(ownDependenciesAcross({project}, "demo/release"), (Names{"demo/setup", "demo/test", "demo/lint"}));
+}
+
+TEST(OwnDependenciesTest, ATargetReachedInSeveralWaysIsThereOnce) {
+    const Project project = withParallel(projectWith({{"lint", {}}, {"test", {}}, {"check", {"lint"}}, {"release", {"lint", "check", "test"}}}), "check", {"test"});
+
+    EXPECT_EQ(ownDependenciesAcross({project}, "demo/release"), (Names{"demo/lint", "demo/test"}));
+}
+
+TEST(OwnDependenciesTest, AListedTargetHasOnlyItsOwn) {
+    const Project project = withParallel(projectWith({{"setup", {}}, {"build", {}}, {"install", {}}, {"backend", {"build"}}, {"frontend", {"install"}}, {"dev", {"setup"}}}),
+                                         "dev", {"backend", "frontend"});
+
+    EXPECT_EQ(ownDependenciesAcross({project}, "demo/backend"), Names{"demo/build"});
+    EXPECT_EQ(ownDependenciesAcross({project}, "demo/frontend"), Names{"demo/install"});
+}
+
+TEST(OwnDependenciesTest, AParallelTargetItselfDoesNotHaveItsList) {
+    const Project project = withParallel(projectWith({{"setup", {}}, {"build", {}}, {"backend", {"build"}}, {"dev", {"setup"}}}), "dev", {"backend"});
+
+    EXPECT_EQ(ownDependenciesAcross({project}, "demo/dev"), Names{"demo/setup"});
+}
+
+TEST(OwnDependenciesTest, EntriesAreInTheProjectOfTheTargetThatHasThem) {
+    const Project core = withParallel(projectCalled("core", {{"build", {}}, {"lint", {}}, {"all", {}}}), "all", {"build", "lint"});
+    const Project app = projectCalled("app", {{"build", {}}, {"test", {"build", "core/all"}}});
+
+    EXPECT_EQ(ownDependenciesAcross({app, core}, "app/test"), (Names{"app/build", "core/build", "core/lint"}));
+}
+
 TEST(OutsideDependencyTest, NoneWhenEveryDependencyIsInTheProject) {
     const Project app = projectCalled("app", {{"generate", {}}, {"build", {"generate"}}});
 

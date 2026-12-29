@@ -8,6 +8,7 @@
 // reported here: look at the state of the stream.
 
 #include <cstddef>
+#include <filesystem>
 #include <ostream>
 #include <span>
 #include <string>
@@ -19,6 +20,25 @@ namespace notch {
 
 // The line before a Step starts: "> <name>: <step>".
 void writeEcho(std::ostream &log, std::string_view shown_name, std::string_view step);
+
+// The line in place of the echo of a Target that is up to date: "> <name>: up to
+// date".
+void writeUpToDate(std::ostream &log, std::string_view shown_name);
+
+// The warning for an entry of a Target's inputs without a match: "notch: warning: input
+// '<entry>' of target '<name>' matches no file, so it always runs". entry is as written
+// in the Project file.
+void writeUnmatchedInput(std::ostream &log, std::string_view shown_name, std::string_view entry);
+
+// The warning for an Input, or a folder that may hold some, that can't be read: "notch:
+// warning: cannot read input '<path>' of target '<name>': <reason>". path is relative to
+// the Project root, with '/', as UnreadableInput in input_files.h has it.
+void writeUnreadableInput(std::ostream &log, std::string_view shown_name, std::string_view path, std::string_view reason);
+
+// The warning for a stored Fingerprint that can't be written or removed: "notch:
+// warning: cannot update <path>: <reason>". path is that of StoreProblem in
+// fingerprint.h, and is written in UTF-8 with native separators.
+void writeStoreProblem(std::ostream &log, const std::filesystem::path &path, std::string_view reason);
 
 // The line for a Step that couldn't be started or waited for.
 void writeStartFailure(std::ostream &log, std::string_view shown_name, std::size_t number, const StepStartError &error);

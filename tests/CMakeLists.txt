@@ -16,6 +16,7 @@ add_executable(notch_tests
     cli_test.cc
     dependency_graph_test.cc
     discovery_test.cc
+    entry_path_test.cc
     files_test.cc
     git_test.cc
     parallel_end_to_end_test.cc

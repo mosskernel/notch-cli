@@ -1,6 +1,7 @@
 #include "notch/step_report.h"
 
 #include <cstddef>
+#include <filesystem>
 #include <ostream>
 #include <span>
 #include <string>
@@ -30,6 +31,29 @@ void writeNames(std::ostream &log, std::span<const std::string> names) {
 
 void writeEcho(std::ostream &log, std::string_view shown_name, std::string_view step) {
     log << "> " << shown_name << ": " << step << '\n'
+        << std::flush;
+}
+
+void writeUpToDate(std::ostream &log, std::string_view shown_name) {
+    log << "> " << shown_name << ": up to date\n"
+        << std::flush;
+}
+
+void writeUnmatchedInput(std::ostream &log, std::string_view shown_name, std::string_view entry) {
+    log << "notch: warning: input '" << entry << "' of target '" << shown_name << "' matches no file, so it always runs\n"
+        << std::flush;
+}
+
+void writeUnreadableInput(std::ostream &log, std::string_view shown_name, std::string_view path, std::string_view reason) {
+    log << "notch: warning: cannot read input '" << path << "' of target '" << shown_name << "': " << reason << '\n'
+        << std::flush;
+}
+
+void writeStoreProblem(std::ostream &log, const std::filesystem::path &path, std::string_view reason) {
+    // string() would give the ANSI code page on Windows, and throw for what isn't in it.
+    const std::u8string text = path.u8string();
+
+    log << "notch: warning: cannot update " << std::string(text.begin(), text.end()) << ": " << reason << '\n'
         << std::flush;
 }
 
