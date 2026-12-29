@@ -192,7 +192,7 @@ behave as today: no Target is ever up to date.
   - Test that each listed thing changes the result and each excluded thing (times, permissions, description,
     location, order) doesn't, on real files.
 - **Verify:** `notch run build && notch run test -- -R FingerprintTest`
-- [ ] Done
+- [x] Done
 
 ### G. `--force` and entries outside the Project
 
@@ -208,7 +208,7 @@ behave as today: no Target is ever up to date.
   **Outside the Project** that don't need an up-to-date Target, among them a broken Workspace file, and
   `notch project` without one.
 - **Verify:** `notch run build && notch run test -- -R 'Cli|RunCommand|OutsideEntries'`
-- [ ] Done
+- [x] Done
 
 ### H. The rules for a run
 
