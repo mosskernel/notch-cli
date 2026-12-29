@@ -6,6 +6,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "notch/cli.h"
@@ -70,13 +71,37 @@ StageToRun stageToRun(std::span<const Project> projects, const RunStage &stage, 
     return to_run;
 }
 
+// Adds what the UpToDateCheck of the run needs about each Target with Steps in stage to
+// checked. args are as for stageToRun.
+void addCheckedTargets(std::span<const Project> projects, const RunStage &stage, std::span<const std::string> args, NameStyle style,
+                       std::vector<CheckedTarget> &checked) {
+    const auto add = [&](const QualifiedName &name, std::span<const std::string> target_args) {
+        const Project &project = *projectNamed(projects, name.project);
+        checked.push_back({name, shownName(name, style), &project, &project.targets.at(name.target), target_args, ownDependencies(projects, name)});
+    };
+
+    for (const QualifiedName &name : stage.listed) {
+        add(name, {});
+    }
+    if (projectNamed(projects, stage.target.project)->targets.at(stage.target.target).parallel.empty()) {
+        add(stage.target, args);
+    }
+}
+
+// How the Steps of a Target ended.
+struct StepsResult {
+    int exit_code;            // kExitOk, kExitTargetFailed or kExitInterrupted
+    bool disturbed = false;   // notch got a Ctrl-C or SIGQUIT while one ran, also when that one exited 0
+    bool ends_notch = false;  // the SIGQUIT has to end notch now; exit_code means nothing then
+};
+
 // Runs every Step of target in order, connected to notch's own streams and the last one
 // with its args, stopping at the first that does not exit 0 and writing its failure line
 // to log. With keep_going, a Ctrl-C that notch gets meanwhile counts as an interrupt,
-// however the Step ends, and a SIGQUIT ends notch. Returns kExitOk, kExitTargetFailed or
-// kExitInterrupted.
-int runSteps(const StageTarget &target, bool keep_going, const Shell &shell, std::ostream &out, std::ostream &log) {
+// however the Step ends, and a SIGQUIT asks the caller to end notch.
+StepsResult runSteps(const StageTarget &target, bool keep_going, const Shell &shell, std::ostream &log) {
     const std::vector<std::string> &steps = target.target->steps;
+    bool disturbed = false;
     for (std::size_t index = 0; index < steps.size(); ++index) {
         const std::size_t number = index + 1;
         const bool is_last = number == steps.size();
@@ -89,25 +114,40 @@ int runSteps(const StageTarget &target, bool keep_going, const Shell &shell, std
             result = runStep(shell, step, target.root / target.target->cwd, target.target->env);
         } catch (const StepStartError &error) {
             writeStartFailure(log, target.shown_name, number, error);
-            return kExitTargetFailed;
+            return {kExitTargetFailed, disturbed};
         }
 
-        if (keep_going && result.notch_quit) {
-            out.flush();
-            log.flush();
-            endNotchByQuit();
-        }
+        disturbed = disturbed || result.notch_interrupted || result.notch_quit;
+        if (keep_going && result.notch_quit) return {kExitTargetFailed, disturbed, true};
+
         if (result.end == StepResult::End::kInterrupted || (keep_going && result.notch_interrupted)) {
             writeInterrupted(log);
-            return kExitInterrupted;
+            return {kExitInterrupted, disturbed};
         }
         if (result.end != StepResult::End::kExited || result.code != 0) {
             writeFailure(log, target.shown_name, number, result);
-            return kExitTargetFailed;
+            return {kExitTargetFailed, disturbed};
         }
     }
 
-    return kExitOk;
+    return {kExitOk, disturbed};
+}
+
+// Runs target as runSteps does, unless check says that it is up to date. Ends notch when
+// the Steps ask for that, once check knows how target ended. Returns the exit code.
+int runTarget(const StageTarget &target, bool keep_going, TargetCheck &check, const Shell &shell, std::ostream &out, std::ostream &log) {
+    if (check.begin(*target.target) == TargetTurn::kUpToDate) return kExitOk;
+
+    const StepsResult result = runSteps(target, keep_going, shell, log);
+    check.finish(*target.target, result.exit_code == kExitOk && !result.disturbed);
+
+    if (result.ends_notch) {
+        out.flush();
+        log.flush();
+        endNotchByQuit();
+    }
+
+    return result.exit_code;
 }
 
 // Runs one stage by itself, for a run without Jobs. stage has something to run. Returns
@@ -120,7 +160,7 @@ ParallelResult runAlone(const StageToRun &stage, bool keep_going, TargetCheck &c
     }
 
     const StageTarget &target = stage.work.targets.front();
-    ParallelResult result{runSteps(target, keep_going, shell, out, log), {}};
+    ParallelResult result{runTarget(target, keep_going, check, shell, out, log), {}};
     if (keep_going && result.exit_code == kExitTargetFailed) {
         result.failed.push_back(target.target);
     }
@@ -249,12 +289,15 @@ int runTargets(std::span<const Project> projects, std::span<const QualifiedName>
                std::span<const std::string> args, const RunOptions &options, NameStyle style,
                const Shell &shell, std::ostream &out, std::ostream &log) {
     std::vector<StageToRun> stages;
+    std::vector<CheckedTarget> checked;
     for (const RunStage &stage : runOrder(projects, targets)) {
         const bool gets_args = !args.empty() && stage.target == targets.front();
-        stages.push_back(stageToRun(projects, stage, gets_args ? args : std::span<const std::string>{}, style));
+        const std::span<const std::string> stage_args = gets_args ? args : std::span<const std::string>{};
+        stages.push_back(stageToRun(projects, stage, stage_args, style));
+        addCheckedTargets(projects, stage, stage_args, style, checked);
     }
 
-    UpToDateCheck check({}, options.force, shell.kind, log);
+    UpToDateCheck check(std::move(checked), options.force, shell.kind, log);
     if (options.jobs) return runTogether(stages, *options.jobs, options.keep_going, check, shell, out, log);
 
     return runInTurn(stages, options.keep_going, check, shell, out, log);

@@ -1,9 +1,470 @@
+// Tests of UpToDateCheck, on real files and with real stored Fingerprints. No Step runs
+// here: the tests say how each Target ended.
+
 #include "notch/up_to_date_check.h"
+
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
+#include "notch/process.h"
+#include "notch/project.h"
+#include "notch/qualified_name.h"
+#include "notch/target_check.h"
+#include "test_support.h"
+
 namespace notch {
 namespace {
+
+using Names = std::vector<std::string>;
+
+// The entries of inputs or outputs with the given texts.
+std::vector<PathEntry> entries(const Names &texts) {
+    std::vector<PathEntry> result;
+    for (const std::string &text : texts) {
+        result.push_back({text});
+    }
+
+    return result;
+}
+
+// How often part is in text.
+std::size_t countOf(const std::string &text, const std::string &part) {
+    std::size_t count = 0;
+    for (std::size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + part.size())) {
+        ++count;
+    }
+
+    return count;
+}
+
+// Two Projects, app and core, each rooted in a TempDir of its own, and runs of their
+// Targets. A Target is called by its name in app, or by "core/<name>".
+class UpToDateCheckTest : public ::testing::Test {
+protected:
+    void SetUp() override {
+        app_.name = "app";
+        app_.root = app_root_.path();
+        core_.name = "core";
+        core_.root = core_root_.path();
+    }
+
+    // Adds a Target. It has no inputs or outputs when those are empty.
+    void addTarget(const std::string &name, const Names &inputs, const Names &outputs = {}, const Names &depends_on = {}) {
+        const QualifiedName qualified = nameOf(name);
+
+        Target target{qualified.target, "", {"true"}, {}, {}, {}};
+        target.inputs = entries(inputs);
+        target.outputs = entries(outputs);
+        for (const std::string &dependency : depends_on) {
+            const QualifiedName other = nameOf(dependency);
+            target.depends_on.push_back(TargetReference{other.project, other.target});
+        }
+        projectOf(name).targets[qualified.target] = target;
+    }
+
+    // Starts a run of the Targets called names, which get no Target arguments.
+    std::unique_ptr<UpToDateCheck> startRun(const Names &names, bool force = false) {
+        std::vector<CheckedTarget> checked;
+        for (const std::string &name : names) {
+            const Target &target = targetCalled(name);
+            CheckedTarget entry{nameOf(name), "<" + name + ">", &projectOf(name), &target, {}, {}};
+            for (const TargetReference &dependency : target.depends_on) {
+                entry.dependencies.push_back({dependency.project, dependency.target});
+            }
+            checked.push_back(entry);
+        }
+
+        return std::make_unique<UpToDateCheck>(checked, force, ShellKind::kSh, log_);
+    }
+
+    // Runs the Targets called names, one after another. All succeed. Returns those that
+    // weren't up to date.
+    Names run(const Names &names, bool force = false) {
+        const std::unique_ptr<UpToDateCheck> check = startRun(names, force);
+
+        Names ran;
+        for (const std::string &name : names) {
+            if (check->begin(targetCalled(name)) == TargetTurn::kUpToDate) continue;
+
+            check->finish(targetCalled(name), true);
+            ran.push_back(name);
+        }
+
+        return ran;
+    }
+
+    const Target &targetCalled(const std::string &name) { return projectOf(name).targets.at(nameOf(name).target); }
+
+    // Puts a folder that can't be removed or replaced where the only stored Fingerprint
+    // of app is. Returns its path.
+    std::filesystem::path blockStoredFingerprint() {
+        std::filesystem::path stored;
+        for (const auto &entry : std::filesystem::directory_iterator(app_root_.path() / ".notch")) {
+            if (entry.path().filename() != ".gitignore") {
+                stored = entry.path();
+            }
+        }
+        std::filesystem::remove(stored);
+        std::filesystem::create_directory(stored);
+        app_root_.write(stored.lexically_relative(app_root_.path()) / "file", "");
+
+        return stored;
+    }
+
+    TempDir app_root_;
+    TempDir core_root_;
+    Project app_;
+    Project core_;
+    std::ostringstream log_;
+
+private:
+    static QualifiedName nameOf(const std::string &name) {
+        const std::string prefix = "core/";
+        if (name.starts_with(prefix)) return {"core", name.substr(prefix.size())};
+
+        return {"app", name};
+    }
+
+    Project &projectOf(const std::string &name) { return nameOf(name).project == "core" ? core_ : app_; }
+};
+
+TEST_F(UpToDateCheckTest, ATargetIsUpToDateAfterASuccessAndSaysSoWithItsShownName) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in"});
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+    EXPECT_EQ(log_.str(), "");
+    EXPECT_EQ(run({"build"}), Names{});
+    EXPECT_EQ(log_.str(), "> <build>: up to date\n");
+}
+
+TEST_F(UpToDateCheckTest, AChangedInputMakesTheTargetRunOnce) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in"});
+    run({"build"});
+
+    app_root_.write("in", "2");
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+    EXPECT_EQ(run({"build"}), Names{});
+}
+
+TEST_F(UpToDateCheckTest, AMissingOutputMakesTheTargetRun) {
+    app_root_.write("in", "1");
+    app_root_.write("out", "");
+    addTarget("build", {"in"}, {"out"});
+    run({"build"});
+    ASSERT_EQ(run({"build"}), Names{});
+
+    std::filesystem::remove(app_root_.path() / "out");
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, ATargetWithoutInputsAlwaysRunsAndStoresNothing) {
+    addTarget("build", {}, {"out"});
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+    EXPECT_EQ(run({"build"}), Names{"build"});
+    EXPECT_FALSE(std::filesystem::exists(app_root_.path() / ".notch"));
+    EXPECT_EQ(log_.str(), "");
+}
+
+TEST_F(UpToDateCheckTest, ATargetThatLostItsInputsRemovesItsStoredFingerprint) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in"});
+    run({"build"});
+
+    addTarget("build", {});
+    run({"build"});
+    addTarget("build", {"in"});
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, AFailureStoresNothingAlsoWhenTheInputsAreThoseOfAnEarlierSuccess) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in"});
+    run({"build"});
+    app_root_.write("in", "2");
+    const std::unique_ptr<UpToDateCheck> check = startRun({"build"});
+    ASSERT_EQ(check->begin(targetCalled("build")), TargetTurn::kRun);
+    check->finish(targetCalled("build"), false);
+
+    app_root_.write("in", "1");
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, TheStoredFingerprintIsGoneWhileTheTargetRuns) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in"});
+    run({"build"});
+
+    // As when notch is killed: finish is never called.
+    app_root_.write("in", "2");
+    startRun({"build"})->begin(targetCalled("build"));
+    app_root_.write("in", "1");
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, AnInputThatChangesWhileTheTargetRunsCountsAsChangedNextTime) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in"});
+    const std::unique_ptr<UpToDateCheck> check = startRun({"build"});
+    check->begin(targetCalled("build"));
+
+    app_root_.write("in", "2");
+    check->finish(targetCalled("build"), true);
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, ForceRunsWhatIsUpToDateAndStoresIt) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in"});
+    addTarget("test", {"in"}, {}, {"build"});
+
+    EXPECT_EQ(run({"build", "test"}, true), (Names{"build", "test"}));
+    EXPECT_EQ(run({"build", "test"}, true), (Names{"build", "test"}));
+    EXPECT_EQ(log_.str(), "");
+    EXPECT_EQ(run({"build", "test"}), Names{});
+}
+
+TEST_F(UpToDateCheckTest, AChangedInputOfADependencyMakesEverythingAfterItRun) {
+    core_root_.write("in", "1");
+    app_root_.write("in", "1");
+    addTarget("core/build", {"in"});
+    addTarget("build", {"in"}, {}, {"core/build"});
+    addTarget("test", {"in"}, {}, {"build"});
+    addTarget("lint", {"in"});
+    const Names all = {"core/build", "build", "test", "lint"};
+    run(all);
+    ASSERT_EQ(run(all), Names{});
+
+    core_root_.write("in", "2");
+
+    EXPECT_EQ(run(all), (Names{"core/build", "build", "test"}));
+}
+
+TEST_F(UpToDateCheckTest, ADependencyThatOnlyMissedItsOutputLeavesWhatDependsOnItUpToDate) {
+    app_root_.write("in", "1");
+    app_root_.write("out", "");
+    addTarget("build", {"in"}, {"out"});
+    addTarget("test", {"in"}, {}, {"build"});
+    run({"build", "test"});
+
+    std::filesystem::remove(app_root_.path() / "out");
+
+    EXPECT_EQ(run({"build", "test"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, ADependencyWithoutInputsMakesEverythingAfterItRunWithoutLookingAtInputs) {
+    addTarget("up", {});
+    addTarget("build", {"missing"}, {}, {"up"});
+    addTarget("test", {"missing"}, {}, {"build"});
+
+    EXPECT_EQ(run({"up", "build", "test"}), (Names{"up", "build", "test"}));
+    EXPECT_EQ(run({"up", "build", "test"}), (Names{"up", "build", "test"}));
+    EXPECT_EQ(log_.str(), "");
+}
+
+TEST_F(UpToDateCheckTest, NothingBuildsOnADependencyThatDidNotSucceed) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in"});
+    addTarget("test", {"in"}, {}, {"build"});
+    const std::unique_ptr<UpToDateCheck> check = startRun({"build", "test"});
+    check->begin(targetCalled("build"));
+    check->finish(targetCalled("build"), false);
+    check->begin(targetCalled("test"));
+    check->finish(targetCalled("test"), true);
+
+    EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+}
+
+TEST_F(UpToDateCheckTest, EveryUnmatchedInputGivesAWarningAndTheTargetAndItsDependantsRun) {
+    app_root_.write("in", "1");
+    addTarget("build", {"in", "a*", "!b", "c"});
+    addTarget("test", {"in"}, {}, {"build"});
+    run({"build", "test"});
+    log_.str("");
+
+    EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+    EXPECT_EQ(log_.str(),
+              "notch: warning: input 'a*' of target '<build>' matches no file, so it always runs\n"
+              "notch: warning: input 'c' of target '<build>' matches no file, so it always runs\n");
+}
+
+TEST_F(UpToDateCheckTest, AnUnreadableInputGivesAWarningAndTheTargetRuns) {
+#ifdef _WIN32
+    GTEST_SKIP() << "permissions don't stop reading on Windows";
+#else
+    const std::filesystem::path input = app_root_.write("in", "1");
+    std::filesystem::permissions(input, std::filesystem::perms::none);
+    if (std::ifstream(input).is_open()) GTEST_SKIP() << "root can read everything";
+    addTarget("build", {"in"});
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+    EXPECT_EQ(run({"build"}, true), Names{"build"});
+    const std::string warning = "notch: warning: cannot read input 'in' of target '<build>': Permission denied\n";
+    EXPECT_EQ(log_.str(), warning + warning);
+#endif
+}
+
+TEST_F(UpToDateCheckTest, ATargetWithAnOverlappingOutputMakesTheOtherRunAgain) {
+    app_root_.write("in", "1");
+    app_root_.write("dist/web/a", "");
+    app_root_.write("dist2", "");
+
+    for (const std::string output : {"dist", "dist/web", "./dist/", "dist/web/a"}) {
+        SCOPED_TRACE(output);
+        app_.targets.clear();
+        addTarget("build", {"in"}, {"dist2", "dist/web"});
+        addTarget("build:prod", {"in"}, {output});
+        run({"build"});
+        ASSERT_EQ(run({"build"}), Names{});
+
+        // build isn't in this run.
+        ASSERT_EQ(run({"build:prod"}), Names{"build:prod"});
+
+        EXPECT_EQ(run({"build"}), Names{"build"});
+    }
+}
+
+TEST_F(UpToDateCheckTest, AnOverlappingTargetCountsAlsoWithoutInputsAndWhenItFails) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("clean", {}, {"dist"});
+    run({"build"});
+
+    const std::unique_ptr<UpToDateCheck> check = startRun({"clean"});
+    check->begin(targetCalled("clean"));
+    check->finish(targetCalled("clean"), false);
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, OverlappingFingerprintsAreGoneWhileTheTargetRuns) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("build", {"in"}, {"dist"});
+    addTarget("clean", {}, {"dist"});
+    run({"build"});
+
+    // As when notch is killed: finish is never called.
+    startRun({"clean"})->begin(targetCalled("clean"));
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+}
+
+TEST_F(UpToDateCheckTest, OutputsThatDoNotOverlapLeaveEachOtherAlone) {
+    app_root_.write("in", "1");
+    core_root_.write("in", "1");
+    for (const TempDir *root : {&app_root_, &core_root_}) {
+        root->mkdir("dist");
+        root->mkdir("dist2");
+    }
+    addTarget("a", {"in"}, {"dist"});
+    addTarget("b", {"in"}, {"dist2"});
+    addTarget("c", {"in"});
+    addTarget("core/a", {"in"}, {"dist"});
+    const Names all = {"a", "b", "c", "core/a"};
+
+    EXPECT_EQ(run(all), all);
+    EXPECT_EQ(run(all), Names{});
+}
+
+TEST_F(UpToDateCheckTest, AnUpToDateTargetLeavesOverlappingFingerprintsAlone) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("a", {"in"}, {"dist"});
+    addTarget("b", {"in"});
+    run({"a", "b"});
+
+    // A Fingerprint doesn't cover outputs, so both are still stored.
+    addTarget("b", {"in"}, {"dist"});
+
+    EXPECT_EQ(run({"a", "b"}), Names{});
+    EXPECT_EQ(run({"a", "b"}), Names{});
+}
+
+TEST_F(UpToDateCheckTest, OfTwoOverlappingTargetsAtOnceOnlyTheLastToSucceedIsUpToDate) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("a", {"in"}, {"dist"});
+    addTarget("b", {"in"}, {"dist"});
+
+    const std::unique_ptr<UpToDateCheck> check = startRun({"a", "b"});
+    check->begin(targetCalled("a"));
+    check->begin(targetCalled("b"));
+    check->finish(targetCalled("a"), true);
+    check->finish(targetCalled("b"), true);
+
+    // b is asked first, since a removes what is stored for b.
+    EXPECT_EQ(run({"b", "a"}), Names{"a"});
+}
+
+TEST_F(UpToDateCheckTest, AnOverlappingTargetThatFailsLastLeavesNeitherUpToDate) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("a", {"in"}, {"dist"});
+    addTarget("b", {"in"}, {"dist"});
+
+    const std::unique_ptr<UpToDateCheck> check = startRun({"a", "b"});
+    check->begin(targetCalled("a"));
+    check->begin(targetCalled("b"));
+    check->finish(targetCalled("a"), true);
+    check->finish(targetCalled("b"), false);
+
+    EXPECT_EQ(startRun({"a"})->begin(targetCalled("a")), TargetTurn::kRun);
+}
+
+TEST_F(UpToDateCheckTest, AFingerprintThatCannotBeRemovedOrStoredGivesOneWarningForItsPath) {
+    app_root_.write("in", "1");
+    app_root_.mkdir("dist");
+    addTarget("a", {"in"}, {"dist"});
+    addTarget("b", {"in"}, {"dist"});
+    run({"a"});
+    const std::filesystem::path stored = blockStoredFingerprint();
+
+    // a fails to remove and to store it, and b fails to remove it twice.
+    EXPECT_EQ(run({"a", "b"}), (Names{"a", "b"}));
+
+    EXPECT_EQ(countOf(log_.str(), "\n"), 1u) << log_.str();
+    EXPECT_TRUE(log_.str().starts_with("notch: warning: cannot update " + stored.string() + ": ")) << log_.str();
+}
+
+TEST_F(UpToDateCheckTest, EveryPathThatCannotBeWrittenGivesItsOwnWarning) {
+    app_root_.write("in", "1");
+    app_root_.write(".notch", "a file in the way");
+    addTarget("a", {"in"});
+    addTarget("b", {"in"});
+
+    EXPECT_EQ(run({"a", "b"}), (Names{"a", "b"}));
+
+    EXPECT_EQ(countOf(log_.str(), "notch: warning: cannot update "), 2u) << log_.str();
+    EXPECT_EQ(countOf(log_.str(), "\n"), 2u) << log_.str();
+}
+
+TEST_F(UpToDateCheckTest, ATargetThatCannotBeStoredStillHasItsFingerprintInThisRun) {
+    core_root_.write("in", "1");
+    core_root_.write(".notch", "a file in the way");
+    app_root_.write("in", "1");
+    addTarget("core/build", {"in"});
+    addTarget("test", {"in"}, {}, {"core/build"});
+
+    EXPECT_EQ(run({"core/build", "test"}), (Names{"core/build", "test"}));
+    EXPECT_EQ(run({"core/build", "test"}), Names{"core/build"});
+}
 
 }  // namespace
 }  // namespace notch

@@ -1,6 +1,7 @@
 #include "notch/runner.h"
 
 #ifndef _WIN32
+#include <signal.h>
 #include <sys/resource.h>
 #endif
 
@@ -86,6 +87,24 @@ protected:
         for (const std::string &target : listed) {
             project_.targets[name].parallel.push_back(TargetReference{"", target});
         }
+    }
+
+    // Gives the Target called name, which was added before, inputs and outputs.
+    void declare(const std::string &name, const Names &inputs, const Names &outputs = {}) {
+        for (const std::string &input : inputs) {
+            project_.targets.at(name).inputs.push_back({input});
+        }
+        for (const std::string &output : outputs) {
+            project_.targets.at(name).outputs.push_back({output});
+        }
+    }
+
+    // Runs targets as runNamed does, which must succeed. Returns the log of this run alone.
+    std::string logOf(const Names &targets, const Names &args = {}) {
+        log_.str("");
+        EXPECT_EQ(runNamed(targets, args), kExitOk) << log_.str();
+
+        return log_.str();
     }
 
     // Runs targets with the Target arguments args, keeping the log in log_.
@@ -589,6 +608,296 @@ TEST_F(RunnerTest, KeepGoingEndsWithoutASummaryWhenNoProcessGroupCanBeSetUp) {
 }
 #endif
 
+// Every value of RunOptions::jobs that makes a difference.
+const std::vector<std::optional<std::size_t>> kEveryJobs = {std::nullopt, std::size_t{1}, std::size_t{4}};
+
+TEST_F(RunnerTest, ASecondRunSaysUpToDateAndRunsNoStep) {
+    root_.write("in", "1");
+    addTarget("build", {"echo ran >> build.txt"});
+    declare("build", {"in"});
+
+    EXPECT_EQ(logOf({"build"}), "> build: echo ran >> build.txt\n");
+    EXPECT_EQ(logOf({"build"}), "> build: up to date\n");
+    EXPECT_EQ(read("build.txt"), "ran\n");
+}
+
+TEST_F(RunnerTest, ATargetWithoutInputsRunsEveryTimeAndStoresNothing) {
+    addTarget("build", {"true"});
+
+    EXPECT_EQ(logOf({"build"}), "> build: true\n");
+    EXPECT_EQ(logOf({"build"}), "> build: true\n");
+    EXPECT_FALSE(std::filesystem::exists(root_.path() / ".notch"));
+}
+
+TEST_F(RunnerTest, EveryWayToRunATargetGivesItTheSameFingerprint) {
+    root_.write("in", "1");
+    addTarget("generate", {"true"});
+    declare("generate", {"in"});
+    addTarget("other", {"true"});
+    declare("other", {"in"});
+    addTarget("build", {"true"}, {"generate"});
+    declare("build", {"in"});
+    addTarget("web", {"true"}, {"other"});
+    declare("web", {"in"});
+    addTarget("test", {"true"}, {"build"});
+    declare("test", {"in"});
+    addParallel("dev", {"web", "build"});
+
+    // By name, as a Dependency, and listed next to a Target with other Dependencies.
+    const std::vector<Names> ways = {{"build"}, {"test"}, {"dev"}};
+    for (const Names &first : ways) {
+        for (const std::optional<std::size_t> first_jobs : kEveryJobs) {
+            for (const Names &second : ways) {
+                for (const std::optional<std::size_t> second_jobs : kEveryJobs) {
+                    SCOPED_TRACE(first.front() + " " + std::to_string(first_jobs.value_or(0)) + ", " + second.front() + " " + std::to_string(second_jobs.value_or(0)));
+                    std::filesystem::remove_all(root_.path() / ".notch");
+                    options_.jobs = first_jobs;
+                    EXPECT_NE(logOf(first).find("> build: true\n"), std::string::npos);
+
+                    options_.jobs = second_jobs;
+                    EXPECT_NE(logOf(second).find("> build: up to date\n"), std::string::npos) << log_.str();
+                }
+            }
+        }
+    }
+}
+
+TEST_F(RunnerTest, WhenEverythingIsUpToDateEveryTargetHasALineInRunOrder) {
+    root_.write("in", "1");
+    addTarget("a", {"true"});
+    addTarget("b", {"true"}, {"a"});
+    addTarget("c", {"true"}, {"a"});
+    addTarget("d", {"true"}, {"b", "both"});
+    addParallel("both", {"c", "b"});
+    for (const std::string name : {"a", "b", "c", "d"}) {
+        declare(name, {"in"});
+    }
+    logOf({"d"});
+
+    for (const std::optional<std::size_t> jobs : kEveryJobs) {
+        options_.jobs = jobs;
+        EXPECT_EQ(logOf({"d"}), "> a: up to date\n> b: up to date\n> c: up to date\n> d: up to date\n");
+    }
+}
+
+TEST_F(RunnerTest, ArgumentsArePartOfTheFingerprintOfTheNamedTargetOnly) {
+    root_.write("in", "1");
+    addTarget("build", {"true"});
+    declare("build", {"in"});
+    addTarget("test", {"true"}, {"build"});
+    declare("test", {"in"});
+
+    for (const std::optional<std::size_t> jobs : kEveryJobs) {
+        options_.jobs = jobs;
+        std::filesystem::remove_all(root_.path() / ".notch");
+
+        EXPECT_EQ(logOf({"test"}, {"x"}), "> build: true\n> test: true x\n");
+        EXPECT_EQ(logOf({"test"}, {"x"}), "> build: up to date\n> test: up to date\n");
+        EXPECT_EQ(logOf({"test"}), "> build: up to date\n> test: true\n");
+        EXPECT_EQ(logOf({"test"}, {"x"}), "> build: up to date\n> test: true x\n");
+    }
+}
+
+TEST_F(RunnerTest, ADependencyOnAParallelTargetCountsTheTargetsItLists) {
+    root_.write("in", "1");
+    root_.write("in_a", "1");
+    addTarget("a", {"true"});
+    declare("a", {"in_a"});
+    addTarget("b", {"true"});
+    declare("b", {"in"});
+    addParallel("both", {"a", "b"});
+    addTarget("after", {"true"}, {"both"});
+    declare("after", {"in"});
+
+    int content = 1;
+    for (const std::optional<std::size_t> jobs : kEveryJobs) {
+        options_.jobs = jobs;
+        root_.write("in_a", std::to_string(++content));
+        logOf({"after"});
+        EXPECT_EQ(logOf({"after"}), "> a: up to date\n> b: up to date\n> after: up to date\n");
+
+        root_.write("in_a", std::to_string(++content));
+        EXPECT_EQ(logOf({"after"}), "> b: up to date\n> a: true\n> after: true\n");
+    }
+}
+
+TEST_F(RunnerTest, AnInputThatADependencyMakesIsComparedAfterItRan) {
+    root_.write("in", "1");
+    addTarget("generate", {"cp in made"});
+    declare("generate", {"in"}, {"made"});
+    addTarget("build", {"true"}, {"generate"});
+    declare("build", {"made"});
+
+    EXPECT_EQ(logOf({"build"}), "> generate: cp in made\n> build: true\n");
+    EXPECT_EQ(logOf({"build"}), "> generate: up to date\n> build: up to date\n");
+}
+
+TEST_F(RunnerTest, ForceRunsEveryTargetAndStoresWhatSucceeds) {
+    root_.write("in", "1");
+    addTarget("build", {"true"});
+    declare("build", {"in"});
+    addTarget("test", {"true"}, {"build"});
+    declare("test", {"in"});
+    addParallel("all", {"test"});
+
+    for (const std::string named : {"test", "all"}) {
+        for (const std::optional<std::size_t> jobs : kEveryJobs) {
+            SCOPED_TRACE(named);
+            options_.jobs = jobs;
+            std::filesystem::remove_all(root_.path() / ".notch");
+
+            options_.force = true;
+            EXPECT_EQ(logOf({named}), "> build: true\n> test: true\n");
+            EXPECT_EQ(logOf({named}), "> build: true\n> test: true\n");
+
+            options_.force = false;
+            EXPECT_EQ(logOf({named}), "> build: up to date\n> test: up to date\n");
+        }
+    }
+}
+
+TEST_F(RunnerTest, AfterAFailureTheTargetRunsAlsoWithTheInputsOfAnEarlierSuccess) {
+    root_.write("in", "good");
+    root_.mkdir("sub");
+    addTarget("test", {"true", "grep good ../in"}, {}, "sub");
+    declare("test", {"in"});
+
+    for (const bool step_fails : {true, false}) {
+        SCOPED_TRACE(step_fails);
+        root_.mkdir("sub");
+        logOf({"test"});
+        ASSERT_EQ(logOf({"test"}), "> test: up to date\n");
+
+        root_.write("in", "bad");
+        if (!step_fails) {
+            std::filesystem::remove(root_.path() / "sub");  // so no Step can start
+        }
+        EXPECT_EQ(runNamed({"test"}), kExitTargetFailed);
+        root_.mkdir("sub");
+        root_.write("in", "good");
+
+        EXPECT_EQ(logOf({"test"}), "> test: true\n> test: grep good ../in\n");
+    }
+}
+
+TEST_F(RunnerTest, ATargetThatOverwroteASharedOutputMakesTheOtherRunAgain) {
+    root_.write("in", "1");
+    addTarget("build", {"mkdir -p dist"});
+    declare("build", {"in"}, {"dist"});
+    addTarget("build:prod", {"mkdir -p dist; exit 1"});
+    declare("build:prod", {}, {"dist"});
+    logOf({"build"});
+    ASSERT_EQ(logOf({"build"}), "> build: up to date\n");
+
+    EXPECT_EQ(runNamed({"build:prod"}), kExitTargetFailed);
+
+    EXPECT_EQ(logOf({"build"}), "> build: mkdir -p dist\n");
+}
+
+TEST_F(RunnerTest, KeepGoingCountsAnUpToDateTargetAsSucceeded) {
+    options_.keep_going = true;
+    root_.write("in", "1");
+    addTarget("a", {"true"});
+    declare("a", {"in"});
+    addTarget("b", {"true"}, {"a"});
+    addTarget("c", {"exit 2"});
+
+    for (const std::optional<std::size_t> jobs : kEveryJobs) {
+        options_.jobs = jobs;
+        logOf({"a"});
+        log_.str("");
+
+        EXPECT_EQ(runNamed({"b", "c"}), kExitTargetFailed);
+        EXPECT_NE(log_.str().find("> a: up to date\n"), std::string::npos) << log_.str();
+        EXPECT_NE(log_.str().find("> b: true\n"), std::string::npos) << log_.str();
+        EXPECT_TRUE(log_.str().ends_with("exited with 2\nnotch: failed: 'c'\n")) << log_.str();
+    }
+}
+
+TEST_F(RunnerTest, KeepGoingStartsNoTargetAfterAnUpToDateLineCannotBeWritten) {
+    options_.keep_going = true;
+    root_.write("in", "1");
+    addTarget("a", {"true"});
+    declare("a", {"in"});
+    addTarget("b", {"touch b.txt"});
+    logOf({"a"});
+    LimitedBuffer buffer(3);
+    std::ostream log(&buffer);
+    const std::vector<QualifiedName> named = {{project_.name, "a"}, {project_.name, "b"}};
+
+    const int code = runTargets({&project_, 1}, named, {}, options_, NameStyle::kPlain, findShell(), out_, log);
+
+    EXPECT_EQ(code, kExitTargetFailed);
+    EXPECT_FALSE(std::filesystem::exists(root_.path() / "b.txt"));
+}
+
+#ifndef _WIN32
+TEST_F(RunnerTest, AnInterruptedTargetRunsAgain) {
+    root_.write("in", "1");
+    addTarget("a", {"test ! -e interrupt || kill -INT $$"});
+    declare("a", {"in"});
+    logOf({"a"});
+    root_.write("interrupt", "");
+    options_.force = true;
+    EXPECT_EQ(runNamed({"a"}), kExitInterrupted);
+
+    std::filesystem::remove(root_.path() / "interrupt");
+    options_.force = false;
+
+    EXPECT_EQ(logOf({"a"}), "> a: test ! -e interrupt || kill -INT $$\n");
+}
+
+TEST_F(RunnerTest, AStepThatSucceedsAlthoughNotchGotASignalStoresNothingAndNorDoesWhatDependsOnIt) {
+    root_.write("in", "1");
+    for (const std::string signal : {"INT", "QUIT"}) {
+        SCOPED_TRACE(signal);
+        std::filesystem::remove_all(root_.path() / ".notch");
+        // Not in the last Step, so that every Step has to count.
+        addTarget("a", {"test -e quiet || kill -" + signal + " $PPID", "true"});
+        declare("a", {"in"});
+        addTarget("b", {"true"}, {"a"});
+        declare("b", {"in"});
+        std::filesystem::remove(root_.path() / "quiet");
+        logOf({"b"});
+        root_.write("quiet", "");
+
+        const std::string log = logOf({"b"});
+
+        EXPECT_EQ(log.find("up to date"), std::string::npos) << log;
+        EXPECT_EQ(logOf({"b"}), "> a: up to date\n> b: up to date\n");
+    }
+}
+
+TEST_F(RunnerTest, KeepGoingStoresNothingForATargetDuringWhichNotchGotACtrlC) {
+    options_.keep_going = true;
+    root_.write("in", "1");
+    addTarget("a", {"test -e quiet || kill -INT $PPID"});
+    declare("a", {"in"});
+    EXPECT_EQ(runNamed({"a"}), kExitInterrupted);
+    root_.write("quiet", "");
+
+    EXPECT_EQ(logOf({"a"}).find("up to date"), std::string::npos);
+}
+
+TEST_F(RunnerTest, KeepGoingRemovesSharedFingerprintsBeforeASigquitEndsNotch) {
+    options_.keep_going = true;
+    root_.write("in", "1");
+    root_.mkdir("dist");
+    addTarget("a", {"true"});
+    declare("a", {"in"}, {"dist"});
+    // Stores the Fingerprint of a while b runs, as another notch could.
+    addTarget("b", {"cp saved/* .notch/; kill -QUIT $PPID"});
+    declare("b", {}, {"dist"});
+    logOf({"a"});
+    std::filesystem::copy(root_.path() / ".notch", root_.path() / "saved");
+    ASSERT_EQ(logOf({"a"}), "> a: up to date\n");
+
+    EXPECT_EXIT(runNamed({"b"}), ::testing::KilledBySignal(SIGQUIT), "");
+
+    EXPECT_EQ(logOf({"a"}), "> a: true\n");
+}
+#endif
+
 // Runs Targets of two Projects, app and core, each rooted in a TempDir of its
 // own, naming them as a run that uses the Workspace does.
 class RunnerAcrossProjectsTest : public ::testing::Test {
@@ -747,6 +1056,34 @@ TEST_F(RunnerAcrossProjectsTest, KeepGoingSkipsADependantInAnotherProjectButNotI
               "> app/build: touch built.txt\n"
               "notch: failed: 'core/build'\n"
               "notch: skipped: 'core/test', 'app/test'\n");
+}
+
+TEST_F(RunnerAcrossProjectsTest, UpToDateTargetsAndWarningsHaveQualifiedNames) {
+    core_root_.write("in", "1");
+    app_root_.write("in", "1");
+    Target core_build{"build", "", {"true"}, {}, {}, {}};
+    core_build.inputs = {{"in"}};
+    addToCore(core_build);
+    Target app_build{"build", "", {"true"}, {}, {}, {{"core", "build"}}};
+    app_build.inputs = {{"in"}};
+    addToApp(app_build);
+    Target lint{"lint", "", {"true"}, {}, {}, {}};
+    lint.inputs = {{"missing"}};
+    addToApp(lint);
+    const std::vector<QualifiedName> named = {{"app", "build"}, {"app", "lint"}};
+    EXPECT_EQ(runNamed(named), kExitOk);
+    const std::string lint_lines =
+            "notch: warning: input 'missing' of target 'app/lint' matches no file, so it always runs\n"
+            "> app/lint: true\n";
+
+    log_.str("");
+    EXPECT_EQ(runNamed(named), kExitOk);
+    EXPECT_EQ(log_.str(), "> core/build: up to date\n> app/build: up to date\n" + lint_lines);
+
+    core_root_.write("in", "2");
+    log_.str("");
+    EXPECT_EQ(runNamed(named), kExitOk);
+    EXPECT_EQ(log_.str(), "> core/build: true\n> app/build: true\n" + lint_lines);
 }
 
 }  // namespace
