@@ -322,6 +322,35 @@ HANDLE startGrandchild(const std::string &argument) {
     return process;
 }
 
+// Acts as the Service mail, or as its ready check, which has the same env: that one has
+// "check" as its argument, and fails until the Service holds its file. The Service waits
+// for a check that failed before it does that, so at least two checks run.
+void serve(const std::string &argument) {
+    if (argument == "check") {
+        writeAll(STD_OUTPUT_HANDLE, "checked\n");
+        if (fileExists("mail")) return;
+
+        std::ofstream("refused").close();
+        ExitProcess(5);
+    }
+
+    SetConsoleCtrlHandler(endPolitely, TRUE);
+    if (!waitFor([] { return fileExists("refused"); })) {
+        ExitProcess(97);
+    }
+
+    holdFile(argument);
+    Sleep(kChildLife);
+}
+
+// Writes a line, and exits with 0 only while the Service mail runs.
+void seed() {
+    writeAll(STD_OUTPUT_HANDLE, "seeded\n");
+    if (!fileExists("mail")) {
+        ExitProcess(6);
+    }
+}
+
 // The drivers use a ProcessGroup of their own, in a process that a test can send a
 // Ctrl-C, or end. They return the exit code: 0 when all is well.
 
@@ -433,7 +462,7 @@ UINT driveWithoutConsole() {
     return seen.end_count == 1 && seen.killed.size() == 1 ? 0 : 1;
 }
 
-// Where a driver that runs listed Targets leaves what they and notch wrote, since it has
+// Where a driver that runs Targets leaves what they and notch wrote, since it has
 // no streams of its own.
 constexpr const char *kOutFile = "out.txt";
 constexpr const char *kLogFile = "log.txt";
@@ -516,6 +545,32 @@ UINT driveCtrlBreak() {
     return output.find("bye") != std::string::npos ? 0 : 1;
 }
 
+// Runs the Service mail, with "check" as its ready check, and the Target seed, which needs
+// it. The Step of each is its name, and mail and its check act as service. Leaves what the
+// run wrote in kOutFile and kLogFile, and returns its exit code.
+UINT driveService(const std::string &service, seconds ready_timeout) {
+    Target mail{"mail", "", {"mail"}, {}, as(service), {}};
+    mail.ready = "check";
+    mail.ready_timeout = ready_timeout;
+    const Target needing{"seed", "", {"seed"}, {}, as("seed"), {}};
+
+    const std::filesystem::path root = std::filesystem::current_path();
+    StageTarget needed_service{"mail", &mail, root};
+    needed_service.is_needed_service = true;
+    StageTarget dependent{"seed", &needing, root};
+    dependent.needs.push_back(&mail);
+    const std::vector<ParallelStage> stages = {ParallelStage{{needed_service}, {}}, ParallelStage{{dependent}, {&mail}}};
+
+    ParallelOptions options;
+    options.grace_period = kDriverGrace;
+    ReactingBuffer buffer("", nullptr);
+    std::ostream out(&buffer);
+    std::ofstream log(kLogFile, std::ios::binary);
+
+    AlwaysRun check;
+    return static_cast<UINT>(runParallel(stages, 4, options, check, childShell(), out, log).exit_code);
+}
+
 UINT drive(const std::string &driver) {
     // A process group of its own, as some test runners use, starts without Ctrl-C.
     SetConsoleCtrlHandler(nullptr, FALSE);
@@ -531,6 +586,8 @@ UINT drive(const std::string &driver) {
     if (driver == "key-press-that-ended-a-step") return driveKeyPressThatEndedAStep();
     if (driver == "further-key-press") return driveFurtherKeyPress();
     if (driver == "ctrl-break") return driveCtrlBreak();
+    if (driver == "service") return driveService("service", kLong);
+    if (driver == "service-never-ready") return driveService("sleep", seconds(1));
 
     return 95;
 }
@@ -592,6 +649,10 @@ bool runAsChild() {
         babble(argument);
     } else if (program == "await") {
         ExitProcess(awaitFile(argument));
+    } else if (program == "service") {
+        serve(argument);
+    } else if (program == "seed") {
+        seed();
     } else if (program == "leave") {
         // The grandchild keeps both pipes open.
         startGrandchild(argument);
@@ -664,7 +725,7 @@ protected:
         ASSERT_EQ(waited, WAIT_OBJECT_0);
     }
 
-    // What a driver that runs listed Targets left in its folder.
+    // What a driver that runs Targets left in its folder.
     std::string whatItLeft() const {
         std::string text = "files:";
         for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(dir_.path())) {
@@ -1312,6 +1373,33 @@ TEST_F(ProcessGroupWindowsTest, AFurtherKeyPressKillsAtOnce) {
 
 TEST_F(ProcessGroupWindowsTest, OneCtrlBreakLetsTheStepsStopByThemselves) {
     EXPECT_EQ(runDriver("ctrl-break", dir_.path()), 0U) << whatItLeft();
+}
+
+// A whole run with a Service that another Target needs.
+
+TEST_F(ProcessGroupWindowsTest, WhatNeedsAServiceRunsOnceItIsReadyAndThenTheServiceIsStopped) {
+    EXPECT_EQ(runDriver("service", dir_.path()), static_cast<DWORD>(kExitOk)) << whatItLeft();
+
+    // The Service only says "bye" when it is asked to stop. A kill would be in the log.
+    EXPECT_EQ(contentOf(dir_.path() / kOutFile), "seed | seeded\nmail | bye\n");
+    EXPECT_EQ(contentOf(dir_.path() / kLogFile), "> mail: mail\n> seed: seed\n");
+    EXPECT_TRUE(isGone("mail"));
+}
+
+TEST_F(ProcessGroupWindowsTest, AServiceThatIsNeverReadyFailsAndIsStoppedWithItsCheck) {
+    EXPECT_EQ(runDriver("service-never-ready", dir_.path()), static_cast<DWORD>(kExitTargetFailed)) << whatItLeft();
+
+    // The check hangs, so it is the first one, however slowly it started. Whether it wrote
+    // something by then, which would come next, depends on that.
+    const std::string log = contentOf(dir_.path() / kLogFile);
+    EXPECT_TRUE(log.starts_with(
+            "> mail: mail\n"
+            "notch: target 'mail' failed: not ready after 1 seconds\n"
+            "notch: the last ready check of 'mail' was still running\n"))
+            << log;
+    EXPECT_EQ(log.find("> seed"), std::string::npos) << log;
+    EXPECT_TRUE(isGone("mail"));
+    EXPECT_TRUE(isGone("check"));
 }
 
 // The Shells that notch really uses.
