@@ -280,6 +280,19 @@ TEST_F(FingerprintTest, TellsTargetArgumentsFromSteps) {
     EXPECT_NE(now(), as_argument);
 }
 
+// Without the number of Steps and of arguments, both would be the texts "make", "x" and
+// nothing: an empty cwd in the one, an empty argument in the other.
+TEST_F(FingerprintTest, TellsWhereTheStepsEndAndTheArgumentsStart) {
+    target_.steps = {"make", "x"};
+    const Fingerprint as_step = now();
+
+    target_.steps = {"make"};
+    target_.cwd = "x";
+    args_ = {""};
+
+    EXPECT_NE(now(), as_step);
+}
+
 TEST_F(FingerprintTest, ChangesWithCwd) {
     const Fingerprint before = now();
 
@@ -346,6 +359,19 @@ TEST_F(FingerprintTest, TellsWhichListedVariableHasTheValue) {
 
     const ScopedEnvironmentVariable first_unset(kVariable, std::nullopt);
     const ScopedEnvironmentVariable second_set(kOtherVariable, "x");
+
+    EXPECT_NE(now(), before);
+}
+
+// Without a mark for what is unset, both would be the first name and twice the second one.
+TEST_F(FingerprintTest, TellsAValueFromTheNameOfTheNextVariable) {
+    target_.inputs_env = {kVariable, kOtherVariable};
+    const ScopedEnvironmentVariable first(kVariable, kOtherVariable);
+    const ScopedEnvironmentVariable second(kOtherVariable, std::nullopt);
+    const Fingerprint before = now();
+
+    const ScopedEnvironmentVariable first_unset(kVariable, std::nullopt);
+    const ScopedEnvironmentVariable second_set(kOtherVariable, kOtherVariable);
 
     EXPECT_NE(now(), before);
 }
