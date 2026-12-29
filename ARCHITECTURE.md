@@ -82,6 +82,8 @@ in several `.cc` files.
   `input_files`, `sha256`, `entry_path` and `files`.
 - [`input_files.h`](src/notch/input_files.h): the files that the `inputs` of a Target stand for.
   Knows nothing of runs or Fingerprints.
+- [`star_pattern.h`](src/notch/star_pattern.h): `matchesStars`, whether a name matches a pattern with `*`.
+  Shared by `input_files` and `workspace_members`, which each decide themselves about hidden names. Pure.
 - [`entry_path.h`](src/notch/entry_path.h): what an entry of `inputs` or `outputs` means as a path, on
   the text alone. [`sha256.h`](src/notch/sha256.h): SHA-256 of bytes that come in pieces (ADR 0006). Both are pure.
 - [`outside_entries.h`](src/notch/outside_entries.h): the problems of `inputs` and `outputs` that lead

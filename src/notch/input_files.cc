@@ -15,16 +15,14 @@
 
 #include "notch/entry_path.h"
 #include "notch/project.h"
+#include "notch/star_pattern.h"
 
 namespace notch {
 namespace {
 
 // Names are compared as the platform stores them, since converting one to
 // std::string can throw on Windows.
-using NativeChar = std::filesystem::path::value_type;
 using NativeString = std::filesystem::path::string_type;
-
-constexpr NativeChar kStar = '*';
 
 const NativeString &star() {
     static const NativeString text(1, kStar);
@@ -38,32 +36,6 @@ const NativeString &doubleStar() {
 
 bool hasStar(const NativeString &part) {
     return part.find(kStar) != NativeString::npos;
-}
-
-// True when pattern, where '*' stands for any run of characters, matches all
-// of name. On a mismatch, the last '*' takes one more character.
-bool matchesStars(const NativeString &pattern, const NativeString &name) {
-    std::size_t p = 0;
-    std::size_t n = 0;
-    std::size_t last_star = NativeString::npos;
-    std::size_t star_end = 0;  // where in name the run of the last '*' ends
-
-    while (n < name.size()) {
-        if (p < pattern.size() && pattern[p] == kStar) {
-            last_star = p++;
-            star_end = n;
-        } else if (p < pattern.size() && pattern[p] == name[n]) {
-            ++p;
-            ++n;
-        } else if (last_star != NativeString::npos) {
-            p = last_star + 1;
-            n = ++star_end;
-        } else {
-            return false;
-        }
-    }
-
-    return pattern.find_first_not_of(kStar, p) == NativeString::npos;
 }
 
 // Patterns.
