@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -86,6 +87,12 @@ private:
 
     std::filesystem::path path_;
 };
+
+// The whole content of file, or empty when it can't be read.
+inline std::string contentOf(const std::filesystem::path &file) {
+    std::ifstream stream(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+}
 
 // Sets the current folder for as long as it lives, then restores the old one.
 class ScopedCurrentPath {

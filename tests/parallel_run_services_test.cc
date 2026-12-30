@@ -94,22 +94,9 @@ TEST_F(ParallelRunServicesTest, AServiceThatNothingNeedsIsAnOrdinaryTarget) {
 // parallel_run_test.cc.
 #ifndef _WIN32
 
-// A Step of a Service that creates <name>.txt and its process id in <name>.pid, and goes
-// on until it is stopped.
-std::string serve(const std::string &name) {
-    return "echo $$ > " + name + ".pid; touch " + name + ".txt; " + kIdle;
-}
-
 // A ready check that passes once file exists.
 std::string whenThere(const std::string &file) {
     return "test -f " + file;
-}
-
-// A command for a ready check of which only the first run does step, which exits. Each later
-// one goes on without output until it is stopped, so at the time limit the first is the last
-// that has something to show. The process id of the latest is in check.pid.
-std::string onlyFirstCheck(const std::string &step) {
-    return "echo $$ > check.pid; [ ! -f checked.txt ] || exec sleep 60; touch checked.txt; " + step;
 }
 
 // A Step that fails unless the process whose id is in file runs.
@@ -120,7 +107,7 @@ std::string isRunning(const std::string &file) {
 // Waiting
 
 TEST_F(ParallelRunServicesTest, WhatNeedsAServiceStartsAfterItsCheckPassedWhileItRuns) {
-    addService("mail", {serve("mail")}, "[ -f mail.txt ] && touch passed.txt");
+    addService("mail", {serve("mail")}, "[ -f mail.runs ] && touch passed.txt");
     addTarget("seed", {"[ -f passed.txt ] && " + isRunning("mail.pid")});
     letNeed("seed", {"mail"});
 
@@ -144,8 +131,8 @@ TEST_F(ParallelRunServicesTest, AFailingCheckIsRepeatedUntilItPassesAndNotAfterT
 }
 
 TEST_F(ParallelRunServicesTest, TheCheckStartsWithTheLastStepSoAnOldFileDoesNotCount) {
-    root_.write("mail.txt", "old");
-    addService("mail", {"rm mail.txt; [ ! -f checked.txt ]", "touch second.txt; " + serve("mail")}, "touch checked.txt; test -f mail.txt");
+    root_.write("mail.runs", "old");
+    addService("mail", {"rm mail.runs; [ ! -f checked.txt ]", "touch second.txt; " + serve("mail")}, "touch checked.txt; test -f mail.runs");
     addTarget("seed", {"[ -f second.txt ]"});
     letNeed("seed", {"mail"});
 
@@ -156,17 +143,17 @@ TEST_F(ParallelRunServicesTest, TheCheckStartsWithTheLastStepSoAnOldFileDoesNotC
 
 TEST_F(ParallelRunServicesTest, TheCheckHasTheFolderAndEnvOfItsServiceAndIsNotShown) {
     root_.mkdir("server");
-    addService("mail", {serve("mail")}, "echo noise; echo noise >&2; [ \"$NOTCH_MODE\" = dev ] && test -f mail.txt");
+    addService("mail", {serve("mail")}, "echo noise; echo noise >&2; [ \"$NOTCH_MODE\" = dev ] && test -f mail.runs");
     targets_.back().cwd = "server";
     targets_.back().env = {{"NOTCH_MODE", "dev"}};
-    addTarget("seed", {"[ -f server/mail.txt ]"});
+    addTarget("seed", {"[ -f server/mail.runs ]"});
     letNeed("seed", {"mail"});
 
     const ParallelResult result = runStages({{{"mail"}}, {{"seed"}}}, withJobs(1));
 
     EXPECT_EQ(result.exit_code, kExitOk);
     EXPECT_EQ(out(), "");
-    EXPECT_EQ(log_buffer_.str(), "> mail: " + serve("mail") + "\n> seed: [ -f server/mail.txt ]\n");
+    EXPECT_EQ(log_buffer_.str(), "> mail: " + serve("mail") + "\n> seed: [ -f server/mail.runs ]\n");
 }
 
 TEST_F(ParallelRunServicesTest, TheTargetArgumentsGoToTheServiceAndNotToItsCheck) {
@@ -192,7 +179,7 @@ TEST_F(ParallelRunServicesTest, ACheckThatReadsStdinGetsNeitherInputNorItsEnd) {
 }
 
 TEST_F(ParallelRunServicesTest, TargetsThatNeedTheSameServiceShareIt) {
-    addService("mail", {"echo x >> starts.txt; " + serve("mail")}, whenThere("mail.txt"));
+    addService("mail", {"echo x >> starts.txt; " + serve("mail")}, whenThere("mail.runs"));
     addTarget("a", {"touch a.txt; " + waitFor("b.txt")});
     addTarget("b", {"touch b.txt; " + waitFor("a.txt")});
     letNeed("a", {"mail"});
@@ -205,8 +192,8 @@ TEST_F(ParallelRunServicesTest, TargetsThatNeedTheSameServiceShareIt) {
 }
 
 TEST_F(ParallelRunServicesTest, AServiceThatNeedsAnotherStartsAfterThatOneIsReady) {
-    addService("db", {serve("db")}, "[ -f db.txt ] && touch passed.txt");
-    addService("mail", {"[ -f passed.txt ] || exit 1; " + serve("mail")}, whenThere("mail.txt"));
+    addService("db", {serve("db")}, "[ -f db.runs ] && touch passed.txt");
+    addService("mail", {"[ -f passed.txt ] || exit 1; " + serve("mail")}, whenThere("mail.runs"));
     addTarget("seed", {isRunning("db.pid") + " && " + isRunning("mail.pid")});
     letNeed("mail", {"db"});
     letNeed("seed", {"mail"});
@@ -219,8 +206,8 @@ TEST_F(ParallelRunServicesTest, AServiceThatNeedsAnotherStartsAfterThatOneIsRead
 }
 
 TEST_F(ParallelRunServicesTest, WhatNeedsTwoServicesOfAStageStartsWhenBothAreReady) {
-    addService("api", {serve("api")}, "[ -f api.txt ] && touch api.passed");
-    addService("web", {waitFor("api.passed") + "; " + serve("web")}, "[ -f web.txt ] && touch web.passed");
+    addService("api", {serve("api")}, whenServing("api"));
+    addService("web", {waitFor("api.passed") + "; " + serve("web")}, whenServing("web"));
     addTarget("test", {"[ -f api.passed ] && [ -f web.passed ]"});
     letNeed("test", {"api", "web"});
 
@@ -230,7 +217,7 @@ TEST_F(ParallelRunServicesTest, WhatNeedsTwoServicesOfAStageStartsWhenBothAreRea
 }
 
 TEST_F(ParallelRunServicesTest, AnUpToDateTargetNeedsItsServiceNoLongerAndTheServiceNeverSucceeds) {
-    addService("mail", {serve("mail")}, whenThere("mail.txt"));
+    addService("mail", {serve("mail")}, whenThere("mail.runs"));
     addTarget("seed", {"false"});
     letNeed("seed", {"mail"});
     RecordingCheck check({"seed"}, log_);
@@ -242,7 +229,7 @@ TEST_F(ParallelRunServicesTest, AnUpToDateTargetNeedsItsServiceNoLongerAndTheSer
 }
 
 TEST_F(ParallelRunServicesTest, AStageWithoutTargetsHoldsItsServiceOnlyUntilItsTurnCame) {
-    addService("mail", {serve("mail")}, "[ -f mail.txt ] && touch passed.txt");
+    addService("mail", {serve("mail")}, "[ -f mail.runs ] && touch passed.txt");
 
     const ParallelResult result = runStages({{{"mail"}}, {{}, {}, {"mail"}}}, withJobs(1));
 
@@ -262,8 +249,8 @@ TEST_F(ParallelRunServicesTest, AStageNeedsItsServiceUntilItsTargetsEnded) {
 }
 
 TEST_F(ParallelRunServicesTest, AStageWithOnlyServicesDoesNotKeepTheRunFromEnding) {
-    addService("db", {serve("db")}, whenThere("db.txt"));
-    addService("mail", {serve("mail")}, whenThere("mail.txt"));
+    addService("db", {serve("db")}, whenThere("db.runs"));
+    addService("mail", {serve("mail")}, whenThere("mail.runs"));
     addTarget("seed", {"true"});
     letNeed("seed", {"mail"});
 
@@ -276,7 +263,7 @@ TEST_F(ParallelRunServicesTest, AStageWithOnlyServicesDoesNotKeepTheRunFromEndin
 // Jobs
 
 TEST_F(ParallelRunServicesTest, AServiceHoldsItsJobUntilItIsReady) {
-    addService("mail", {serve("mail")}, "[ -f mail.txt ] && touch passed.txt");
+    addService("mail", {serve("mail")}, "[ -f mail.runs ] && touch passed.txt");
     addTarget("other", {"[ -f passed.txt ]"});
     addTarget("seed", {"true"});
     letNeed("seed", {"mail"});
@@ -288,7 +275,7 @@ TEST_F(ParallelRunServicesTest, AServiceHoldsItsJobUntilItIsReady) {
 }
 
 TEST_F(ParallelRunServicesTest, AReadyServiceLeavesEveryJobToOthersButNoMore) {
-    addService("mail", {serve("mail")}, whenThere("mail.txt"));
+    addService("mail", {serve("mail")}, whenThere("mail.runs"));
     addTarget("a", {whileRunning("a", "touch a.txt; " + waitFor("b.txt") + "; " + kCountRunning)});
     addTarget("b", {whileRunning("b", "touch b.txt; " + waitFor("a.txt") + "; " + kCountRunning)});
     addTarget("c", {whileRunning("c", kCountRunning)});
@@ -303,8 +290,8 @@ TEST_F(ParallelRunServicesTest, AReadyServiceLeavesEveryJobToOthersButNoMore) {
 }
 
 TEST_F(ParallelRunServicesTest, AStageGivesItsJobBackWhenItsServiceIsReadyAndTheOthersEnded) {
-    addService("mail", {serve("mail")}, whenThere("mail.txt"));
-    addTarget("a", {waitFor("mail.txt") + "; sleep 0.5; touch a.txt"});
+    addService("mail", {serve("mail")}, whenThere("mail.runs"));
+    addTarget("a", {waitFor("mail.runs") + "; sleep 0.5; touch a.txt"});
     addTarget("seed", {"[ -f a.txt ]"});
     letNeed("seed", {"mail"});
 
@@ -412,7 +399,7 @@ TEST_F(ParallelRunServicesTest, AServiceThatNeverStopsWritingStillReachesItsTime
 }
 
 TEST_F(ParallelRunServicesTest, ASlowFirstStepDoesNotCountTowardsTheTimeLimit) {
-    addService("mail", {"sleep 1.5", serve("mail")}, whenThere("mail.txt"), 1s);
+    addService("mail", {"sleep 1.5", serve("mail")}, whenThere("mail.runs"), 1s);
     addTarget("seed", {"true"});
     letNeed("seed", {"mail"});
 
@@ -437,8 +424,8 @@ TEST_F(ParallelRunServicesTest, ACheckThatCannotStartFailsItsService) {
 }
 
 TEST_F(ParallelRunServicesTest, TheStoppingLineNamesReadyServicesInStageOrder) {
-    addService("db", {serve("db")}, whenThere("db.txt"));
-    addService("mail", {serve("mail")}, whenThere("mail.txt"));
+    addService("db", {serve("db")}, whenThere("db.runs"));
+    addService("mail", {serve("mail")}, whenThere("mail.runs"));
     addTarget("seed", {"exit 5"});
     letNeed("mail", {"db"});
     letNeed("seed", {"mail"});
@@ -573,9 +560,9 @@ TEST_F(ParallelRunServicesTest, AServiceThatIsNotNeededAnyMoreBeforeItsTurnNever
 
 TEST_F(ParallelRunServicesTest, AServiceThatNeverStartsDoesNotHoldUpWhatDoesNotNeedIt) {
     addTarget("broken", {"exit 1"});
-    addService("db", {serve("db")}, whenThere("db.txt"));
+    addService("db", {serve("db")}, whenThere("db.runs"));
     addTarget("a", {"touch a.txt"});
-    addService("mail", {serve("mail")}, whenThere("mail.txt"));
+    addService("mail", {serve("mail")}, whenThere("mail.runs"));
     addTarget("seed", {"true"});
     letNeed("mail", {"db"});
     letNeed("seed", {"mail"});
@@ -585,14 +572,14 @@ TEST_F(ParallelRunServicesTest, AServiceThatNeverStartsDoesNotHoldUpWhatDoesNotN
     EXPECT_EQ(namesOf(result.failed), Names{"broken"});
     EXPECT_EQ(namesOf(result.skipped), (Names{"db", "mail", "seed"}));
     EXPECT_TRUE(exists("a.txt"));
-    EXPECT_FALSE(exists("db.txt"));
-    EXPECT_FALSE(exists("mail.txt"));
+    EXPECT_FALSE(exists("db.runs"));
+    EXPECT_FALSE(exists("mail.runs"));
 }
 
 TEST_F(ParallelRunServicesTest, AnEarlierStageStartsWhenALaterFailureEndsTheNeedThatHeldItUp) {
     addService("db", {serve("db")}, "false");
     addTarget("a", {"touch a.txt"});
-    addService("mail", {serve("mail")}, whenThere("mail.txt"));
+    addService("mail", {serve("mail")}, whenThere("mail.runs"));
     addTarget("broken", {"true"}, "missing");
     addTarget("seed", {"true"});
     letNeed("mail", {"db"});

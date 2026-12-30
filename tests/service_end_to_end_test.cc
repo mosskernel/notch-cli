@@ -12,18 +12,14 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
-#include <sstream>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "end_to_end_test_support.h"
 #include "notch/cli.h"
-#include "notch/process.h"
 #include "parallel_run_test_support.h"
-#include "test_support.h"
 
 #ifndef _WIN32
 #include "running_notch_test_support.h"
@@ -34,48 +30,12 @@ namespace {
 
 using namespace std::chrono_literals;
 
-using Lines = std::vector<std::string>;
-
 // The ways to give the number of Jobs. A run that needs a Service goes the same way for each.
 const Lines kEveryJobs = {"", "-j 1 ", "-j 2 "};
-
-// A Project file for the Project name with the given [targets.*] tables.
-std::string projectFile(std::string_view name, std::string_view targets) {
-    return "[project]\nname = \"" + std::string(name) + "\"\nversion = \"1.0.0\"\n" + std::string(targets);
-}
-
-// The table of a Target with one Step, which may hold any quotes. more holds
-// further lines of the table.
-std::string target(const std::string &name, const std::string &step, const std::string &more = "") {
-    return "[targets." + name + "]\ncommand = '''" + step + "'''\n" + more;
-}
 
 // The line of a table with the ready check, which may hold any quotes.
 std::string ready(const std::string &check) {
     return "ready = '''" + check + "'''\n";
-}
-
-// The line of a table that gives a Target its Dependencies. entries is the list as TOML.
-std::string needs(const std::string &entries) {
-    return "depends_on = [" + entries + "]\n";
-}
-
-// The table of a Parallel Target. entries is the list as TOML.
-std::string parallel(const std::string &name, const std::string &entries) {
-    return "[targets." + name + "]\nparallel = [" + entries + "]\n";
-}
-
-// The lines of text that start with prefix, without it.
-Lines linesAfter(const std::string &text, std::string_view prefix) {
-    std::istringstream stream(text);
-    Lines lines;
-    for (std::string line; std::getline(stream, line);) {
-        if (line.starts_with(prefix)) {
-            lines.push_back(line.substr(prefix.size()));
-        }
-    }
-
-    return lines;
 }
 
 // The first example of the spec and the README.
@@ -101,72 +61,14 @@ depends_on = ["bundler"]
 parallel = ["bundler", "server"]
 )";
 
-// Each test gets a Project folder in a TempDir. notch runs there with its stdout
-// and stderr redirected into out.txt and err.txt.
-class ServiceEndToEndTest : public ::testing::Test {
+class ServiceEndToEndTest : public EndToEndTest {
 protected:
-    void SetUp() override {
-        if (findShell().kind == ShellKind::kCmd) GTEST_SKIP() << "these Steps use sh syntax";
-    }
-
-    void writeProject(std::string_view targets) const { dir_.write("notch.toml", projectFile("demo", targets)); }
-
-    // Runs a line of sh in folder, inside the TempDir, and returns its exit code.
-    int runLine(const std::string &line, const std::filesystem::path &folder = {}) const {
-        const StepResult result = runStep(findShell(), line, dir_.path() / folder, {});
-        EXPECT_EQ(result.end, StepResult::End::kExited);
-
-        return result.code;
-    }
-
-    // Runs notch with args in folder until it ends, and returns its exit code.
-    int runBinary(const std::string &args, const std::filesystem::path &folder = {}) const {
-        return runLine(kNotch + args + " > \"" + file("out.txt") + "\" 2> \"" + file("err.txt") + "\"", folder);
-    }
-
-    // The path of name in the TempDir, as sh takes it.
-    std::string file(const std::string &name) const { return (dir_.path() / name).generic_string(); }
-
-    std::string read(const std::string &name) const {
-        std::ifstream stream(dir_.path() / name, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
-    }
-
-    bool exists(const std::string &name) const { return std::filesystem::exists(dir_.path() / name); }
-
     // Removes files that an earlier run in the same test left.
     void remove(const Lines &names) const {
         for (const std::string &name : names) {
             std::filesystem::remove(dir_.path() / name);
         }
     }
-
-    std::string out() const { return read("out.txt"); }
-
-    // notch writes some of its stderr in text mode, which ends lines with \r\n on
-    // Windows.
-    std::string err() const {
-        std::string text = read("err.txt");
-        std::erase(text, '\r');
-        return text;
-    }
-
-    // What notch itself wrote, besides the echo lines.
-    Lines notices() const { return linesAfter(err(), "notch: "); }
-
-    // The names of the Targets whose Steps were echoed, one for each Step, in order.
-    Lines echoedNames() const {
-        Lines names;
-        for (const std::string &line : linesAfter(err(), "> ")) {
-            names.push_back(line.substr(0, line.find(':')));
-        }
-
-        return names;
-    }
-
-    inline static const std::string kNotch = "\"" + std::string(NOTCH_BINARY) + "\" ";
-
-    TempDir dir_;
 };
 
 // Project file
@@ -295,27 +197,9 @@ TEST_F(ServiceEndToEndTest, KeepGoingSkipsWhatDependsOnAFailedServiceAndRunsTheR
 
 // Services that go on
 
-// A Step of a Service that writes its process id in <name>.pid and a line in <name>.runs,
-// and goes on until it is stopped.
-std::string serve(const std::string &name) {
-    return "echo $$ > " + name + ".pid; echo x >> " + name + ".runs; " + kIdle;
-}
-
-// A ready check for serve that leaves <name>.passed when it passes.
-std::string whenServing(const std::string &name) {
-    return ready("[ -f " + name + ".runs ] && touch " + name + ".passed");
-}
-
 // A Step that fails unless the ready check of the Service name passed and it still runs.
 std::string usesService(const std::string &name) {
     return "[ -f " + name + ".passed ] && kill -0 $(cat " + name + ".pid)";
-}
-
-// A command for a ready check of which only the first run does step, which exits. Each later
-// one goes on without output until it is stopped, so at the time limit the first is the last
-// that has something to show. The process id of the latest is in check.pid.
-std::string onlyFirstCheck(const std::string &step) {
-    return "echo $$ > check.pid; [ ! -f checked.txt ] || exec sleep 60; touch checked.txt; " + step;
 }
 
 // Whether output is that of the seed example when mail isn't ready in time. A check that was
@@ -374,14 +258,6 @@ protected:
         const std::filesystem::path tool = dir_.write("bin/" + name, "#!/bin/sh\n" + script);
         std::filesystem::permissions(tool, std::filesystem::perms::owner_all);
     }
-
-    void waitForText(const std::string &name) const {
-        ASSERT_TRUE(eventually([&] { return !read(name).empty(); })) << name << '\n'
-                                                                     << err();
-    }
-
-    // The line of sh that becomes notch with args.
-    static std::string lineFor(const std::string &args) { return "exec " + kNotch + args + " > out.txt 2> err.txt < /dev/null"; }
 
     // Goes before notch, so that it finds the programs in bin/ first.
     inline static const std::string kWithTools = "PATH=\"$PWD/bin:$PATH\"; export PATH; ";
@@ -475,7 +351,7 @@ TEST_F(RunningServiceEndToEndTest, CtrlCStopsBothOfTheBundlerExample) {
 
 TEST_F(RunningServiceEndToEndTest, WhatDependsOnAServiceStartsAfterItsCheckPassedAndSharesIt) {
     writeProject(
-            target("mail", serve("mail"), whenServing("mail")) + target("seed", usesService("mail") + " && touch seed.txt", needs("\"mail\"")) +
+            target("mail", serve("mail"), ready(whenServing("mail"))) + target("seed", usesService("mail") + " && touch seed.txt", needs("\"mail\"")) +
             target("test", usesService("mail") + " && touch test.txt", needs("\"mail\"")));
 
     for (const std::string &jobs : kEveryJobs) {
@@ -550,8 +426,8 @@ TEST_F(RunningServiceEndToEndTest, ACheckThatReadsStdinGetsNeitherInputNorItsEnd
 
 TEST_F(RunningServiceEndToEndTest, AServiceStartsAfterTheServiceThatItDependsOnIsReady) {
     writeProject(
-            target("db", serve("db"), whenServing("db")) +
-            target("mail", usesService("db") + " || exit 9; " + serve("mail"), whenServing("mail") + needs("\"db\"")) +
+            target("db", serve("db"), ready(whenServing("db"))) +
+            target("mail", usesService("db") + " || exit 9; " + serve("mail"), ready(whenServing("mail")) + needs("\"db\"")) +
             target("seed", usesService("db") + " && " + usesService("mail"), needs("\"mail\"")));
 
     for (const std::string &jobs : kEveryJobs) {
@@ -564,7 +440,7 @@ TEST_F(RunningServiceEndToEndTest, AServiceStartsAfterTheServiceThatItDependsOnI
 TEST_F(RunningServiceEndToEndTest, WhatDependsOnAParallelTargetStartsWhenBothItsServicesAreReady) {
     // web gets ready after api, for certain.
     writeProject(
-            target("api", serve("api"), whenServing("api")) + target("web", waitFor("api.passed") + " || exit 9; " + serve("web"), whenServing("web")) +
+            target("api", serve("api"), ready(whenServing("api"))) + target("web", waitFor("api.passed") + " || exit 9; " + serve("web"), ready(whenServing("web"))) +
             parallel("dev", "\"api\", \"web\"") + target("e2e", usesService("api") + " && " + usesService("web"), needs("\"dev\"")));
 
     for (const std::string &jobs : kEveryJobs) {
@@ -578,7 +454,7 @@ TEST_F(RunningServiceEndToEndTest, AServiceInAnotherProjectHasQualifiedNamesInEv
     dir_.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\", \"api\"]\n");
     dir_.write("app/notch.toml", projectFile("app", target("seed", "[ -f ../api/serve.passed ] && echo added", needs("\"api/serve\""))));
     const std::string step = "echo up; sleep 0.2; " + serve("serve");
-    dir_.write("api/notch.toml", projectFile("api", target("serve", step, whenServing("serve"))));
+    dir_.write("api/notch.toml", projectFile("api", target("serve", step, ready(whenServing("serve")))));
 
     EXPECT_EQ(runBinary("run seed", "app"), kExitOk) << err();
     EXPECT_EQ(out(), "api/serve | up\napp/seed  | added\n");
@@ -603,7 +479,7 @@ TEST_F(RunningServiceEndToEndTest, AServiceInAnotherProjectHasQualifiedNamesInEv
 TEST_F(RunningServiceEndToEndTest, WithoutJobsEveryLineHasANameAndOnlyServicesRunNextToATarget) {
     const std::string count = kCountRunning + "; sleep 0.2; echo out; echo err >&2";
     writeProject(
-            target("other", whileRunning("other", count)) + target("mail", "echo up; sleep 0.2; " + serve("mail"), whenServing("mail")) +
+            target("other", whileRunning("other", count)) + target("mail", "echo up; sleep 0.2; " + serve("mail"), ready(whenServing("mail"))) +
             target("a", whileRunning("a", count), needs("\"mail\"")) + target("b", whileRunning("b", count), needs("\"mail\"")));
 
     for (const std::string jobs : {"", "-j 1 "}) {
@@ -624,7 +500,7 @@ TEST_F(RunningServiceEndToEndTest, WithoutJobsEveryLineHasANameAndOnlyServicesRu
 
 TEST_F(RunningServiceEndToEndTest, AReadyServiceLeavesBothJobsToOthers) {
     writeProject(
-            target("mail", serve("mail"), whenServing("mail")) + target("a", "touch a.txt; " + waitFor("b.txt"), needs("\"mail\"")) +
+            target("mail", serve("mail"), ready(whenServing("mail"))) + target("a", "touch a.txt; " + waitFor("b.txt"), needs("\"mail\"")) +
             target("b", "touch b.txt; " + waitFor("a.txt"), needs("\"mail\"")));
 
     const int code = runBinary("run -j 2 a b");
@@ -649,7 +525,7 @@ TEST_F(RunningServiceEndToEndTest, AServiceTakesAJobUntilItIsReady) {
 TEST_F(RunningServiceEndToEndTest, WhatDependsOnAServiceRunsAgainWithoutChangedInputs) {
     dir_.write("in.txt", "1");
     writeProject(
-            target("mail", serve("mail"), whenServing("mail")) + target("lint", "echo x >> lint.runs", "inputs = [\"in.txt\"]\n") +
+            target("mail", serve("mail"), ready(whenServing("mail"))) + target("lint", "echo x >> lint.runs", "inputs = [\"in.txt\"]\n") +
             target("seed", "echo x >> seed.runs", "inputs = [\"in.txt\"]\n" + needs("\"mail\"")));
 
     EXPECT_EQ(runBinary("run lint seed"), kExitOk) << err();
@@ -743,7 +619,7 @@ TEST_F(RunningServiceEndToEndTest, AHangingCheckDoesNotExtendTheTimeLimit) {
 
 TEST_F(RunningServiceEndToEndTest, ASlowFirstStepDoesNotCountTowardsTheTimeLimit) {
     writeProject(
-            "[targets.mail]\ncommand = [\"sleep 4\", '''" + serve("mail") + "''']\nready_timeout = 3\n" + whenServing("mail") +
+            "[targets.mail]\ncommand = [\"sleep 4\", '''" + serve("mail") + "''']\nready_timeout = 3\n" + ready(whenServing("mail")) +
             target("seed", usesService("mail"), needs("\"mail\"")));
 
     const int code = runBinary("run seed");
@@ -766,7 +642,7 @@ TEST_F(RunningServiceEndToEndTest, ACheckThatCannotStartFailsItsService) {
 }
 
 TEST_F(RunningServiceEndToEndTest, TheStoppingLineNamesTheServiceOfATargetThatFails) {
-    writeProject(target("mail", serve("mail"), whenServing("mail")) + target("seed", "exit 3", needs("\"mail\"")));
+    writeProject(target("mail", serve("mail"), ready(whenServing("mail"))) + target("seed", "exit 3", needs("\"mail\"")));
 
     for (const std::string &jobs : kEveryJobs) {
         remove({"mail.runs", "mail.passed"});

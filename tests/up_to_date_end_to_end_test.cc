@@ -10,9 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -21,9 +19,11 @@
 
 #include <gtest/gtest.h>
 
+#include "end_to_end_test_support.h"
 #include "git_test_support.h"
 #include "notch/cli.h"
 #include "notch/process.h"
+#include "parallel_run_test_support.h"
 #include "test_support.h"
 
 #ifndef _WIN32
@@ -33,24 +33,6 @@
 namespace notch {
 namespace {
 
-using Lines = std::vector<std::string>;
-
-// The whole content of file, or empty when it can't be read.
-std::string readFile(const std::filesystem::path &file) {
-    std::ifstream stream(file, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
-}
-
-// A Project file for the Project name with the given [targets.*] tables.
-std::string projectFile(std::string_view name, std::string_view targets) {
-    return "[project]\nname = \"" + std::string(name) + "\"\nversion = \"1.0.0\"\n" + std::string(targets);
-}
-
-// The table of a Target with one Step. more holds further lines of the table.
-std::string target(const std::string &name, const std::string &step, const std::string &more = "") {
-    return "[targets.\"" + name + "\"]\ncommand = '''" + step + "'''\n" + more;
-}
-
 // Lines of a table. entries is the list as TOML.
 std::string inputs(const std::string &entries) {
     return "inputs = [" + entries + "]\n";
@@ -58,15 +40,6 @@ std::string inputs(const std::string &entries) {
 
 std::string outputs(const std::string &entries) {
     return "outputs = [" + entries + "]\n";
-}
-
-std::string needs(const std::string &entries) {
-    return "depends_on = [" + entries + "]\n";
-}
-
-// The table of the Parallel Target name. entries is the list as TOML.
-std::string parallel(const std::string &name, const std::string &entries) {
-    return "[targets." + name + "]\nparallel = [" + entries + "]\n";
 }
 
 // The options for a run without Jobs, with one and with several.
@@ -140,18 +113,18 @@ protected:
     // The path of the file for the stream name, as sh takes it.
     std::string log(const std::string &name) const { return (logs_.path() / name).generic_string(); }
 
-    std::string out() const { return readFile(logs_.path() / "out"); }
+    std::string out() const { return contentOf(logs_.path() / "out"); }
 
     // notch writes some of its stderr in text mode, which ends lines with \r\n on Windows.
     std::string err() const {
-        std::string text = readFile(logs_.path() / "err");
+        std::string text = contentOf(logs_.path() / "err");
         std::erase(text, '\r');
         return text;
     }
 
     std::filesystem::path path(const std::string &name) const { return dir_.path() / name; }
 
-    std::string read(const std::string &name) const { return readFile(path(name)); }
+    std::string read(const std::string &name) const { return contentOf(path(name)); }
 
     bool exists(const std::string &name) const { return std::filesystem::exists(path(name)); }
 
@@ -662,7 +635,7 @@ TEST_F(UpToDateEndToEndTest, OfTwoTargetsThatWroteTheSameOutputAtOnceAtMostOneIs
     dir_.write("app/in", "1");
     dir_.mkdir("app/dist");
     const auto meet = [](const std::string &own, const std::string &other) {
-        return "echo > here." + own + "; n=0; while [ ! -f here." + other + " ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; [ -f here." + other + " ]";
+        return "echo > here." + own + "; " + waitFor("here." + other);
     };
     const std::string more = inputs("\"in\"") + outputs("\"dist\"");
     dir_.write("app/notch.toml", projectFile("app", target("a", meet("a", "b"), more) + target("b", meet("b", "a"), more)));
@@ -720,7 +693,7 @@ TEST_F(UpToDateEndToEndTest, ADamagedOrDeletedFingerprintMakesTheTargetRunWithou
         }
     }
     ASSERT_FALSE(stored.empty());
-    const std::string good = readFile(stored);
+    const std::string good = contentOf(stored);
 
     for (const std::string &bad : {std::string(), good.substr(0, good.size() / 2), std::string("\0\xff\x80 random \n\x01", 13)}) {
         std::ofstream(stored, std::ios::binary) << bad;
@@ -901,7 +874,7 @@ TEST_F(UpToDateEndToEndTest, ProblemsInTheProjectFileHaveTheirPositionAndExit3) 
 
 // The table of a Service that creates <name>.up and goes on until it is stopped.
 std::string service(const std::string &name, const std::string &more = "") {
-    return target(name, "echo > " + name + ".up; n=0; while [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done",
+    return target(name, "echo > " + name + ".up; " + kIdle,
                   "ready = \"test -f " + name + ".up\"\n" + more);
 }
 
@@ -971,10 +944,9 @@ TEST_F(UpToDateEndToEndTest, AfterCtrlCTheTargetRunsAlsoWithTheInputsOfAnEarlier
             remove("ready");
             dir_.write("in", "1");
             writeProject(
-                    // Starts no program while it waits: bash 3.2, the sh of macOS, loses a SIGINT
-                    // that comes just as a program it waited for ended.
+                    // Starts no program while it waits, for the reason that kBusy gives.
                     target("a",
-                           "if [ -f slow ]; then trap \"" + tested.on_interrupt + "\" INT; echo > ready; while :; do :; done; fi",
+                           "if [ -f slow ]; then trap \"" + tested.on_interrupt + "\" INT; echo > ready; " + kBusy + "; fi",
                            inputs("\"in\"")) +
                     parallel("dev", "\"a\""));
             logOf(tested.args);

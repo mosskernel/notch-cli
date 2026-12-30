@@ -1,7 +1,8 @@
 #ifndef NOTCH_TESTS_PARALLEL_RUN_TEST_SUPPORT_H_
 #define NOTCH_TESTS_PARALLEL_RUN_TEST_SUPPORT_H_
 
-// Header-only fixture and Steps for the tests of runParallel.
+// Header-only fixture for the tests of runParallel, and Steps for every test that runs
+// several Targets or a Service.
 
 #ifndef _WIN32
 #include <errno.h>
@@ -14,7 +15,6 @@
 #include <cstddef>
 #include <deque>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -47,6 +47,24 @@ inline std::string waitFor(const std::string &file) {
     return "n=0; while [ ! -f " + file + " ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; [ -f " + file + " ]";
 }
 
+// A Step of a Service that writes its process id in <name>.pid and a line in <name>.runs,
+// and goes on until it is stopped.
+inline std::string serve(const std::string &name) {
+    return "echo $$ > " + name + ".pid; echo x >> " + name + ".runs; " + kIdle;
+}
+
+// A ready check for serve that leaves <name>.passed when it passes.
+inline std::string whenServing(const std::string &name) {
+    return "[ -f " + name + ".runs ] && touch " + name + ".passed";
+}
+
+// A command for a ready check of which only the first run does step, which exits. Each later
+// one goes on without output until it is stopped, so at the time limit the first is the last
+// that has something to show. The process id of the latest is in check.pid.
+inline std::string onlyFirstCheck(const std::string &step) {
+    return "echo $$ > check.pid; [ ! -f checked.txt ] || exec sleep 60; touch checked.txt; " + step;
+}
+
 // Lets a Target take part in counting how many run at once: name is there while step
 // runs. Give each Target its own name.
 inline std::string whileRunning(const std::string &name, const std::string &step) {
@@ -55,6 +73,17 @@ inline std::string whileRunning(const std::string &name, const std::string &step
 
 // Adds a line to counts.txt with how many Steps in whileRunning run now.
 inline const std::string kCountRunning = "set -- run.*; echo $# >> counts.txt";
+
+// The highest of the numbers in counts, such as kCountRunning writes, or 0 without any.
+inline int highestOf(const std::string &counts) {
+    std::istringstream numbers(counts);
+    int highest = 0;
+    for (int number = 0; numbers >> number;) {
+        highest = std::max(highest, number);
+    }
+
+    return highest;
+}
 
 // Keeps what is written, and does something once certain texts have been flushed.
 class WatchedBuffer : public std::stringbuf {
@@ -244,20 +273,11 @@ protected:
     }
 
     // The highest number in counts.txt, or 0 when there is none.
-    int highestCount() const {
-        std::istringstream counts(read("counts.txt"));
-        int highest = 0;
-        for (int count = 0; counts >> count;) {
-            highest = std::max(highest, count);
-        }
-
-        return highest;
-    }
+    int highestCount() const { return highestOf(read("counts.txt")); }
 
     // The content of file in the folder, or empty when it can't be read.
     std::string read(const std::string &file) const {
-        std::ifstream stream(root_.path() / file, std::ios::binary);
-        return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+        return contentOf(root_.path() / file);
     }
 
     bool exists(const std::string &file) const { return std::filesystem::exists(root_.path() / file); }

@@ -9,8 +9,6 @@
 
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
@@ -25,12 +23,6 @@ namespace {
 
 using Env = std::map<std::string, std::string>;
 using End = StepResult::End;
-
-// The whole content of file, or empty when it can't be read.
-std::string readFile(const std::filesystem::path &file) {
-    std::ifstream stream(file, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
-}
 
 // Sets an environment variable of the test process for as long as it lives,
 // then restores its old value or unsets it.
@@ -121,7 +113,7 @@ TEST(ProcessTest, ASucceedingStepExitsWithZeroAndRunsOnce) {
 
     EXPECT_EQ(result.end, End::kExited);
     EXPECT_EQ(result.code, 0);
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "ok\n");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "ok\n");
 }
 
 TEST(ProcessTest, AFailingStepReportsItsExitCode) {
@@ -138,7 +130,7 @@ TEST(ProcessTest, TheStepGoesToTheShellUnchanged) {
 
     runStep(findShell(), R"(test -n "a" && echo 'it''s "ok"' > out.txt)", dir.path(), {});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "its \"ok\"\n");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "its \"ok\"\n");
 }
 
 TEST(ProcessTest, TheStepRunsInCwd) {
@@ -147,7 +139,7 @@ TEST(ProcessTest, TheStepRunsInCwd) {
 
     runStep(findShell(), "pwd -P > ../out.txt", sub, {});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), sub.string() + "\n");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), sub.string() + "\n");
 }
 
 TEST(ProcessTest, EnvAddsAVariable) {
@@ -156,7 +148,7 @@ TEST(ProcessTest, EnvAddsAVariable) {
     runStep(findShell(), R"(printf %s "$NOTCH_PROCESS_TEST_NEW" > out.txt)", dir.path(),
             Env{{"NOTCH_PROCESS_TEST_NEW", "x"}});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "x");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "x");
 }
 
 TEST(ProcessTest, EnvReplacesAnInheritedVariable) {
@@ -166,7 +158,7 @@ TEST(ProcessTest, EnvReplacesAnInheritedVariable) {
     runStep(findShell(), R"(printf %s "$NOTCH_PROCESS_TEST_T" > out.txt)", dir.path(),
             Env{{"NOTCH_PROCESS_TEST_T", "x"}});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "x");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "x");
 }
 
 TEST(ProcessTest, AnInheritedVariableNotInEnvPassesThrough) {
@@ -176,7 +168,7 @@ TEST(ProcessTest, AnInheritedVariableNotInEnvPassesThrough) {
     runStep(findShell(), R"(printf %s "$NOTCH_PROCESS_TEST_KEEP" > out.txt)", dir.path(),
             Env{{"NOTCH_PROCESS_TEST_OTHER", "x"}});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "kept value");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "kept value");
 }
 
 TEST(ProcessTest, AStepKilledBySigtermIsSignaled) {
@@ -244,7 +236,7 @@ TEST(ProcessTest, NotchWaitsForTheStepAfterACtrlC) {
 
     EXPECT_TRUE(result.notch_interrupted);
     EXPECT_EQ(result.code, 3);
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "done\n");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "done\n");
 }
 
 TEST(ProcessTest, ASigquitThatNotchGotIsNotACtrlC) {

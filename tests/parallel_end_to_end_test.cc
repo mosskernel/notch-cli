@@ -16,18 +16,14 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
-#include <sstream>
 #include <string>
-#include <string_view>
-#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "end_to_end_test_support.h"
 #include "notch/cli.h"
-#include "notch/process.h"
-#include "test_support.h"
+#include "parallel_run_test_support.h"
 
 #ifndef _WIN32
 #include "running_notch_test_support.h"
@@ -41,44 +37,14 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// The whole content of file, or empty when it can't be read.
-std::string readFile(const std::filesystem::path &file) {
-    std::ifstream stream(file, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
-}
-
-// A Project file for the Project name with the given [targets.*] tables.
-std::string projectFile(std::string_view name, std::string_view targets) {
-    return "[project]\nname = \"" + std::string(name) + "\"\nversion = \"1.0.0\"\n" + std::string(targets);
-}
-
-// The table of a Target with one Step, which may hold any quotes. more holds
-// further lines of the table.
-std::string target(const std::string &name, const std::string &step, const std::string &more = "") {
-    return "[targets." + name + "]\ncommand = '''" + step + "'''\n" + more;
-}
-
 // The table of a Target with several Steps, given as a TOML array.
 std::string targetWithSteps(const std::string &name, const std::string &steps, const std::string &more = "") {
     return "[targets." + name + "]\ncommand = [" + steps + "]\n" + more;
 }
 
-// The line of a table that gives a Target its Dependencies. entries is the list as TOML.
-std::string needs(const std::string &entries) {
-    return "depends_on = [" + entries + "]\n";
-}
-
 // The table of the Parallel Target dev. entries is the list as TOML.
 std::string dev(const std::string &entries, const std::string &more = "") {
-    return "[targets.dev]\nparallel = [" + entries + "]\n" + more;
-}
-
-// A Step that runs for a minute, unless it is stopped.
-const std::string kIdle = "n=0; while [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done";
-
-// A Step that ends once file exists, or fails when that takes too long.
-std::string waitFor(const std::string &file) {
-    return "n=0; while [ ! -f " + file + " ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; [ -f " + file + " ]";
+    return parallel("dev", entries) + more;
 }
 
 // A Step that ends once notch wrote a failure line, or fails when that takes too long.
@@ -92,89 +58,11 @@ std::string counted(const std::string &name, const std::string &partner = "") {
     return "touch run." + name + "; " + meet + "sleep 0.2; set -- run.*; echo $# >> counts.txt; rm run." + name;
 }
 
-// The lines of text that start with prefix, without it.
-std::vector<std::string> linesAfter(const std::string &text, std::string_view prefix) {
-    std::istringstream stream(text);
-    std::vector<std::string> lines;
-    for (std::string line; std::getline(stream, line);) {
-        if (line.starts_with(prefix)) {
-            lines.push_back(line.substr(prefix.size()));
-        }
-    }
-
-    return lines;
-}
-
-// Each test gets a Project folder in a TempDir. notch runs there with its stdout
-// and stderr redirected into out.txt and err.txt.
-class ParallelEndToEndTest : public ::testing::Test {
+class ParallelEndToEndTest : public EndToEndTest {
 protected:
-    void SetUp() override {
-        if (findShell().kind == ShellKind::kCmd) GTEST_SKIP() << "these Steps use sh syntax";
-    }
-
-    void writeProject(std::string_view targets) const { dir_.write("notch.toml", projectFile("demo", targets)); }
-
-    // Runs a line of sh in folder, inside the TempDir, and returns its exit code.
-    int runLine(const std::string &line, const std::filesystem::path &folder = {}) const {
-        const StepResult result = runStep(findShell(), line, dir_.path() / folder, {});
-        EXPECT_EQ(result.end, StepResult::End::kExited);
-
-        return result.code;
-    }
-
-    // Runs notch with args in folder until it ends, and returns its exit code.
-    int runBinary(const std::string &args, const std::filesystem::path &folder = {}) const {
-        return runLine(kNotch + args + " > \"" + file("out.txt") + "\" 2> \"" + file("err.txt") + "\"", folder);
-    }
-
-    // The path of name in the TempDir, as sh takes it.
-    std::string file(const std::string &name) const { return (dir_.path() / name).generic_string(); }
-
-    std::string read(const std::string &name) const { return readFile(dir_.path() / name); }
-
-    bool exists(const std::string &name) const { return std::filesystem::exists(dir_.path() / name); }
-
-    std::string out() const { return read("out.txt"); }
-
-    // notch writes some of its stderr in text mode, which ends lines with \r\n on
-    // Windows.
-    std::string err() const {
-        std::string text = read("err.txt");
-        std::erase(text, '\r');
-        return text;
-    }
-
-    // What notch itself wrote, besides the echo lines.
-    std::vector<std::string> notices() const { return linesAfter(err(), "notch: "); }
-
-    // The names of the Targets whose Steps were echoed, one for each Step, in order.
-    std::vector<std::string> echoedNames() const {
-        std::vector<std::string> names;
-        for (const std::string &line : linesAfter(err(), "> ")) {
-            names.push_back(line.substr(0, line.find(':')));
-        }
-
-        return names;
-    }
-
     // The highest number in counts.txt, or 0 when there is none.
-    int highestCount() const {
-        std::istringstream counts(read("counts.txt"));
-        int highest = 0;
-        for (int count = 0; counts >> count;) {
-            highest = std::max(highest, count);
-        }
-
-        return highest;
-    }
-
-    inline static const std::string kNotch = "\"" + std::string(NOTCH_BINARY) + "\" ";
-
-    TempDir dir_;
+    int highestCount() const { return highestOf(read("counts.txt")); }
 };
-
-using Lines = std::vector<std::string>;
 
 // Running and output
 
@@ -691,15 +579,9 @@ TEST_F(ParallelEndToEndTest, KeepGoingWithoutJobsRunsOneTargetAtATimeWithoutPref
 #ifndef _WIN32
 // Signals and what they leave behind, on Unix
 
-// Goes on until a signal ends it, in place of kIdle where that is SIGINT. It starts no
-// program: bash 3.2, the sh of macOS, loses a SIGINT that comes just as a program it
-// waited for ended. It keeps a core busy, so use it only for a Step that has a trap and
-// gets its SIGINT soon.
-const std::string kBusy = "while :; do :; done";
-
 // Says so when it is asked to stop, and then runs for a minute. Starts no program before
 // that, for the reason that kBusy gives.
-const std::string kStubborn =
+const std::string kGoesOnWhenAsked =
         "asked=; trap \"asked=1; echo asked\" INT TERM; echo $$ > stubborn.pid; echo ready; while [ -z \"$asked\" ]; do :; done; " + kIdle;
 
 // Comes last in a Step without traps, so that Ctrl-C always ends it, by its signal: the
@@ -725,15 +607,6 @@ protected:
         ASSERT_TRUE(eventually([&] { return exists(name); })) << name << '\n'
                                                               << err();
     }
-
-    // Waits until something was written to the file, which may exist before that.
-    void waitForText(const std::string &name) const {
-        ASSERT_TRUE(eventually([&] { return !read(name).empty(); })) << name << '\n'
-                                                                     << err();
-    }
-
-    // The line of sh that becomes notch with args.
-    static std::string lineFor(const std::string &args) { return "exec " + kNotch + args + " > out.txt 2> err.txt < /dev/null"; }
 
     // The process ids in all *.pid files. Expects count of them.
     std::vector<pid_t> processes(std::size_t count) const {
@@ -782,7 +655,7 @@ TEST_F(ParallelEndToEndSignalTest, CtrlCStopsEverythingAndExits130AlsoWhenThePro
 }
 
 TEST_F(ParallelEndToEndSignalTest, ASecondCtrlCKillsAtOnce) {
-    writeProject(target("a", kStubborn) + target("b", "echo $$ > b.pid; echo ready; " + kIdle) + dev("\"a\", \"b\""));
+    writeProject(target("a", kGoesOnWhenAsked) + target("b", "echo $$ > b.pid; echo ready; " + kIdle) + dev("\"a\", \"b\""));
     RunningNotch notch("exec " + kNotch + kRunDev, dir_.path());
     waitForLines({"a | ready", "b | ready"});
     notch.send(SIGINT);
@@ -798,7 +671,7 @@ TEST_F(ParallelEndToEndSignalTest, ASecondCtrlCKillsAtOnce) {
 
 TEST_F(ParallelEndToEndSignalTest, CtrlCAfterAFailureKillsAtOnceAndExits1) {
     writeProject(
-            target("a", kStubborn) +
+            target("a", kGoesOnWhenAsked) +
             target("b", "echo $$ > b.pid; echo ready; while [ ! -f go.txt ]; do sleep 0.05; done; exit 3") + dev("\"a\", \"b\""));
     RunningNotch notch("exec " + kNotch + kRunDev, dir_.path());
     waitForLines({"a | ready", "b | ready"});
@@ -813,7 +686,7 @@ TEST_F(ParallelEndToEndSignalTest, CtrlCAfterAFailureKillsAtOnceAndExits1) {
 }
 
 TEST_F(ParallelEndToEndSignalTest, WhatIgnoresCtrlCIsKilledAfter5Seconds) {
-    writeProject(target("a", kStubborn) + target("b", "echo $$ > b.pid; echo ready; " + kSleep) + dev("\"a\", \"b\""));
+    writeProject(target("a", kGoesOnWhenAsked) + target("b", "echo $$ > b.pid; echo ready; " + kSleep) + dev("\"a\", \"b\""));
     RunningNotch notch("exec " + kNotch + kRunDev, dir_.path());
     waitForLines({"a | ready", "b | ready"});
     const auto start = std::chrono::steady_clock::now();
@@ -898,7 +771,7 @@ TEST_F(ParallelEndToEndSignalTest, WithJobsCtrlCStopsEveryRunningTargetAndStarts
 }
 
 TEST_F(ParallelEndToEndSignalTest, WithJobsASecondCtrlCKillsAtOnce) {
-    writeProject(target("a", kStubborn) + target("b", "echo $$ > b.pid; echo ready; " + kIdle));
+    writeProject(target("a", kGoesOnWhenAsked) + target("b", "echo $$ > b.pid; echo ready; " + kIdle));
     RunningNotch notch(lineFor("run -j 2 a b"), dir_.path());
     waitForLines({"a | ready", "b | ready"});
     notch.send(SIGINT);
@@ -912,7 +785,7 @@ TEST_F(ParallelEndToEndSignalTest, WithJobsASecondCtrlCKillsAtOnce) {
 }
 
 TEST_F(ParallelEndToEndSignalTest, WithJobsWhatIgnoresCtrlCIsKilledAfter5Seconds) {
-    writeProject(target("a", kStubborn) + target("b", "echo $$ > b.pid; echo ready; " + kSleep));
+    writeProject(target("a", kGoesOnWhenAsked) + target("b", "echo $$ > b.pid; echo ready; " + kSleep));
     RunningNotch notch(lineFor("run -j 2 a b"), dir_.path());
     waitForLines({"a | ready", "b | ready"});
     const auto start = std::chrono::steady_clock::now();

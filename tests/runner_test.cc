@@ -9,8 +9,6 @@
 
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -29,12 +27,6 @@
 
 namespace notch {
 namespace {
-
-// The whole content of file, or empty when it can't be read.
-std::string readFile(const std::filesystem::path &file) {
-    std::ifstream stream(file, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
-}
 
 // Accepts capacity characters, and fails to write any after those.
 class LimitedBuffer : public std::streambuf {
@@ -126,7 +118,7 @@ protected:
     }
 
     // The content of file inside the Project root.
-    std::string read(const std::filesystem::path &file) const { return readFile(root_.path() / file); }
+    std::string read(const std::filesystem::path &file) const { return contentOf(root_.path() / file); }
 
     TempDir root_;
     Project project_;
@@ -908,16 +900,6 @@ TEST_F(RunnerTest, KeepGoingRemovesSharedFingerprintsBeforeASigquitEndsNotch) {
 // Services. Stopping one that goes on needs signals, as in parallel_run_test_support.h.
 #ifndef _WIN32
 
-// A Step of a Service that adds a line to <name>.runs and goes on until it is stopped.
-std::string serve(const std::string &name) {
-    return "echo x >> " + name + ".runs; " + kIdle;
-}
-
-// A ready check for serve that leaves <name>.ready once it passes.
-std::string whenServing(const std::string &name) {
-    return "test -f " + name + ".runs && touch " + name + ".ready";
-}
-
 // Makes file the stdin of the test process for as long as it lives.
 class ScopedStdin {
 public:
@@ -962,7 +944,7 @@ TEST_F(RunnerTest, AServiceAloneHasNotchsOwnStdinAndNoCheck) {
 
 TEST_F(RunnerTest, ARunThatNeedsAServiceStartsItWaitsForItAndPrefixesEveryTarget) {
     const std::string mail = "echo up; " + serve("mail");
-    const std::string seed = "[ -f mail.ready ] && echo added";
+    const std::string seed = "[ -f mail.passed ] && echo added";
     addTarget("other", {"echo hello; echo note >&2"});
     addService("mail", mail, whenServing("mail"));
     addTarget("seed", {seed}, {"mail"});
@@ -971,7 +953,7 @@ TEST_F(RunnerTest, ARunThatNeedsAServiceStartsItWaitsForItAndPrefixesEveryTarget
         options_.jobs = jobs;
         out_.str("");
         std::filesystem::remove(root_.path() / "mail.runs");
-        std::filesystem::remove(root_.path() / "mail.ready");
+        std::filesystem::remove(root_.path() / "mail.passed");
 
         const std::string log = logOf({"other", "seed"});
 
@@ -1049,10 +1031,10 @@ TEST_F(RunnerTest, AServiceThatANeededServiceNeedsMayNotEnd) {
 
 TEST_F(RunnerTest, AListedTargetStartsOnceTheServiceBesideItIsReady) {
     addService("bundler", serve("bundler"), whenServing("bundler"));
-    addTarget("server", {"[ -f bundler.ready ] && echo served"}, {"bundler"});
+    addTarget("server", {"[ -f bundler.passed ] && echo served"}, {"bundler"});
 
     for (const Names &listed : {Names{"bundler", "server"}, Names{"server", "bundler"}}) {
-        std::filesystem::remove(root_.path() / "bundler.ready");
+        std::filesystem::remove(root_.path() / "bundler.passed");
         out_.str("");
         addParallel("dev", listed);
 
@@ -1086,10 +1068,10 @@ TEST_F(RunnerTest, AParallelTargetWithNothingLeftToRunStillWaitsForItsService) {
 
     for (const std::optional<std::size_t> jobs : kEveryJobs) {
         options_.jobs = jobs;
-        std::filesystem::remove(root_.path() / "mail.ready");
+        std::filesystem::remove(root_.path() / "mail.passed");
 
         EXPECT_EQ(logOf({"a", "dev"}), "> a: true\n> mail: " + serve("mail") + "\n");
-        EXPECT_TRUE(std::filesystem::exists(root_.path() / "mail.ready"));
+        EXPECT_TRUE(std::filesystem::exists(root_.path() / "mail.passed"));
     }
 }
 
@@ -1239,8 +1221,8 @@ TEST_F(RunnerAcrossProjectsTest, EachTargetRunsInItsOwnProjectsFolder) {
     const int code = runNamed({{"app", "build"}});
 
     EXPECT_EQ(code, kExitOk);
-    EXPECT_EQ(readFile(app_root_.path() / "here.txt"), "app\n");
-    EXPECT_EQ(readFile(core_root_.path() / "sub" / "here.txt"), "core\n");
+    EXPECT_EQ(contentOf(app_root_.path() / "here.txt"), "app\n");
+    EXPECT_EQ(contentOf(core_root_.path() / "sub" / "here.txt"), "core\n");
 }
 
 TEST_F(RunnerAcrossProjectsTest, EachTargetGetsOnlyItsOwnEnv) {
@@ -1250,8 +1232,8 @@ TEST_F(RunnerAcrossProjectsTest, EachTargetGetsOnlyItsOwnEnv) {
     const int code = runNamed({{"app", "build"}});
 
     EXPECT_EQ(code, kExitOk);
-    EXPECT_EQ(readFile(app_root_.path() / "env.txt"), "app-\n");
-    EXPECT_EQ(readFile(core_root_.path() / "env.txt"), "-core\n");
+    EXPECT_EQ(contentOf(app_root_.path() / "env.txt"), "app-\n");
+    EXPECT_EQ(contentOf(core_root_.path() / "env.txt"), "-core\n");
 }
 
 TEST_F(RunnerAcrossProjectsTest, EveryEchoHasTheQualifiedName) {
@@ -1306,9 +1288,9 @@ TEST_F(RunnerAcrossProjectsTest, ArgumentsDoNotReachATargetWithTheSameNameInAnot
     const int code = runNamed({{"core", "test"}}, {"-v"});
 
     EXPECT_EQ(code, kExitOk);
-    EXPECT_EQ(readFile(app_root_.path() / "out.txt"), "app\n");
-    EXPECT_EQ(readFile(core_root_.path() / "first.txt"), "first\n");
-    EXPECT_EQ(readFile(core_root_.path() / "out.txt"), "core -v\n");
+    EXPECT_EQ(contentOf(app_root_.path() / "out.txt"), "app\n");
+    EXPECT_EQ(contentOf(core_root_.path() / "first.txt"), "first\n");
+    EXPECT_EQ(contentOf(core_root_.path() / "out.txt"), "core -v\n");
 }
 
 TEST_F(RunnerAcrossProjectsTest, ListedTargetsRunInTheirOwnFoldersWithQualifiedNames) {
@@ -1319,8 +1301,8 @@ TEST_F(RunnerAcrossProjectsTest, ListedTargetsRunInTheirOwnFoldersWithQualifiedN
     const int code = runNamed({{"app", "dev"}});
 
     EXPECT_EQ(code, kExitOk);
-    EXPECT_EQ(readFile(app_root_.path() / "here.txt"), "app\n");
-    EXPECT_EQ(readFile(core_root_.path() / "here.txt"), "core\n");
+    EXPECT_EQ(contentOf(app_root_.path() / "here.txt"), "app\n");
+    EXPECT_EQ(contentOf(core_root_.path() / "here.txt"), "core\n");
     EXPECT_EQ(out_.str(), "app/serve  | hello\n");
     EXPECT_EQ(log_.str(),
               "> app/serve: echo app > here.txt; echo hello\n"
@@ -1388,7 +1370,7 @@ TEST_F(RunnerAcrossProjectsTest, AServiceInAnotherProjectRunsThereWithQualifiedN
     const int code = runNamed({{"app", "seed"}});
 
     EXPECT_EQ(code, kExitOk);
-    EXPECT_TRUE(std::filesystem::exists(core_root_.path() / "mail.ready"));
+    EXPECT_TRUE(std::filesystem::exists(core_root_.path() / "mail.passed"));
     EXPECT_FALSE(std::filesystem::exists(app_root_.path() / "never.txt"));
     EXPECT_EQ(out_.str(), "core/mail | up\napp/seed  | added\n");
     EXPECT_EQ(log_.str(), "> core/mail: " + mail.steps.front() + "\n> app/seed: echo added\n");

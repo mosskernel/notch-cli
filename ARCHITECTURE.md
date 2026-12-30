@@ -138,7 +138,8 @@ Elsewhere:
   `git_test_support.h` has throwaway repositories isolated from your git configuration;
   `affinity_test_support.h` limits the processors of a test, on Linux;
   `running_notch_test_support.h` starts the built notch and sends it signals, on Unix;
-  `parallel_run_test_support.h` has the fixture of the `runParallel` tests, and Steps for tests that run several Targets;
+  `parallel_run_test_support.h` has the fixture of the `runParallel` tests, and Steps for tests that run several Targets or a Service;
+  `end_to_end_test_support.h` has Project files and the fixture for end-to-end tests that run Targets;
   `target_check_test_support.h` has a `TargetCheck` that is told which Targets are up to date;
   `workspace_test_support.h` has the fixture of the end-to-end tests that version a Workspace.
 - [`scripts/`](scripts/): `install-notch.sh` (install a release), `package.sh` (build an
