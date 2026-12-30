@@ -190,7 +190,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
 | Spec 0013 still holds | `-R UpToDateEndToEndTest`, without changes to that file |
 | README | read it against the spec, and run its example with `build/debug/notch` in a temporary folder |
 
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
