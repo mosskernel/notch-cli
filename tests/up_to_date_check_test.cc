@@ -305,6 +305,124 @@ TEST_F(UpToDateCheckTest, EveryUnmatchedInputGivesAWarningAndTheTargetAndItsDepe
               "notch: warning: input 'c' of target '<build>' matches no file, so it always runs\n");
 }
 
+TEST_F(UpToDateCheckTest, AnUnmatchedSharedInputGivesOneWarningInARunAndEveryTargetThatUsesItRuns) {
+    app_root_.write("in", "1");
+    app_.inputs = entries({"in", "none"});
+    addTarget("build", {"@app"});
+    addTarget("test", {"@app"});
+    const std::string warning = "notch: warning: input 'none' of project 'app' matches no file, so targets that use it always run\n";
+
+    EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+    EXPECT_EQ(log_.str(), warning);
+    EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+    EXPECT_EQ(log_.str(), warning + warning);
+}
+
+TEST_F(UpToDateCheckTest, AnUnmatchedSharedInputGivesOneWarningAlsoForTargetsThatRunAtOnce) {
+    app_root_.write("in", "1");
+    app_.inputs = entries({"in", "none"});
+    addTarget("build", {"@app"});
+    addTarget("test", {"@app"});
+
+    const std::unique_ptr<UpToDateCheck> check = startRun({"build", "test"});
+    EXPECT_EQ(check->begin(targetCalled("build")), TargetTurn::kRun);
+    EXPECT_EQ(check->begin(targetCalled("test")), TargetTurn::kRun);
+    check->finish(targetCalled("test"), true);
+    check->finish(targetCalled("build"), true);
+
+    EXPECT_EQ(countOf(log_.str(), "\n"), 1u) << log_.str();
+    EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+}
+
+TEST_F(UpToDateCheckTest, WhatDependsOnATargetWithAnUnmatchedSharedInputRunsAlsoWithoutAWarningForIt) {
+    app_root_.write("in", "1");
+    app_.inputs = entries({"in", "none"});
+    addTarget("lint", {"@app"});
+    addTarget("build", {"@app"});
+    addTarget("test", {"in"}, {}, {"build"});
+    const Names all = {"lint", "build", "test"};
+    run(all);
+
+    EXPECT_EQ(run(all), all);
+}
+
+TEST_F(UpToDateCheckTest, EveryUnmatchedSharedInputGivesItsOwnWarningWithItsProject) {
+    app_root_.write("in", "1");
+    core_root_.write("in", "1");
+    app_.inputs = entries({"in", "none", "@core", "none2"});
+    core_.inputs = entries({"in", "none"});
+    addTarget("build", {"@app"});
+    addTarget("core/build", {"@core"});
+
+    EXPECT_EQ(run({"build", "core/build"}), (Names{"build", "core/build"}));
+
+    EXPECT_EQ(log_.str(),
+              "notch: warning: input 'none' of project 'app' matches no file, so targets that use it always run\n"
+              "notch: warning: input 'none' of project 'core' matches no file, so targets that use it always run\n"
+              "notch: warning: input 'none2' of project 'app' matches no file, so targets that use it always run\n");
+}
+
+TEST_F(UpToDateCheckTest, TheSameUnmatchedEntryOfTargetsThemselvesGivesAWarningForEach) {
+    app_root_.write("in", "1");
+    app_.inputs = entries({"in", "none"});
+    addTarget("build", {"@app", "none"});
+    addTarget("test", {"@app", "none"});
+
+    run({"build", "test"});
+
+    EXPECT_EQ(log_.str(),
+              "notch: warning: input 'none' of project 'app' matches no file, so targets that use it always run\n"
+              "notch: warning: input 'none' of target '<build>' matches no file, so it always runs\n"
+              "notch: warning: input 'none' of target '<test>' matches no file, so it always runs\n");
+}
+
+TEST_F(UpToDateCheckTest, ATargetThatExcludesAllThatASharedInputFindsCanBeUpToDate) {
+    app_root_.write("in", "1");
+    app_root_.write("a.spec.ts", "1");
+    app_.inputs = entries({"in", "*.spec.ts"});
+    addTarget("build", {"@app", "!*.spec.ts"});
+
+    EXPECT_EQ(run({"build"}), Names{"build"});
+    EXPECT_EQ(log_.str(), "");
+    EXPECT_EQ(run({"build"}), Names{});
+}
+
+TEST_F(UpToDateCheckTest, OnlyATargetThatDoesNotExcludeTheFolderOfAnUnmatchedSharedInputWarnsAndRuns) {
+    app_root_.write("in", "1");
+    app_.inputs = entries({"in", "e2e/**/*.spec.ts"});
+    addTarget("build", {"@app", "!e2e"});
+    addTarget("test", {"@app"});
+
+    for (const bool exists : {false, true}) {
+        SCOPED_TRACE(exists);
+        if (exists) {
+            app_root_.write("e2e/other", "");
+        }
+        run({"build", "test"});
+        log_.str("");
+
+        EXPECT_EQ(run({"build", "test"}), Names{"test"});
+        EXPECT_EQ(log_.str(),
+                  "> <build>: up to date\n"
+                  "notch: warning: input 'e2e/**/*.spec.ts' of project 'app' matches no file, so targets that use it always run\n");
+    }
+}
+
+TEST_F(UpToDateCheckTest, ATargetThatExcludesAllOfItsProjectGivesTheWarningForItsOwnEntry) {
+    app_root_.write("in", "1");
+    app_root_.write("extra", "1");
+    app_.inputs = entries({"in"});
+    addTarget("build", {"@app", "extra", "!in"});
+    addTarget("test", {"@app", "extra", "!in"});
+    run({"build", "test"});
+    log_.str("");
+
+    EXPECT_EQ(run({"build", "test"}), (Names{"build", "test"}));
+    EXPECT_EQ(log_.str(),
+              "notch: warning: input '@app' of target '<build>' matches no file, so it always runs\n"
+              "notch: warning: input '@app' of target '<test>' matches no file, so it always runs\n");
+}
+
 TEST_F(UpToDateCheckTest, AnUnreadableInputGivesAWarningAndTheTargetRuns) {
 #ifdef _WIN32
     GTEST_SKIP() << "permissions don't stop reading on Windows";
