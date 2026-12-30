@@ -3,6 +3,7 @@
 
 #include "notch/up_to_date_check.h"
 
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -81,7 +82,7 @@ protected:
             checked.push_back(entry);
         }
 
-        return std::make_unique<UpToDateCheck>(checked, force, ShellKind::kSh, log_);
+        return std::make_unique<UpToDateCheck>(projects_, checked, force, ShellKind::kSh, log_);
     }
 
     // Runs the Targets called names, one after another. All succeed. Returns those that
@@ -120,8 +121,9 @@ protected:
 
     TempDir app_root_;
     TempDir core_root_;
-    Project app_;
-    Project core_;
+    std::array<Project, 2> projects_;
+    Project &app_ = projects_[0];
+    Project &core_ = projects_[1];
     std::ostringstream log_;
 
 private:

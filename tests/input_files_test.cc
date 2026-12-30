@@ -88,7 +88,7 @@ protected:
     }
 
     InputFiles find(const Texts &inputs, const Texts &outputs = {}) const {
-        return findInputFiles(root(), entriesOf(inputs), entriesOf(outputs));
+        return findInputFiles({}, root(), entriesOf(inputs), entriesOf(outputs));
     }
 
     static Texts namesOf(const InputFiles &found) {
@@ -98,6 +98,16 @@ protected:
         }
 
         return names;
+    }
+
+    // The unmatched entries: "<entry>", or "<project>: <entry>" for one of Shared Inputs.
+    static Texts unmatchedOf(const InputFiles &found) {
+        Texts entries;
+        for (const UnmatchedInput &unmatched : found.unmatched) {
+            entries.push_back(unmatched.project.empty() ? unmatched.entry : unmatched.project + ": " + unmatched.entry);
+        }
+
+        return entries;
     }
 
     // Expects inputs to stand for exactly these names, with a match for every entry.
@@ -110,7 +120,7 @@ protected:
         const std::string shown = testing::PrintToString(inputs);
 
         EXPECT_EQ(namesOf(found), expected) << shown;
-        EXPECT_EQ(found.unmatched, unmatched) << shown;
+        EXPECT_EQ(unmatchedOf(found), unmatched) << shown;
         EXPECT_FALSE(found.unreadable) << shown << ": " << found.unreadable->path << ": " << found.unreadable->reason;
     }
 
@@ -247,7 +257,7 @@ TEST_F(InputFilesTest, AStarInTheNameOfAFolderAboveIsLiteral) {
     temp_.write("w*/lib/c", "x");
     const std::filesystem::path starred = temp_.path() / "w*" / "a*i";
 
-    const InputFiles found = findInputFiles(starred, entriesOf({"src/*", "../lib/*", "!../lib/x"}), {});
+    const InputFiles found = findInputFiles({}, starred, entriesOf({"src/*", "../lib/*", "!../lib/x"}), {});
 
     EXPECT_EQ(namesOf(found), (Texts{"../lib/c", "src/a"}));
     EXPECT_TRUE(found.unmatched.empty());
@@ -351,7 +361,7 @@ TEST_F(InputFilesTest, AProjectInAFolderNamedGitWorks) {
     temp_.write("x/.git/b", "x");
     const std::filesystem::path inside = temp_.path() / "x" / ".git" / ".notch";
 
-    const InputFiles found = findInputFiles(inside, entriesOf({"src", "../b", "../../.git/.notch/src/a"}), {});
+    const InputFiles found = findInputFiles({}, inside, entriesOf({"src", "../b", "../../.git/.notch/src/a"}), {});
 
     EXPECT_EQ(namesOf(found), (Texts{"../b", "src/a"}));
     EXPECT_TRUE(found.unmatched.empty());

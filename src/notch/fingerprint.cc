@@ -270,9 +270,9 @@ void addDependencies(FingerprintHash &hash, std::span<const DependencyFingerprin
 
 }  // namespace
 
-FingerprintResult fingerprintOf(const std::filesystem::path &root, const Target &target, std::span<const std::string> args,
-                                ShellKind shell, std::span<const DependencyFingerprint> dependencies) {
-    InputFiles inputs = findInputFiles(root, target.inputs, target.outputs);
+FingerprintResult fingerprintOf(std::span<const Project> projects, const std::filesystem::path &root, const Target &target,
+                                std::span<const std::string> args, ShellKind shell, std::span<const DependencyFingerprint> dependencies) {
+    InputFiles inputs = findInputFiles(projects, root, target.inputs, target.outputs);
     if (inputs.unreadable || !inputs.unmatched.empty()) {
         return {std::nullopt, std::move(inputs.unmatched), std::move(inputs.unreadable)};
     }

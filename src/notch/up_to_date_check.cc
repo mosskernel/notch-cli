@@ -7,6 +7,7 @@
 #include <optional>
 #include <ostream>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -14,6 +15,7 @@
 
 #include "notch/entry_path.h"
 #include "notch/fingerprint.h"
+#include "notch/input_files.h"
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/qualified_name.h"
@@ -58,9 +60,9 @@ struct UpToDateCheck::Impl {
             dependencies.push_back({name, found->second});
         }
 
-        const FingerprintResult result = fingerprintOf(checked.project->root, *checked.target, checked.args, shell, dependencies);
-        for (const std::string &entry : result.unmatched) {
-            writeUnmatchedInput(log, checked.shown_name, entry);
+        const FingerprintResult result = fingerprintOf(projects, checked.project->root, *checked.target, checked.args, shell, dependencies);
+        for (const UnmatchedInput &unmatched : result.unmatched) {
+            writeUnmatchedInput(log, checked.shown_name, unmatched.entry);
         }
         if (result.unreadable) {
             writeUnreadableInput(log, checked.shown_name, result.unreadable->path, result.unreadable->reason);
@@ -141,6 +143,7 @@ struct UpToDateCheck::Impl {
         }
     }
 
+    std::span<const Project> projects;
     bool force;
     ShellKind shell;
     std::ostream &log;
@@ -151,8 +154,8 @@ struct UpToDateCheck::Impl {
     std::set<std::filesystem::path> reported;
 };
 
-UpToDateCheck::UpToDateCheck(std::vector<CheckedTarget> targets, bool force, ShellKind shell, std::ostream &log)
-    : impl_(new Impl{force, shell, log, {}, {}, {}, {}}) {
+UpToDateCheck::UpToDateCheck(std::span<const Project> projects, std::vector<CheckedTarget> targets, bool force, ShellKind shell, std::ostream &log)
+    : impl_(new Impl{projects, force, shell, log, {}, {}, {}, {}}) {
     for (CheckedTarget &checked : targets) {
         const Target *target = checked.target;
         impl_->targets.emplace(target, std::move(checked));

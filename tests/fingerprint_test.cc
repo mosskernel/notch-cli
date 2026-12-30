@@ -30,6 +30,7 @@
 
 #include <gtest/gtest.h>
 
+#include "notch/input_files.h"
 #include "notch/process.h"
 #include "notch/project.h"
 #include "test_support.h"
@@ -75,6 +76,16 @@ void setEmpty(const char *name) {
 #endif
 }
 
+// The unmatched entries: "<entry>", or "<project>: <entry>" for one of Shared Inputs.
+Texts unmatchedOf(const FingerprintResult &result) {
+    Texts entries;
+    for (const UnmatchedInput &unmatched : result.unmatched) {
+        entries.push_back(unmatched.project.empty() ? unmatched.entry : unmatched.project + ": " + unmatched.entry);
+    }
+
+    return entries;
+}
+
 Fingerprint filledWith(std::uint8_t byte) {
     Fingerprint fingerprint;
     fingerprint.fill(byte);
@@ -107,7 +118,7 @@ protected:
         return !error;
     }
 
-    FingerprintResult work() const { return fingerprintOf(root(), target_, args_, shell_, dependencies_); }
+    FingerprintResult work() const { return fingerprintOf({}, root(), target_, args_, shell_, dependencies_); }
 
     // The Fingerprint now. Throws std::bad_optional_access when there is none.
     Fingerprint now() const { return work().fingerprint.value(); }
@@ -459,7 +470,7 @@ TEST_F(FingerprintTest, IgnoresTheLocationOfTheProject) {
     std::filesystem::create_directories(copy.parent_path());
     std::filesystem::copy(root(), copy, std::filesystem::copy_options::recursive);
 
-    EXPECT_EQ(fingerprintOf(copy, target_, args_, shell_, dependencies_).fingerprint, now());
+    EXPECT_EQ(fingerprintOf({}, copy, target_, args_, shell_, dependencies_).fingerprint, now());
 }
 
 // No Fingerprint.
@@ -470,7 +481,7 @@ TEST_F(FingerprintTest, PassesOnTheEntriesWithoutAMatch) {
     const FingerprintResult result = work();
 
     EXPECT_FALSE(result.fingerprint.has_value());
-    EXPECT_EQ(result.unmatched, (Texts{"none", "*.ts"}));
+    EXPECT_EQ(unmatchedOf(result), (Texts{"none", "*.ts"}));
     EXPECT_FALSE(result.unreadable.has_value());
 }
 
@@ -496,7 +507,7 @@ TEST_F(FingerprintTest, DoesNotReadContentsWhenAnEntryHasNoMatch) {
 
     const FingerprintResult result = work();
 
-    EXPECT_EQ(result.unmatched, Texts{"none"});
+    EXPECT_EQ(unmatchedOf(result), Texts{"none"});
     EXPECT_FALSE(result.unreadable.has_value());
 }
 

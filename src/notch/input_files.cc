@@ -246,7 +246,7 @@ public:
             if (unreadable_) return InputFiles{{}, {}, std::move(unreadable_)};
 
             if (!has_match_) {
-                found.unmatched.push_back(input.text);
+                found.unmatched.push_back({"", input.text});
             }
         }
 
@@ -431,7 +431,8 @@ private:
 
 }  // namespace
 
-InputFiles findInputFiles(const std::filesystem::path &root, std::span<const PathEntry> inputs, std::span<const PathEntry> outputs) {
+InputFiles findInputFiles(std::span<const Project> /*projects*/, const std::filesystem::path &root, std::span<const PathEntry> inputs,
+                          std::span<const PathEntry> outputs) {
     return InputFinder(root, inputs, outputs).find();
 }
 
