@@ -211,7 +211,8 @@ The Inputs that a Project declares once, in `inputs` of its `[project]` table. T
 for a Target that doesn't include them.
 
 - **Avoid:** default inputs, input set, project inputs
-- **In code:** `Project::inputs` in `src/notch/project.h`
+- **In code:** `Project::inputs`, `namedProject` in `src/notch/project.h`; `ReachedInputs`,
+  `reachedInputs` in `src/notch/shared_inputs.h`
 - **See also:** [Input](#input), [Project](#project)
 
 ## Shell
