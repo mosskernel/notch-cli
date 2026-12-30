@@ -18,6 +18,7 @@ release.
 A relationship between two Projects: one, the bundler, ships the other's code as
 part of itself. A new Version of the bundled Project raises the bundler at least
 as much. The bundler's Project file records the Version it last shipped.
+A [Private Project](#private-project) can't be part of one.
 
 - **Avoid:** hard dependency, include, embed
 - **In code:** the `[project.bundles]` table of `notch.toml`; `Relationship`, `Project::bundles` in
@@ -130,10 +131,20 @@ can run at the same time too, but only a Parallel Target runs several in one Job
   `src/notch/process.h`
 - **See also:** [Dependency](#dependency), [Job](#job), [Run order](#run-order), [Target](#target)
 
+## Private Project
+
+A Project that is never released, such as an internal package that others ship, or
+end-to-end tests. It has no Version, Version tags or Changelog, and its changes don't
+raise the Version of any other Project.
+
+- **Avoid:** internal project, unversioned project, unreleased (a Project with a Version that has no Release yet)
+- **In code:** `version = "private"` in `notch.toml`; `Project::isPrivate` in `src/notch/project.h`
+- **See also:** [Bundle](#bundle), [Project](#project), [Version](#version)
+
 ## Project
 
-A codebase that notch manages. It has a name, a Version, and a set of Targets,
-all declared in its Project file.
+A codebase that notch manages. It has a name, a Version unless it is a
+[Private Project](#private-project), and a set of Targets, all declared in its Project file.
 
 - **Avoid:** workspace (a [Workspace](#workspace) is a group of Projects), repo (a git
   repository can hold a Project but is not one)

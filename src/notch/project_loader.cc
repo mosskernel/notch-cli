@@ -278,6 +278,29 @@ std::vector<PathEntry> readInputs(const toml::node &inputs, const OwnProjectEntr
     return entries;
 }
 
+// Reports key, which a private Project can't have, when table, which is [project], holds
+// it. Its value isn't looked at. reason is why the key makes no sense there.
+void rejectInPrivateProject(const toml::table &table, std::string_view key, const std::string &reason, Problems &problems) {
+    const auto entry = table.find(key);
+    if (entry == table.end()) return;
+
+    problems.add(entry->first.source().begin, std::string(key) + " cannot be used in a private project, which has " + reason);
+}
+
+// Reads the keys of [project] that only a Project with a Version can have, tag and
+// bundles, into project, whose name is already read.
+void readVersioningKeys(const toml::table &table, Project &project, Problems &problems) {
+    if (const std::optional<std::string> tag = readString(table, "tag", problems)) {
+        if (!isValidTagPattern(*tag)) {
+            problems.add(table.get("tag")->source().begin, "invalid tag '" + *tag + "': expected a git tag name with {version} in it, such as core@{version}");
+        }
+        project.tag_pattern = *tag;
+        project.sets_tag_pattern = true;
+    }
+
+    project.bundles = readRelationships(table, RelationshipKind::kBundles, project.name, problems);
+}
+
 // Reads the [project] table into project.
 void readProjectTable(const toml::table &document, Project &project, Problems &problems) {
     const toml::node *node = document.get("project");
@@ -304,22 +327,20 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
     }
 
     if (const std::optional<std::string> version = readString(*table, "version", problems)) {
-        if (!isValidVersion(*version)) {
-            problems.add(table->get("version")->source().begin, invalidVersion(*version));
+        if (!isValidVersion(*version) && *version != kPrivateVersion) {
+            problems.add(table->get("version")->source().begin, invalidVersion(*version) + ", or 'private'");
         }
         project.version = *version;
     }
 
-    if (const std::optional<std::string> tag = readString(*table, "tag", problems)) {
-        if (!isValidTagPattern(*tag)) {
-            problems.add(table->get("tag")->source().begin, "invalid tag '" + *tag + "': expected a git tag name with {version} in it, such as core@{version}");
-        }
-        project.tag_pattern = *tag;
-        project.sets_tag_pattern = true;
+    if (project.isPrivate()) {
+        rejectInPrivateProject(*table, "tag", "no version tags", problems);
+        rejectInPrivateProject(*table, "bundles", "no version to raise", problems);
+    } else {
+        readVersioningKeys(*table, project, problems);
     }
 
     project.description = readString(*table, "description", problems).value_or("");
-    project.bundles = readRelationships(*table, RelationshipKind::kBundles, project.name, problems);
     project.uses = readRelationships(*table, RelationshipKind::kUses, project.name, problems);
     if (const toml::node *inputs = table->get("inputs")) {
         const OwnProjectEntry own{"@" + project.name, "project '" + project.name + "' cannot include its own inputs"};

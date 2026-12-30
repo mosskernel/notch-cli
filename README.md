@@ -381,6 +381,35 @@ ones still need it. `notch version` without names reads the workspace too when t
 project declares a relationship.
 [Spec 0009](docs/specs/0009-relationships-between-projects.md) has the exact rules.
 
+### Projects that are never released
+
+Some projects are never released on their own, such as end-to-end tests or an internal
+package that only ships inside another project. Make such a project private, with `private`
+as its version. In `contracts/notch.toml`:
+
+```toml
+[project]
+name = "contracts"
+version = "private"
+```
+
+Its targets and [shared inputs](#sharing-inputs) work as in any other project, but it gets no
+version, tags or changelog. `notch version --all` leaves it out, and versioning it by name is
+an error:
+
+```
+$ notch version contracts
+notch: project 'contracts' is private and has no version
+```
+
+**Changes in a private project don't release the projects that ship it.** After a fix in
+`contracts` only, `api` gets no new version, even if it ships that code. If such a fix must
+release `api`, give `contracts` a version and list it in the `bundles` of `api`.
+
+A private project can have `uses`, to be warned about a new major version of another
+project, but no `tag` or `bundles`. No project can name a private one in its own `bundles`
+or `uses`. [Spec 0017](docs/specs/0017-private-projects.md) has the exact rules.
+
 ### Versioning in CI
 
 With `--json`, `notch version` prints one JSON document instead of text, for a script to

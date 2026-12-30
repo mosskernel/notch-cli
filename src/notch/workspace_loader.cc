@@ -159,12 +159,15 @@ void checkNames(const std::vector<Project> &projects) {
 }
 
 // Adds a problem for each entry of relationships, the table called table in
-// project's file, that no Project in projects has the name of.
-void addUnknownProjects(const std::vector<Project> &projects, const Project &project, std::string_view table, const std::vector<Relationship> &relationships, std::vector<Diagnostic> &problems) {
+// project's file, that names a Project that doesn't exist or that is private.
+void addUnusableRelationships(const std::vector<Project> &projects, const Project &project, const std::string &table, const std::vector<Relationship> &relationships, std::vector<Diagnostic> &problems) {
     for (const Relationship &relationship : relationships) {
-        if (projectNamed(projects, relationship.project) != nullptr) continue;
-
-        problems.push_back(atRelationship(project, relationship, std::string(table) + " names unknown project '" + relationship.project + "'"));
+        const Project *other = projectNamed(projects, relationship.project);
+        if (other == nullptr) {
+            problems.push_back(atRelationship(project, relationship, table + " names unknown project '" + relationship.project + "'"));
+        } else if (other->isPrivate()) {
+            problems.push_back(atRelationship(project, relationship, table + " names project '" + relationship.project + "', which is private and has no version"));
+        }
     }
 }
 
@@ -201,8 +204,9 @@ void addUnusableInputs(const std::vector<Project> &projects, const Project &proj
 }
 
 // Stage 4: checks that every Target in another Project that depends_on or
-// parallel names exists, every Project that another one bundles or uses, and
-// every Project that inputs names, which must have Shared Inputs too.
+// parallel names exists, every Project that another one bundles or uses, which
+// must not be private, and every Project that inputs names, which must have
+// Shared Inputs too.
 void checkReferences(const std::vector<Project> &projects) {
     std::vector<Diagnostic> problems;
     for (const Project &project : projects) {
@@ -212,8 +216,8 @@ void checkReferences(const std::vector<Project> &projects) {
             addUnknownTargets(projects, project, "parallel", target.parallel, in_project);
             addUnusableInputs(projects, project, target.inputs, in_project);
         }
-        addUnknownProjects(projects, project, "bundles", project.bundles, in_project);
-        addUnknownProjects(projects, project, "uses", project.uses, in_project);
+        addUnusableRelationships(projects, project, "bundles", project.bundles, in_project);
+        addUnusableRelationships(projects, project, "uses", project.uses, in_project);
         addUnusableInputs(projects, project, project.inputs, in_project);
 
         sortByPosition(in_project);

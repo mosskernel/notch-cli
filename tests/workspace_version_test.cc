@@ -133,6 +133,13 @@ protected:
         workspace_.projects.push_back(project);
     }
 
+    // Adds a private Member with the default Tag pattern, whose root is folder in
+    // dir, and writes its Project file. Commits nothing.
+    void addPrivateMember(const TempDir &dir, const std::string &folder, const std::string &name) {
+        const std::filesystem::path file = dir.write(std::filesystem::path(folder) / "notch.toml", projectFileText(name, "private"));
+        workspace_.projects.push_back(loadProject(file));
+    }
+
     // Adds the Member name with the Tag pattern <name>@{version} in the folder
     // <name> of repository, commits it, and tags its Version 0.1.0.
     void addTaggedMember(const TestRepository &repository, const std::string &name) {
@@ -181,12 +188,13 @@ protected:
         repository.commit("chore: add " + name, name + "/file.txt");
     }
 
-    // Versions the Members called names, or every Member when names is empty.
+    // Versions the Members called names, or every Member that isn't private when
+    // names is empty.
     Result run(const VersionOptions &options, const std::vector<std::string> &names = {},
                const FileWriter &write_file = writeFileAtomically) const {
         std::vector<const Project *> chosen;
         for (const Project &project : workspace_.projects) {
-            if (names.empty() || std::ranges::find(names, project.name) != names.end()) {
+            if (names.empty() ? !project.isPrivate() : std::ranges::find(names, project.name) != names.end()) {
                 chosen.push_back(&project);
             }
         }
@@ -242,6 +250,21 @@ TEST_F(WorkspaceVersionTest, AWorkspaceWithoutProjectsHasNothingToRelease) {
     EXPECT_EQ(result.exit_code, kExitNothingToRelease);
     EXPECT_EQ(result.out, "");
     EXPECT_EQ(result.err, "notch: the workspace has no projects\n");
+}
+
+TEST_F(WorkspaceVersionTest, AWorkspaceWithOnlyPrivateProjectsHasNothingToReleaseEvenWithoutGit) {
+    addPrivateMember(repository_.dir(), "contracts", "contracts");
+    addPrivateMember(repository_.dir(), "e2e", "e2e");
+    const TempDir empty;
+    const ScopedEnvironmentVariable path("PATH", empty.path().string());
+
+    for (const VersionOptions &options : {kWrite, kDryRun, kRelease, kReleaseDryRun}) {
+        const Result result = run(options);
+
+        EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err, "notch: every project of the workspace is private\n");
+    }
 }
 
 TEST_F(WorkspaceVersionTest, AMissingGitIsReportedOnceAndBeforeSharedTagPatterns) {
@@ -329,7 +352,54 @@ TEST_F(WorkspaceVersionTest, OneTagPatternInSeparateRepositoriesIsFine) {
     EXPECT_EQ(result.err, "");
 }
 
+TEST_F(WorkspaceVersionTest, PrivateProjectsShareNoTagPattern) {
+    addPrivateMember(repository_.dir(), "contracts", "contracts");
+    addMember(repository_.dir(), "app", "app", "v{version}");
+    addPrivateMember(repository_.dir(), "e2e", "e2e");
+    repository_.git({"add", "."});
+    repository_.commit("feat: a", "app/file.txt");
+
+    const Result result = run(kRelease);
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(result.out.starts_with("app: 0.1.0 -> 0.2.0\n")) << result.out;
+    EXPECT_EQ(result.err, "");
+    EXPECT_EQ(filesInHead(repository_), "app/CHANGELOG.md\napp/notch.toml\n");
+    EXPECT_EQ(tagsOnHead(repository_), "v0.2.0\n");
+    for (const std::string name : {"contracts", "e2e"}) {
+        EXPECT_EQ(readFile(member(name).file), projectFileText(name, "private"));
+        EXPECT_FALSE(std::filesystem::exists(changelogPath(name)));
+    }
+}
+
+TEST_F(WorkspaceVersionTest, ATagPatternSharedNextToAPrivateProjectIsRefused) {
+    addPrivateMember(repository_.dir(), "contracts", "contracts");
+    addMember(repository_.dir(), "app", "app", "v{version}");
+    addMember(repository_.dir(), "core", "core", "v{version}");
+    repository_.commit("feat: a", "app/file.txt");
+
+    const Result result = run(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err,
+              "notch: projects 'app' and 'core' share the tag pattern 'v{version}' in one repository; set tag in notch.toml\n");
+}
+
 // git
+
+TEST_F(WorkspaceVersionTest, APrivateProjectOutsideAnyRepositoryIsPassedOver) {
+    addTaggedMember(repository_, "app");
+    repository_.commit("feat: a", "app/file.txt");
+    const TempDir outside;
+    addPrivateMember(outside, "contracts", "contracts");
+
+    const Result result = run(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "app: 0.1.0 -> 0.2.0\n");
+    EXPECT_EQ(result.err, "");
+}
 
 TEST_F(WorkspaceVersionTest, AChosenProjectOutsideAnyRepositoryStopsTheRun) {
     addTaggedMember(repository_, "app");
@@ -1346,6 +1416,18 @@ TEST_F(WorkspaceVersionJsonTest, AWorkspaceWithoutProjectsGivesAnEmptyDocument) 
     EXPECT_EQ(result.exit_code, kExitNothingToRelease);
     EXPECT_EQ(result.out, kNoProjects);
     EXPECT_EQ(result.err, "notch: the workspace has no projects\n");
+}
+
+TEST_F(WorkspaceVersionJsonTest, OnlyPrivateProjectsGiveAnEmptyDocument) {
+    repository_.commit("feat: a");
+    addPrivateMember(repository_.dir(), "contracts", "contracts");
+    addPrivateMember(repository_.dir(), "e2e", "e2e");
+
+    const Result result = runJson(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(result.out, kNoProjects);
+    EXPECT_EQ(result.err, "notch: every project of the workspace is private\n");
 }
 
 TEST_F(WorkspaceVersionJsonTest, NothingToReleaseGivesAnEmptyDocument) {

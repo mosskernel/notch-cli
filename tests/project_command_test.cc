@@ -466,7 +466,7 @@ TEST(ProjectCommandTest, ATargetWithoutCommandIsRejectedAtItsHeader) {
 TEST(ProjectCommandTest, AnInvalidVersionIsRejected) {
     const std::string err = projectErrorFor("[project]\nname = \"demo\"\nversion = \"v1.0.0\"\n");
 
-    EXPECT_TRUE(err.ends_with(":3:11: invalid version 'v1.0.0': expected a SemVer version such as 1.2.0\n")) << err;
+    EXPECT_TRUE(err.ends_with(":3:11: invalid version 'v1.0.0': expected a SemVer version such as 1.2.0, or 'private'\n")) << err;
 }
 
 TEST(ProjectCommandTest, AnInvalidTagPatternIsRejected) {

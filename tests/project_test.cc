@@ -90,6 +90,23 @@ TEST(ProjectTest, ProjectNamedReturnsNullptrWithoutAMatch) {
     EXPECT_EQ(projectNamed({}, "core"), nullptr);
 }
 
+TEST(ProjectTest, AProjectWithThePrivateVersionIsPrivate) {
+    Project project;
+    project.version = "private";
+
+    EXPECT_TRUE(project.isPrivate());
+}
+
+TEST(ProjectTest, AProjectWithAnyOtherVersionIsNotPrivate) {
+    for (const std::string version : {"", "1.2.0", "1.0.0-private", "Private", "private "}) {
+        SCOPED_TRACE(version);
+        Project project;
+        project.version = version;
+
+        EXPECT_FALSE(project.isPrivate());
+    }
+}
+
 TEST(ProjectTest, NamedProjectIsWhatFollowsTheAtSign) {
     const PathEntry input{"@my-lib_2"};
 
