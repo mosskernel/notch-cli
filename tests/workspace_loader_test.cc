@@ -23,8 +23,8 @@ std::filesystem::path writeWorkspace(const TempDir &temp, std::string_view conte
 }
 
 // Writes the Project file of a Project called name in folder, inside temp. Its
-// [project] table is on lines 1 to 3, and targets starts on line 5. Returns
-// its absolute path.
+// [project] table is on lines 1 to 3, and targets starts on line 5, where it can
+// first give more keys of [project]. Returns its absolute path.
 std::filesystem::path writeProject(const TempDir &temp, const std::filesystem::path &folder, std::string_view name, std::string_view targets = "") {
     const std::string table = "[project]\nname = \"" + std::string(name) + "\"\nversion = \"1.0.0\"\n\n";
     return temp.write(folder / kProjectFileName, table + std::string(targets));
@@ -357,7 +357,7 @@ TEST(WorkspaceLoaderTest, ADuplicateNameHidesUnknownDependencies) {
     EXPECT_EQ(problemsIn(temp), (Strings{"b/notch.toml:0:0: project name 'same' is already used by " + first.string()}));
 }
 
-// Stage 4: Dependencies in other Projects
+// Stage 4: names of other Projects and their Targets
 
 TEST(WorkspaceLoaderTest, UnknownDependenciesAreReportedByMemberThenPosition) {
     const TempDir temp;
@@ -482,6 +482,82 @@ TEST(WorkspaceLoaderTest, AnUnknownParallelTargetHidesListsThatCannotRun) {
                  "command = \"make\"\n");
 
     EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:7:27: parallel names unknown target 'core/nope'"}));
+}
+
+TEST(WorkspaceLoaderTest, InputsThatNameAnUnknownProjectAreReportedByMemberThenPosition) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"libs/core\"]\n");
+    writeProject(temp, "web", "web",
+                 "inputs = [\"src\", \"@nope\", \"@core\"]\n"
+                 "[targets.test]\n"
+                 "command = \"make\"\n"
+                 "inputs = [\n"
+                 "    \"@web\",\n"
+                 "    \"@gone\",\n"
+                 "]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "inputs = [\"@nope\"]\n");
+    writeProject(temp, "libs/core", "core", "inputs = [\"@typo\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:5:18: inputs names unknown project 'nope'",
+                                        "web/notch.toml:10:5: inputs names unknown project 'gone'",
+                                        "web/notch.toml:14:11: inputs names unknown project 'nope'",
+                                        "libs/core/notch.toml:5:11: inputs names unknown project 'typo'",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, InputsThatNameAProjectWithoutInputsAreReportedByMemberThenPosition) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"core\", \"app\"]\n");
+    writeProject(temp, "web", "web",
+                 "inputs = [\"src\", \"@core\"]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "inputs = [\"@web\", \"@core\"]\n");
+    writeProject(temp, "core", "core", "[targets.build]\ncommand = \"make\"\ninputs = [\"src\"]\n");
+    writeProject(temp, "app", "app", "[targets.build]\ncommand = \"make\"\ninputs = [\"@core\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:5:18: inputs names project 'core', which has no inputs",
+                                        "web/notch.toml:8:19: inputs names project 'core', which has no inputs",
+                                        "app/notch.toml:7:11: inputs names project 'core', which has no inputs",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, ProblemsWithInputsAreSortedWithOtherUnknownNames) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"core\"]\n");
+    writeProject(temp, "web", "web",
+                 "inputs = [\"@core\"]\n"
+                 "[project.uses]\n"
+                 "zeta = \"1\"\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "inputs = [\"@nope\"]\n"
+                 "depends_on = [\"gone/build\"]\n");
+    writeProject(temp, "core", "core");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:5:11: inputs names project 'core', which has no inputs",
+                                        "web/notch.toml:7:1: uses names unknown project 'zeta'",
+                                        "web/notch.toml:10:11: inputs names unknown project 'nope'",
+                                        "web/notch.toml:11:15: depends_on names unknown project 'gone'",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, OutputsAndPathsThatHoldAnAtSignNameNoProject) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"app\"]\n");
+    writeProject(temp, "app", "app",
+                 "inputs = [\"./@nope\", \"!./@gone\", \"src/@typo\"]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "inputs = [\"./@nope\"]\n"
+                 "outputs = [\"@nope\"]\n");
+
+    EXPECT_EQ(memberNames(loadWorkspace(file)), (Strings{"app"}));
 }
 
 // Stage 5: cycles across Projects, and lists that cannot run
@@ -899,6 +975,93 @@ TEST(WorkspaceLoaderTest, AnUnknownBundledProjectHidesBundleCycles) {
     writeProject(temp, "types", "types", "[project.bundles]\napi = \"1.0.0\"\nnope = \"1.0.0\"\n");
 
     EXPECT_EQ(problemsIn(temp), (Strings{"types/notch.toml:7:1: bundles names unknown project 'nope'"}));
+}
+
+TEST(WorkspaceLoaderTest, TwoProjectsWhoseInputsNameEachOtherAreReportedOnceInTheFirstByName) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"types\", \"core\", \"api\"]\n");
+    writeProject(temp, "types", "types", "inputs = [\"@api\"]\n");
+    writeProject(temp, "core", "core", "inputs = [\"src\"]\n");
+    writeProject(temp, "api", "api", "inputs = [\"src\", \"@core\", \"@types\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"api/notch.toml:5:27: inputs cycle: api -> types -> api"}));
+}
+
+TEST(WorkspaceLoaderTest, AnInputsCycleOfThreeProjectsNamesThemInOrder) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"types\", \"sdk\", \"api\"]\n");
+    writeProject(temp, "types", "types", "inputs = [\"@sdk\"]\n");
+    writeProject(temp, "sdk", "sdk", "inputs = [\"@api\"]\n");
+    writeProject(temp, "api", "api", "inputs = [\"@types\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"api/notch.toml:5:11: inputs cycle: api -> types -> sdk -> api"}));
+}
+
+TEST(WorkspaceLoaderTest, InputsCyclesFollowTheEntriesInFileOrder) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"api\", \"core\", \"types\"]\n");
+    writeProject(temp, "api", "api", "inputs = [\"@types\", \"@core\"]\n");
+    writeProject(temp, "core", "core", "inputs = [\"@api\"]\n");
+    writeProject(temp, "types", "types", "inputs = [\"@api\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"api/notch.toml:5:11: inputs cycle: api -> types -> api"}));
+}
+
+TEST(WorkspaceLoaderTest, InputsCyclesAreSortedWithOtherCyclesByMemberThenPosition) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"net\", \"zulu\", \"app\", \"core\"]\n");
+    writeProject(temp, "net", "net", "inputs = [\"@zulu\"]\n");
+    writeProject(temp, "zulu", "zulu", "inputs = [\"@net\"]\n");
+    writeProject(temp, "app", "app",
+                 "inputs = [\"@core\"]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"core/build\"]\n"
+                 "[project.bundles]\n"
+                 "core = \"1.0.0\"\n");
+    writeProject(temp, "core", "core",
+                 "inputs = [\"@app\"]\n"
+                 "[project.bundles]\n"
+                 "app = \"1.0.0\"\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/build\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "net/notch.toml:5:11: inputs cycle: net -> zulu -> net",
+                                        "app/notch.toml:5:11: inputs cycle: app -> core -> app",
+                                        "app/notch.toml:8:15: dependency cycle: app/build -> core/build -> app/build",
+                                        "app/notch.toml:10:1: bundle cycle: app -> core -> app",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, ProjectsThatIncludeTheSameInputsFormNoCycle) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"left\", \"right\", \"base\"]\n");
+    writeProject(temp, "app", "app", "inputs = [\"@left\", \"@right\"]\n");
+    writeProject(temp, "left", "left", "inputs = [\"@base\"]\n");
+    writeProject(temp, "right", "right", "inputs = [\"@base\"]\n");
+    writeProject(temp, "base", "base", "inputs = [\"src\"]\n");
+
+    EXPECT_EQ(memberNames(loadWorkspace(file)), (Strings{"app", "left", "right", "base"}));
+}
+
+TEST(WorkspaceLoaderTest, InputsOfTargetsFormNoCycle) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app", "inputs = [\"src\"]\n[targets.build]\ncommand = \"make\"\ninputs = [\"@core\"]\n");
+    writeProject(temp, "core", "core", "inputs = [\"@app\"]\n[targets.build]\ncommand = \"make\"\ninputs = [\"@app\"]\n");
+
+    EXPECT_EQ(memberNames(loadWorkspace(file)), (Strings{"app", "core"}));
+}
+
+TEST(WorkspaceLoaderTest, AProblemWithTheNamesInInputsHidesInputsCycles) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"api\", \"types\"]\n");
+    writeProject(temp, "api", "api", "inputs = [\"@types\"]\n");
+    writeProject(temp, "types", "types", "inputs = [\"@api\", \"@nope\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"types/notch.toml:5:19: inputs names unknown project 'nope'"}));
 }
 
 }  // namespace
