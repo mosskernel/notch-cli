@@ -1,6 +1,6 @@
 # 0017. Private Projects
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-30
 
 Builds on [spec 0008](0008-version-several-projects.md) and
@@ -139,6 +139,11 @@ Readings made while planning, where the text above leaves room:
 - **The warning about a new major Version** appears when spec 0009 has notch read the Workspace: with `--all`, with
   names, and in plain `notch version` when the current Project itself has `bundles` or `uses`. That `e2e` uses `api` doesn't make
   plain `notch version` in `api` look for a Workspace.
+
+Added after the review:
+
+- **`notch --help` says that `--all` leaves private Projects out.** It versions "every project that isn't private, of the
+  workspace", since the old text, "every project", was no longer true.
 
 ## Acceptance criteria
 
