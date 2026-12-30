@@ -219,57 +219,57 @@ Readings made while planning, where the text above leaves room:
 
 Shared Inputs in one Project:
 
-- [ ] A Target with `inputs = ["@app"]` in Project `app` is up to date the second time. Changing, adding or
+- [x] A Target with `inputs = ["@app"]` in Project `app` is up to date the second time. Changing, adding or
       removing a file of the Shared Inputs makes it run.
-- [ ] With `["@app", "!**/*.spec.ts"]`, a changed `a.spec.ts` doesn't make the Target run, and a changed `a.ts` does.
-- [ ] With `["@app", "extra.txt"]`, a changed `extra.txt` makes it run, and not a Target with only `["@app"]`.
-- [ ] A Target can add back a file that the Shared Inputs exclude.
-- [ ] A Target without `inputs` runs every time, also when its Project has Shared Inputs.
-- [ ] A changed file in the Target's own Outputs that also matches the Shared Inputs doesn't make it run.
-- [ ] Moving entries from a Target to `[project]` and writing `@app` in their place leaves it up to date.
-- [ ] All of this works without a Workspace file, and below a broken one when no entry starts with `..`.
+- [x] With `["@app", "!**/*.spec.ts"]`, a changed `a.spec.ts` doesn't make the Target run, and a changed `a.ts` does.
+- [x] With `["@app", "extra.txt"]`, a changed `extra.txt` makes it run, and not a Target with only `["@app"]`.
+- [x] A Target can add back a file that the Shared Inputs exclude.
+- [x] A Target without `inputs` runs every time, also when its Project has Shared Inputs.
+- [x] A changed file in the Target's own Outputs that also matches the Shared Inputs doesn't make it run.
+- [x] Moving entries from a Target to `[project]` and writing `@app` in their place leaves it up to date.
+- [x] All of this works without a Workspace file, and below a broken one when no entry starts with `..`.
 
 Other Projects:
 
-- [ ] When `server` includes `@contracts`, a changed file of `contracts` makes a Target with `@server` run. The
+- [x] When `server` includes `@contracts`, a changed file of `contracts` makes a Target with `@server` run. The
       same holds through a third Project, and for a Target that names `@contracts` itself.
-- [ ] Entries of `contracts` find the files of `contracts`, also when `server` has files with the same names.
-- [ ] `!../../libs/**/*.spec.ts` in the Shared Inputs of `server` leaves out the tests of `contracts` for the
+- [x] Entries of `contracts` find the files of `contracts`, also when `server` has files with the same names.
+- [x] `!../../libs/**/*.spec.ts` in the Shared Inputs of `server` leaves out the tests of `contracts` for the
       Targets of `server`, and not for those of `contracts`.
-- [ ] `!**/*.spec.ts` in a Target of `server` doesn't leave out the tests of `contracts`.
-- [ ] When two included Projects include the same third one, its files count once, and an exclusion in one
+- [x] `!**/*.spec.ts` in a Target of `server` doesn't leave out the tests of `contracts`.
+- [x] When two included Projects include the same third one, its files count once, and an exclusion in one
       of the two doesn't leave out what the other one brings in.
-- [ ] No Target of `contracts` runs because of `@contracts`.
-- [ ] A run that reaches another Project through `@` has qualified names. Without a Workspace file it gives its
+- [x] No Target of `contracts` runs because of `@contracts`.
+- [x] A run that reaches another Project through `@` has qualified names. Without a Workspace file it gives its
       message, runs nothing and exits 3. When the current Project isn't a Member, it exits 3 too.
-- [ ] A run of a Target that reaches no other Project works without a Workspace file, also when another
+- [x] A run of a Target that reaches no other Project works without a Workspace file, also when another
       Target in the same Project needs it.
 
 Paths:
 
-- [ ] `./@file` is a path and `!./@file` excludes it.
-- [ ] An entry with `..` in Shared Inputs that leads above the Workspace root gives the message of
+- [x] `./@file` is a path and `!./@file` excludes it.
+- [x] An entry with `..` in Shared Inputs that leads above the Workspace root gives the message of
       spec 0013 at its position, once, only when the run reaches it.
-- [ ] A folder without read permission gives no warning when the Shared Inputs exclude it, nor when only the
+- [x] A folder without read permission gives no warning when the Shared Inputs exclude it, nor when only the
       Target does.
 
 Warnings:
 
-- [ ] An entry of Shared Inputs that matches nothing gives its warning once in a run with two Targets that
+- [x] An entry of Shared Inputs that matches nothing gives its warning once in a run with two Targets that
       use it, with and without `-j`. Both run every time.
-- [ ] When a Target excludes all that an entry of the Shared Inputs finds, there is no warning about that entry.
-- [ ] When an entry of the Shared Inputs matches nothing and leads to a folder that a Target excludes, that Target gives
+- [x] When a Target excludes all that an entry of the Shared Inputs finds, there is no warning about that entry.
+- [x] When an entry of the Shared Inputs matches nothing and leads to a folder that a Target excludes, that Target gives
       no warning about it and can be up to date, also when the folder doesn't exist. Another Target with `@app` does warn.
-- [ ] When a Target excludes everything that `@app` brings in, it gives the warning of spec 0013 for `@app`.
+- [x] When a Target excludes everything that `@app` brings in, it gives the warning of spec 0013 for `@app`.
 
 Problems:
 
-- [ ] Every problem in the two tables gives its message at its position, with exit code 3.
-- [ ] `inputs = []` in `[project]`, and one with only `!` entries, give the messages of spec 0013.
-- [ ] A Project's `inputs` with only `@` entries is accepted.
-- [ ] A cycle of two Projects and one of three are each reported once.
+- [x] Every problem in the two tables gives its message at its position, with exit code 3.
+- [x] `inputs = []` in `[project]`, and one with only `!` entries, give the messages of spec 0013.
+- [x] A Project's `inputs` with only `@` entries is accepted.
+- [x] A cycle of two Projects and one of three are each reported once.
 
 Existing behaviour and documentation:
 
-- [ ] Without `inputs` in `[project]` and entries with `@`, every acceptance criterion of spec 0013 still holds.
-- [ ] The README explains Shared Inputs, `@<project>`, and that exclusions are relative to their own Project.
+- [x] Without `inputs` in `[project]` and entries with `@`, every acceptance criterion of spec 0013 still holds.
+- [x] The README explains Shared Inputs, `@<project>`, and that exclusions are relative to their own Project.
