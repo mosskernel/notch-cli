@@ -21,25 +21,27 @@ constexpr int kExitTargetFailed = 1;
 // Shell can't pass on, Target arguments for a Parallel Target, or a name that
 // selects no Target: a Target the Project lacks, a malformed qualified name, or,
 // with `run --all`, a Target that no Member has. Also for a name, of `run` or
-// `version`, whose Project the Workspace lacks, and for a `run` without --jobs in which
-// a Service would keep a later Target from ever starting.
+// `version`, whose Project the Workspace lacks, for a name of `version` whose Project is
+// private, and for a `run` without --jobs in which a Service would keep a later Target
+// from ever starting.
 constexpr int kExitUsage = 2;
 
 // Exit code for any Project file or Workspace file problem. That includes no
 // Project file found, no Workspace file found when the command needs one, an
 // invalid Member, a current Project that is not a Member of the Workspace it is
 // used with, for `run`, an Input or Output outside its Project without a Workspace
-// file or outside the Workspace root, and, for `version` with --all or names, two
-// Members in one repository with the same Tag pattern.
+// file or outside the Workspace root, for `version` without --all or names, a
+// private current Project, and, for `version` with --all or names, two Members in
+// one repository with the same Tag pattern, private ones not counted.
 constexpr int kExitProject = 3;
 
 // Exit code for `version` when no commit since the Version tag and no bundled
 // Project asks for a Bump, with --all or names in any of the Projects, or when the
-// Workspace has no Projects. Notices and warnings about bundled and used Projects
-// don't change it. Nothing was written.
+// Workspace has no Projects or only private ones. Notices and warnings about bundled
+// and used Projects don't change it. Nothing was written.
 constexpr int kExitNothingToRelease = 4;
 
-// Exit code for `version` when git is missing, a Project is not in a
+// Exit code for `version` when git is missing, a Project to version is not in a
 // repository, the repository has no commits, or a git command failed, also
 // when `version --release` can't commit or tag.
 constexpr int kExitGit = 5;
@@ -66,11 +68,12 @@ constexpr int kExitInterrupted = 130;
 // named by --file, or finds one by Discovery from
 // std::filesystem::current_path(). Returns the process exit code: kExitOk on
 // success, kExitUsage for a command line notch does not understand, a name that
-// selects no Target or Project, a Target argument the Shell can't pass on,
-// Target arguments for a Parallel Target, or a run that a Service would keep from
-// going on, and kExitProject when the Project file, or a Workspace file the command
-// needs, is missing, unreadable or invalid, when an Input or Output is outside its
-// Project where it can't be, or when Members share a Tag pattern.
+// selects no Target or Project, a private Project named for version, a Target
+// argument the Shell can't pass on, Target arguments for a Parallel Target, or a run
+// that a Service would keep from going on, and kExitProject when the Project file, or a
+// Workspace file the command needs, is missing, unreadable or invalid, when an Input or
+// Output is outside its Project where it can't be, when plain version runs in a private
+// Project, or when Members that aren't private share a Tag pattern.
 //
 // The run subcommand runs Targets and their Dependencies, passing the arguments
 // after the first `--` to the last Step of the one Target named before it. A
@@ -141,9 +144,10 @@ constexpr int kExitInterrupted = 130;
 //
 // The Workspace is read only for the workspace subcommand, --all, a qualified
 // name, version with Project names, a run that reaches an entry of depends_on or
-// parallel in another Project, or plain version when the current Project has an
-// entry in project.bundles or project.uses. Any other plain version never
-// searches for it, also when both tables are there but empty. Its file is
+// parallel in another Project, or plain version when the current Project isn't
+// private and has an entry in project.bundles or project.uses. Any other plain
+// version never searches for it, also when both tables are there but empty, or when
+// a private Project has an entry in project.uses. Its file is
 // searched from the current Project's root. A command that uses no current
 // Project (workspace, --all, only qualified names, or version with Project names)
 // doesn't load one, and searches from the folder of the file named by --file,
@@ -163,8 +167,11 @@ constexpr int kExitInterrupted = 130;
 // writes it with its Changelog section, and with --release also commits and tags
 // them. The Projects it bundles count too, and with a Workspace it prints notices
 // about bundled and used Projects. With --all, it does so for every Member of the
-// Workspace, and with Project names for those Members, in Member order, a name
-// given twice counting once.
+// Workspace that isn't private, leaving out the others without a message, and with
+// Project names for those Members, in Member order, a name given twice counting once.
+// A private Project can't be versioned: plain version in one is kExitProject, before it
+// searches for the Workspace or runs git, and naming one is kExitUsage. Both print
+// "notch: project '<name>' is private and has no version" to err and write nothing.
 // --all, --dry-run, --json and --release may each be given once. Options and names
 // may come in any order, but --all and names exclude each other. It returns
 // kExitNothingToRelease, kExitGit, kExitWrite or kExitReleaseRefused when it
