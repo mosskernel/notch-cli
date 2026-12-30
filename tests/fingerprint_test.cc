@@ -118,12 +118,24 @@ protected:
         return !error;
     }
 
-    FingerprintResult work() const { return fingerprintOf({}, root(), target_, args_, shell_, dependencies_); }
+    FingerprintResult work() const { return fingerprintOf(projects_, root(), target_, args_, shell_, dependencies_); }
 
     // The Fingerprint now. Throws std::bad_optional_access when there is none.
     Fingerprint now() const { return work().fingerprint.value(); }
 
+    // Adds a Project whose root is the folder called name, with these Shared Inputs.
+    void addProject(const std::string &name, const Texts &inputs) {
+        Project project;
+        project.name = name;
+        project.root = temp_.path() / name;
+        for (const std::string &input : inputs) {
+            project.inputs.push_back(PathEntry{input});
+        }
+        projects_.push_back(project);
+    }
+
     TempDir temp_;
+    std::vector<Project> projects_;  // where the inputs of target_ are looked up
     Target target_;
     Texts args_;
     ShellKind shell_ = ShellKind::kSh;
@@ -471,6 +483,55 @@ TEST_F(FingerprintTest, IgnoresTheLocationOfTheProject) {
     std::filesystem::copy(root(), copy, std::filesystem::copy_options::recursive);
 
     EXPECT_EQ(fingerprintOf({}, copy, target_, args_, shell_, dependencies_).fingerprint, now());
+}
+
+// Shared Inputs.
+
+TEST_F(FingerprintTest, IsTheSameWhenEntriesMoveToTheProject) {
+    write("src/a.spec", "test");
+    write("extra", "more");
+    target_.inputs = {PathEntry{"src"}, PathEntry{"extra"}, PathEntry{"!**/*.spec"}};
+    const Fingerprint before = now();
+
+    addProject("api", {"src", "!**/*.spec"});
+    target_.inputs = {PathEntry{"@api"}, PathEntry{"extra"}};
+    const Fingerprint some_moved = now();
+    projects_.clear();
+    addProject("api", {"src", "extra", "!**/*.spec"});
+    target_.inputs = {PathEntry{"@api"}};
+    const Fingerprint all_moved = now();
+
+    EXPECT_EQ(some_moved, before);
+    EXPECT_EQ(all_moved, before);
+}
+
+TEST_F(FingerprintTest, IsTheSameWhenEntriesMoveToAnotherProject) {
+    temp_.write("lib/src/a", "three");
+    target_.inputs = {PathEntry{"src"}, PathEntry{"../lib/src"}};
+    const Fingerprint before = now();
+
+    addProject("lib", {"src"});
+    target_.inputs = {PathEntry{"src"}, PathEntry{"@lib"}};
+
+    EXPECT_EQ(now(), before);
+}
+
+TEST_F(FingerprintTest, ChangesWithAFileOfAnIncludedProject) {
+    temp_.write("lib/src/a", "three");
+    addProject("api", {"src", "@lib"});
+    addProject("lib", {"src"});
+    target_.inputs = {PathEntry{"@api"}};
+    const Fingerprint before = now();
+
+    temp_.write("lib/src/a", "THREE");
+    const Fingerprint changed = now();
+    temp_.write("lib/src/a", "three");
+    const Fingerprint restored = now();
+    temp_.write("lib/src/b", "");
+
+    EXPECT_NE(changed, before);
+    EXPECT_EQ(restored, before);
+    EXPECT_NE(now(), before);
 }
 
 // No Fingerprint.
