@@ -148,9 +148,11 @@ the Target run, as long as the files stay the same.
 |------|------|
 | `notch: warning: input '<entry>' of project '<project>' matches no file, so targets that use it always run` | for each entry without `!` in Shared Inputs that matches nothing, after the exclusions of its own list |
 
-- This line comes at most once in a run for each entry. Every Target that reaches the entry has no Fingerprint.
+- This line comes at most once in a run for each entry. Every Target that reaches the entry has no Fingerprint,
+  except one for which the next point holds.
 - Whether an entry in Shared Inputs matches is decided by its own list. When a Target excludes
-  all that such an entry found, there is no warning.
+  all that such an entry found, there is no warning. What a Target or another including list excludes isn't
+  checked at all: an entry that leads there counts as matching for that Target, whether or not something is there.
 - An `@` entry of a Target from which its own exclusions and Outputs leave nothing gives the warning
   of spec 0013, with `@<project>` as the entry.
 - The warning about an Input that can't be read stays as it is, with a path relative to the root of
@@ -191,6 +193,9 @@ the Target run, as long as the files stay the same.
 - **Known limitation:** Shared Inputs that are too narrow give a wrong "up to date" for every Target
   that uses them. In return, there is one place to correct.
 - An older notch refuses a Project file with `inputs` in `[project]`, as it does with every unknown key.
+- **What is excluded isn't checked.** With `e2e/**/*.spec.ts` in the Shared Inputs and `!e2e` in a Target, notch doesn't
+  look in `e2e` for that Target, so the entry can't make it warn or always run. A Target that doesn't exclude
+  `e2e` still gets the warning when nothing there matches.
 
 Readings made while planning, where the text above leaves room:
 
@@ -253,6 +258,8 @@ Warnings:
 - [ ] An entry of Shared Inputs that matches nothing gives its warning once in a run with two Targets that
       use it, with and without `-j`. Both run every time.
 - [ ] When a Target excludes all that an entry of the Shared Inputs finds, there is no warning about that entry.
+- [ ] When an entry of the Shared Inputs matches nothing and leads to a folder that a Target excludes, that Target gives
+      no warning about it and can be up to date, also when the folder doesn't exist. Another Target with `@app` does warn.
 - [ ] When a Target excludes everything that `@app` brings in, it gives the warning of spec 0013 for `@app`.
 
 Problems:

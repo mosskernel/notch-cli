@@ -2,7 +2,7 @@
 
 - **Spec:** [0016](../specs/0016-shared-inputs.md)
 - **Branch:** `feat/shared-inputs`
-- **Status:** Draft
+- **Status:** Approved
 
 ## Tree
 
@@ -17,20 +17,6 @@ core ─┬─► A. Project file problems ──────┐
 ```
 
 F needs E because its tests run on what `findInputFiles` really finds; there is no fake for it.
-
-## Open question
-
-The spec has two rules that meet: whether an entry of Shared Inputs matches "is decided by its own list", but
-a folder that an including list excludes "isn't read". So when a Target excludes a folder in which such an entry
-could match, notch can't know whether it does. Task E follows this reading, which **the user has to agree to
-before it goes into the spec's Decisions**, since it makes an exception to "every Target that reaches the entry
-has no Fingerprint":
-
-> An entry of Shared Inputs that could match in a folder that exists, but that is left unread because of an
-> including list or the Target's Outputs, counts as matching. The same holds for a file excluded that way that
-> can't be looked at.
-
-- [ ] Agreed, and added to the spec
 
 ## Core contract
 
@@ -132,7 +118,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
 
 ### E. The files of a list with Shared Inputs are found
 
-- **Needs:** core, and the open question answered
+- **Needs:** core
 - **Owns:** `src/notch/input_files.cc`, `tests/input_files_test.cc`
 - **Brief:** Implement "Which files it stands for" in `findInputFiles`. The lists form a graph without cycles, with the
   Target's own list on top. Follow each list **once**, not once for each way to it: with layers of libraries, the number of
@@ -140,8 +126,9 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
   1. Collect the reached lists and who includes whom. For each, parse its own `!` entries from its own root. For the
      Target's list, add its Outputs.
   2. Follow the entries of a list from its own root. Leave out what its own exclusions match. A folder that they don't
-     exclude, but that every way up to the Target does, isn't opened. If it exists, it becomes a stand-in: it makes
-     the entry match, but is no file. The same goes for a file excluded that way that can't be looked at.
+     exclude, but that every way up to the Target does, isn't looked at, not even to see whether it exists. It becomes a
+     stand-in: it makes the entry match, but is no file. The same goes for a file excluded that way. For a part with `*`, that
+     holds for the names that listing its folder gives; a part without `*` gives its own name.
   3. What a list stands for is what its paths found, plus what its `@` entries stand for, minus what its own exclusions
      match. The result of the Target's list, without stand-ins, is the result.
   4. An entry without `!`, also an `@` entry, is unmatched when nothing of what it found is left after the
@@ -154,7 +141,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
   - Unmatched entries come in the order of the Decisions, each once. After something unreadable, `files` and `unmatched` are empty.
   - Test every criterion under "Other Projects" that is about files, the diamond with an exclusion on one side,
     adding back a file, `./@file` and `!./@file`, folders that can't be read (excluded by the Shared Inputs, only by the
-    Target, and by one of two ways, which does read it), and about 20 stacked diamonds, which must finish at once. All
+    Target, and by one of two ways, which does read it), an excluded folder without a match in it and one that doesn't exist, and about 20 stacked diamonds, which must finish at once. All
     existing tests keep passing: without `@`, nothing changes.
 - **Verify:** `notch run test -- -R InputFilesTest`
 - [ ] Done
@@ -167,7 +154,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
   Project and entry in the life of the `UpToDateCheck`. One without goes to `writeUnmatchedInput`, for every Target. A Target
   has no Fingerprint in both cases, also when the line was already written for another one.
   - Test in `up_to_date_check_test.cc`: two Targets with the same unmatched shared entry; a Target that excludes all that
-    a shared entry finds; one that excludes all of `@app`, which gives the warning of spec 0013 with `@app`.
+    a shared entry finds, or the folder that an entry without a match leads to, which can be up to date; one that excludes all of `@app`, which gives the warning of spec 0013 with `@app`.
   - Test in `fingerprint_test.cc`: moving entries, with and without `!`, from a Target to its Project gives the same
     Fingerprint, and a changed file of an included Project gives another.
 - **Verify:** `notch run test -- -R 'UpToDateCheckTest|Fingerprint'`
