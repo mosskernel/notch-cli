@@ -68,7 +68,7 @@ for each task.
   - In `workspace_printer_test.cc`, test the aligned columns of the spec's example. The printer itself needs no change; if the
     test shows that it does, report that.
 - **Verify:** `notch run test -- -R 'WorkspaceLoaderTest|WorkspacePrinter'`
-- [ ] Done
+- [x] Done
 
 ### B. A private Project can't be versioned directly
 
@@ -86,7 +86,7 @@ for each task.
   - `--all` with a private Member next to a versioned one can still fail on a shared Tag pattern until C is there. Leave
     that to C and integration.
 - **Verify:** `notch run test -- -R 'TargetSelection|WorkspaceCommandTest'`
-- [ ] Done
+- [x] Done
 
 ### C. A Workspace run passes over private Members
 
@@ -103,7 +103,7 @@ for each task.
     private Members, as text, as JSON and without git on the `PATH`.
   - Test in `chosen_versions_test.cc`: a private Project with `uses.api = "1"` gives the warning when `api` goes to 2.0.0.
 - **Verify:** `notch run test -- -R 'WorkspaceVersionTest|WorkspaceVersionJsonTest|ChosenVersionsTest'`
-- [ ] Done
+- [x] Done
 
 ### D. The README explains private Projects
 
@@ -115,7 +115,7 @@ for each task.
   package whose changes should do that needs a version and an entry in their `bundles`. Say that it can have `uses`, but no `tag` or
   `bundles`, and that no project can name it in `bundles` or `uses`. Link spec 0017.
 - **Verify:** read against the spec; every TOML example is valid by its rules.
-- [ ] Done
+- [x] Done
 
 ## Integration
 
