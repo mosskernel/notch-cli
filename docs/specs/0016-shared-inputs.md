@@ -1,6 +1,6 @@
 # 0016. Shared Inputs
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2026-12-30
 
 ## Problem
