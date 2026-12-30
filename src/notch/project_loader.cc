@@ -192,9 +192,23 @@ std::map<std::string, std::string> readEnv(const toml::node &env, Problems &prob
     return variables;
 }
 
+// What an entry of inputs that names this Project itself means.
+struct OwnProjectEntry {
+    std::string text;                    // the entry: "@" and the Project's name, or only "@" when the file doesn't give one
+    std::optional<std::string> problem;  // what is wrong with it in this list, or std::nullopt when it is allowed
+};
+
 // Returns the first problem with entry, one of the inputs of a Target or a Project, or
-// std::nullopt when there is none.
-std::optional<std::string> inputProblem(const std::string &entry) {
+// std::nullopt when there is none. Doesn't check whether another Project exists.
+std::optional<std::string> inputProblem(const std::string &entry, const OwnProjectEntry &own) {
+    if (entry.starts_with('@')) {
+        if (!isValidProjectName(std::string_view(entry).substr(1))) return "invalid input '" + entry + "': expected @<project>, or './@...' for a path";
+
+        // The name is valid, so entry never equals that of a nameless Project.
+        return entry == own.text ? own.problem : std::nullopt;
+    }
+    if (entry.starts_with("!@")) return "invalid input '" + entry + "': '!' cannot exclude a project, write '!./@...' for a path";
+
     const std::string_view pattern = std::string_view(entry).substr(entry.starts_with('!') ? 1 : 0);
     if (!isValidEntryPath(pattern)) return "invalid input '" + entry + "': expected a relative path or pattern, with '..' only at the start";
     if (!hasOnlyWholeDoubleStars(pattern)) return "invalid input '" + entry + "': '**' must be a whole folder name";
@@ -250,8 +264,9 @@ std::vector<PathEntry> readEntries(const toml::node &list, const std::string &ke
 
 // Reads the inputs of a Target or a Project. Reports what readEntries does, and a list
 // that is empty or only excludes.
-std::vector<PathEntry> readInputs(const toml::node &inputs, Problems &problems) {
-    std::vector<PathEntry> entries = readEntries(inputs, "inputs", inputProblem, problems);
+std::vector<PathEntry> readInputs(const toml::node &inputs, const OwnProjectEntry &own, Problems &problems) {
+    const auto problem_of = [&own](const std::string &entry) { return inputProblem(entry, own); };
+    std::vector<PathEntry> entries = readEntries(inputs, "inputs", problem_of, problems);
     if (!isArrayOfStrings(inputs)) return entries;
 
     if (entries.empty()) {
@@ -307,15 +322,17 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
     project.bundles = readRelationships(*table, RelationshipKind::kBundles, project.name, problems);
     project.uses = readRelationships(*table, RelationshipKind::kUses, project.name, problems);
     if (const toml::node *inputs = table->get("inputs")) {
-        project.inputs = readInputs(*inputs, problems);
+        const OwnProjectEntry own{"@" + project.name, "project '" + project.name + "' cannot include its own inputs"};
+        project.inputs = readInputs(*inputs, own, problems);
     }
 }
 
 // Reads the inputs, inputs_env and outputs in table into target, a Target of the
-// Project at root. table_name is the header of table, such as "[targets.build]".
-void readInputsAndOutputs(const toml::table &table, const std::string &table_name, const std::filesystem::path &root, Target &target, Problems &problems) {
+// Project at root. table_name is the header of table, such as "[targets.build]", and own
+// is the entry of inputs that names the Project.
+void readInputsAndOutputs(const toml::table &table, const std::string &table_name, const std::filesystem::path &root, const OwnProjectEntry &own, Target &target, Problems &problems) {
     if (const toml::node *inputs = table.get("inputs")) {
-        target.inputs = readInputs(*inputs, problems);
+        target.inputs = readInputs(*inputs, own, problems);
     }
 
     const auto inputs_env = table.find("inputs_env");
@@ -528,6 +545,12 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
         return;
     }
 
+    // The key counts, not project.inputs: that is also empty when the value is wrong.
+    OwnProjectEntry own{"@" + project.name, std::nullopt};
+    if (!document["project"]["inputs"]) {
+        own.problem = "inputs names project '" + project.name + "', which has no inputs";
+    }
+
     std::set<std::string> declared;
     for (const auto &[key, value] : *targets) {
         declared.emplace(key.str());
@@ -569,7 +592,7 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
         if (const toml::node *env = table->get("env")) {
             target.env = readEnv(*env, problems);
         }
-        readInputsAndOutputs(*table, table_name, project.root, target, problems);
+        readInputsAndOutputs(*table, table_name, project.root, own, target, problems);
         readService(*table, table_name, target, problems);
 
         if (const toml::node *depends_on = table->get("depends_on")) {
