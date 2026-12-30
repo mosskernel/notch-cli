@@ -29,10 +29,12 @@ struct TargetReference {
     int column = 0;
 };
 
-// One entry of a Target's inputs or outputs. line and column are its position in the
-// Project file, counted as in Diagnostic; both are 0 when it wasn't loaded from a file.
+// One entry of a Target's inputs or outputs, or of a Project's inputs. line and column are
+// its position in the Project file, counted as in Diagnostic; both are 0 when it wasn't
+// loaded from a file. An entry of inputs can name a Project instead of a path: ask
+// namedProject.
 struct PathEntry {
-    std::string text;  // as written, in UTF-8, with the '!' of an entry of inputs that excludes
+    std::string text;  // as written, in UTF-8, with the '!' of an entry of inputs that excludes, or its '@'
     int line = 0;
     int column = 0;
 };
@@ -55,7 +57,7 @@ struct Target {
     std::map<std::string, std::string> env;      // empty when absent
     std::vector<TargetReference> depends_on;     // in file order; see loadProject for what is checked
     std::vector<TargetReference> parallel = {};  // the same; empty for a Target with Steps
-    std::vector<PathEntry> inputs = {};          // the files it reads, as paths and patterns, in file order; empty when absent
+    std::vector<PathEntry> inputs = {};          // the files it reads, as paths, patterns and "@<project>", in file order; empty when absent
     std::vector<std::string> inputs_env = {};    // names of variables in notch's environment, in file order; empty when absent
     std::vector<PathEntry> outputs = {};         // the files and folders it makes, as paths, in file order; empty when absent
     std::string ready = {};                      // the ready check, one Shell command, not blank; empty when it isn't a Service
@@ -99,7 +101,24 @@ struct Project {
     // Version it works with, such as "2". Sorted by name, names unique; empty when
     // project.uses is absent or empty. See loadProject for what is checked.
     std::vector<Relationship> uses;
+
+    // The Shared Inputs (spec 0016), in file order, with the same kinds of entries as
+    // Target::inputs. Paths are relative to root, whichever list includes them. They do
+    // nothing for a Target that doesn't reach them through an "@<project>" entry. Empty
+    // exactly when project.inputs is absent, in a Project that loadProject returned.
+    std::vector<PathEntry> inputs;
 };
+
+// Returns the name of the Project whose Shared Inputs input stands for, which is what
+// follows its '@', or an empty view when input is a path or pattern, or excludes one.
+// input is an entry of the inputs of a Target or a Project, never one of outputs, where
+// an '@' has no meaning. So "@core" gives "core", and "./@core", "!./@core" and "src/@core"
+// give nothing. Looks only at the text: for an entry that loadProject has accepted, the
+// name is a valid Project name, but that Project may be the entry's own or not exist.
+//
+// The view points into input.text, so it is valid as long as that isn't changed or
+// destroyed. Don't pass a temporary.
+std::string_view namedProject(const PathEntry &input);
 
 // One problem in a Project file or a Workspace file. line and column count from 1; both are 0
 // when the problem has no position in the file. file is empty when the
@@ -145,7 +164,7 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
 // breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007,
-// 0008, 0009, 0011, 0013 or 0014.
+// 0008, 0009, 0011, 0013, 0014 or 0016.
 //
 // The problems with project.bundles and project.uses, which may be regular
 // tables, inline tables or dotted keys, are:
@@ -182,16 +201,24 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // "[targets.<name>] is missing required key 'command'" is only for a Target with
 // neither key. A Dependency may be a Parallel Target.
 //
-// The problems with the inputs, inputs_env and outputs of a Target are:
+// The problems with the inputs, inputs_env and outputs of a Target, and with the inputs
+// of [project], for which everything about inputs here holds too, are:
 // - "<key> must be an array of strings", at the value;
 // - "inputs must not be empty", at the value; the other two may be empty;
 // - "inputs needs an entry without '!'", at the value, when inputs has entries and all
 //   of them start with '!'; this comes on top of the problems of the entries;
 // - at an entry of inputs, the first of these that applies: "inputs lists '<entry>'
-//   more than once"; "invalid input '<entry>': expected a relative path or pattern,
-//   with '..' only at the start", when what follows its '!', if any, is empty, is
-//   absolute, or has ".." after another part than "." or ".."; and "invalid input
-//   '<entry>': '**' must be a whole folder name", when a part holds "**" and more;
+//   more than once"; "invalid input '<entry>': expected @<project>, or './@...' for a
+//   path", when it starts with '@' and the rest isn't exactly a valid Project name;
+//   "invalid input '<entry>': '!' cannot exclude a project, write '!./@...' for a path",
+//   when it starts with "!@", whatever follows; "project '<name>' cannot include its own
+//   inputs", for an entry of [project] that names this Project; "inputs names project
+//   '<name>', which has no inputs", for an entry of a Target that names this Project, when
+//   [project] has no inputs key, whatever its value would be; "invalid input '<entry>':
+//   expected a relative path or pattern, with '..' only at the start", when what follows
+//   its '!', if any, is empty, is absolute, or has ".." after another part than "." or
+//   ".."; and "invalid input '<entry>': '**' must be a whole folder name", when a part
+//   holds "**" and more;
 // - at an entry of outputs, the first of these that applies: "outputs lists '<entry>'
 //   more than once"; "invalid output '<entry>': expected a relative path without '*',
 //   with '..' only at the start", when it is empty, is absolute, holds '*', or has ".."
@@ -223,7 +250,9 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 //
 // For inputs, inputs_env and outputs, two entries are the same when their texts are, so
 // "src" and "src/" may both be there. "Absolute" and the separators are as for cwd. A '!'
-// in outputs is part of the name.
+// or '@' in outputs is part of the name. The two problems about an entry that names this
+// Project are skipped when the file gives no name. An entry that names another Project is
+// no problem here, whether or not that Project exists.
 //
 // A cycle, "dependency cycle: a -> b -> a", runs over the entries of depends_on
 // and parallel that name another, existing Target of this Project. It is at the
@@ -240,8 +269,11 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // whether that Target is a Parallel Target, and entries that have to finish
 // first, and cycles, by way of another Project.
 //
-// Every entry of a Target's inputs and outputs is valid as above, and at least one
-// entry of a non-empty inputs doesn't exclude. A Target with a non-empty inputs_env has
+// Every entry of a Target's inputs and outputs and of the Project's inputs is valid as
+// above, and at least one entry of a non-empty inputs doesn't exclude; that can be an entry
+// that names a Project. When a Target's inputs name this Project, its own inputs aren't
+// empty, and those never name this Project. For loadWorkspace to check are: whether another
+// Project that inputs name exists and has inputs, and cycles of them. A Target with a non-empty inputs_env has
 // inputs. Whether an entry that starts with ".." stays inside the Workspace is not
 // checked here, but by findOutsideEntries before a run.
 //

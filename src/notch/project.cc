@@ -55,4 +55,10 @@ const Project *projectNamed(std::span<const Project> projects, std::string_view 
     return &*found;
 }
 
+std::string_view namedProject(const PathEntry &input) {
+    if (!input.text.starts_with('@')) return {};
+
+    return std::string_view(input.text).substr(1);
+}
+
 }  // namespace notch

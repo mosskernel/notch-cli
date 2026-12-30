@@ -210,6 +210,8 @@ Paths are relative to the folder of `notch.toml`:
 | `src/**/*.ts`         | every `.ts` file in `src`, at any depth                             |
 | `!src/generated`      | leaves these files out, wherever it is in the list                  |
 | `../../tsconfig.json` | a file outside the project, but inside its [workspace](#workspaces) |
+| `@core`               | the [shared inputs](#sharing-inputs) of the project `core`          |
+| `./@types/**`         | a path that starts with `@`; `!./@types` leaves it out              |
 
 An entry that matches no file gives a warning, and the target then always runs.
 
@@ -237,6 +239,63 @@ Two things make a target run although its own inputs are the same:
 notch keeps what it needs to compare in `.notch/`, next to `notch.toml`. Git ignores that
 folder without any setup, and you can always delete it: every target then runs once.
 [Spec 0013](docs/specs/0013-up-to-date-targets.md) has the exact rules.
+
+### Sharing inputs
+
+Targets of one project mostly read the same files. List those once, as `inputs` in `[project]`,
+and include them in a target with `@` and the name of the project. In `libs/contracts/notch.toml`:
+
+```toml
+[project]
+name = "contracts"
+version = "1.0.2"
+inputs = ["**", "!node_modules", "../../package-lock.json", "../../tsconfig.base.json"]
+
+[targets.test]
+command = "npx jest"
+inputs = ["@contracts"]
+```
+
+Another project can include that list too. In `apps/server/notch.toml`, for a project that uses
+the code of `contracts`:
+
+```toml
+[project]
+name = "server"
+version = "1.0.2"
+inputs = ["**", "!node_modules", "@contracts", "!../../libs/**/*.spec.ts"]
+
+[targets.build]
+command = "node esbuild.config.cjs"
+inputs = ["@server", "!**/*.spec.ts"]
+outputs = ["../../dist/apps/server"]
+
+[targets.test]
+command = "npx jest"
+inputs = ["@server"]
+
+[targets.serve]
+command = "node ../../dist/apps/server/server.js"
+depends_on = ["build"]
+```
+
+A changed source file of `contracts` now makes `build` and `test` of `server` run. A changed test
+of `server` makes only its `test` run, and a changed test of `contracts` makes neither run.
+
+- **Only targets that ask use the list.** `serve` has no `inputs`, so it always runs.
+- **Entries are relative to the project that lists them**, also those with `!`. In `server`,
+  `!**/*.spec.ts` leaves out only the tests of `server` itself. To leave out those of `contracts`
+  too, it needs `!../../libs/**/*.spec.ts`.
+- **An entry with `!` counts only for the list it is in**, and for what `@` brings into that list.
+  The tests of `contracts` still count for its own `test`, and a target can add back a file that
+  the shared inputs leave out.
+- **Outputs of other targets count as inputs.** With `**` in the list, leave them out, such as
+  with `"!dist"`. Only a target's own `outputs` are left out by themselves.
+- **`@contracts` stands only for files.** To run a target of `contracts` first, add it to `depends_on`.
+
+Including another project needs a [workspace](#workspaces) that has both as members. A project that
+includes only its own list works without one, unless an entry starts with `..`.
+[Spec 0016](docs/specs/0016-shared-inputs.md) has the exact rules.
 
 ## Workspaces
 

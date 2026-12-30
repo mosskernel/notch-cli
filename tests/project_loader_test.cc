@@ -1453,6 +1453,155 @@ TEST(ProjectLoaderTest, ChecksTheValuesOfInputsAndOutputsAlsoWithParallel) {
               }));
 }
 
+// Shared Inputs
+
+// kProjectTable with inputs, a TOML value that starts at 4:10, and a Target build whose
+// inputs, which start at 8:10, are target_inputs.
+std::string sharedInputsFile(std::string_view inputs, std::string_view target_inputs = "[\"src\"]") {
+    return std::string(kProjectTable) + "inputs = " + std::string(inputs) + "\n[targets.build]\ncommand = \"x\"\n\ninputs = " + std::string(target_inputs) + "\n";
+}
+
+TEST(ProjectLoaderTest, LoadsSharedInputsAsWrittenWithTheirPositions) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, sharedInputsFile("[\"**\", \"!node_modules\",\n  \"@contracts\"]"));
+
+    EXPECT_EQ(pathLines(project.inputs), (std::vector<std::string>{"4:11: **", "4:17: !node_modules", "5:3: @contracts"}));
+}
+
+TEST(ProjectLoaderTest, AProjectWithoutInputsHasNoSharedInputs) {
+    const TempDir temp;
+
+    EXPECT_TRUE(loadContent(temp, kProjectTable).inputs.empty());
+}
+
+TEST(ProjectLoaderTest, AcceptsSharedInputsThatOnlyNameProjects) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, sharedInputsFile("[\"@core\", \"@2_b-c\"]"));
+
+    EXPECT_EQ(pathLines(project.inputs), (std::vector<std::string>{"4:11: @core", "4:20: @2_b-c"}));
+}
+
+TEST(ProjectLoaderTest, ATargetCanNameItsOwnProjectAndOthersInInputs) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, sharedInputsFile("[\"src\"]", "[\"@notch\", \"@core\"]"));
+
+    EXPECT_EQ(pathLines(project.targets.at("build").inputs), (std::vector<std::string>{"8:11: @notch", "8:21: @core"}));
+}
+
+TEST(ProjectLoaderTest, ATargetCanNameAnotherProjectWhenItsOwnHasNoInputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(pathLines(loadBuild(temp, "inputs = [\"@core\"]\n").inputs), std::vector<std::string>{"7:11: @core"});
+}
+
+TEST(ProjectLoaderTest, AnEntryIsAPathWhenItsAtSignIsNotAtTheStart) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, sharedInputsFile("[\"./@x\", \"!./@x\", \"src/@Core/**\"]", "[\"./@x\", \"!./@x\", \"src/@Core/**\"]"));
+
+    EXPECT_EQ(project.inputs.size(), 3U);
+    EXPECT_EQ(project.targets.at("build").inputs.size(), 3U);
+}
+
+TEST(ProjectLoaderTest, AnAtSignHasNoMeaningInOutputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(pathLines(loadBuild(temp, "outputs = [\"@notch\", \"@Core/x\", \"!@a\"]\n").outputs),
+              (std::vector<std::string>{"7:12: @notch", "7:22: @Core/x", "7:33: !@a"}));
+}
+
+TEST(ProjectLoaderTest, SharedInputsHaveTheSameProblemsAsThoseOfATarget) {
+    const TempDir temp;
+    const std::string bad_path = "': expected a relative path or pattern, with '..' only at the start";
+
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("\"src\"")), std::vector<std::string>{"4:10: inputs must be an array of strings"});
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[]")), std::vector<std::string>{"4:10: inputs must not be empty"});
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"!a\"]")), std::vector<std::string>{"4:10: inputs needs an entry without '!'"});
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"a\", \"a\", \"/b\", \"c**\"]")),
+              (std::vector<std::string>{
+                      "4:16: inputs lists 'a' more than once",
+                      "4:21: invalid input '/b" + bad_path,
+                      "4:27: invalid input 'c**': '**' must be a whole folder name",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsAnAtSignWithoutExactlyAProjectNameAfterIt) {
+    const TempDir temp;
+
+    for (const std::string entry : {"@", "@Core", "@core/src", "@angular/core/**", "@@core", "@-a", "@/..", "@a**"}) {
+        const std::string list = "[\"ok\", \"" + entry + "\"]";
+        const std::string problem = "invalid input '" + entry + "': expected @<project>, or './@...' for a path";
+
+        EXPECT_EQ(problemsIn(temp, sharedInputsFile(list)), std::vector<std::string>{"4:17: " + problem});
+        EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"src\"]", list)), std::vector<std::string>{"8:17: " + problem});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsExcludingAProject) {
+    const TempDir temp;
+
+    for (const std::string entry : {"!@", "!@core", "!@notch", "!@Core/**", "!@a/.."}) {
+        const std::string list = "[\"ok\", \"" + entry + "\"]";
+        const std::string problem = "invalid input '" + entry + "': '!' cannot exclude a project, write '!./@...' for a path";
+
+        EXPECT_EQ(problemsIn(temp, sharedInputsFile(list)), std::vector<std::string>{"4:17: " + problem});
+        EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"src\"]", list)), std::vector<std::string>{"8:17: " + problem});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsSharedInputsThatIncludeTheirOwnProject) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"src\", \"@notch\"]")), std::vector<std::string>{"4:18: project 'notch' cannot include its own inputs"});
+}
+
+TEST(ProjectLoaderTest, SharedInputsMayComeBeforeTheNameOfTheirProject) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, "[project]\ninputs = [\"@notch\"]\nname = \"notch\"\nversion = \"0.1.0\"\n"),
+              std::vector<std::string>{"2:11: project 'notch' cannot include its own inputs"});
+}
+
+TEST(ProjectLoaderTest, RejectsATargetThatNamesItsOwnProjectWithoutInputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = [\"src\", \"@notch\"]\n"), std::vector<std::string>{"7:18: inputs names project 'notch', which has no inputs"});
+}
+
+TEST(ProjectLoaderTest, ATargetMayNameItsOwnProjectWhenThatHasAnInputsKeyWithAProblem) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[]", "[\"@notch\"]")), std::vector<std::string>{"4:10: inputs must not be empty"});
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("1", "[\"@notch\"]")), std::vector<std::string>{"4:10: inputs must be an array of strings"});
+}
+
+TEST(ProjectLoaderTest, ARepeatedEntryThatNamesAProjectIsOnlyReportedAsRepeated) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"@notch\", \"@notch\", \"@\", \"@\", \"!@a\", \"!@a\"]")),
+              (std::vector<std::string>{
+                      "4:11: project 'notch' cannot include its own inputs",
+                      "4:21: inputs lists '@notch' more than once",
+                      "4:31: invalid input '@': expected @<project>, or './@...' for a path",
+                      "4:36: inputs lists '@' more than once",
+                      "4:41: invalid input '!@a': '!' cannot exclude a project, write '!./@...' for a path",
+                      "4:48: inputs lists '!@a' more than once",
+              }));
+}
+
+TEST(ProjectLoaderTest, WithoutAValidProjectNameNoEntryNamesTheOwnProject) {
+    const TempDir temp;
+    const std::string inputs = "inputs = [\"@notch\"]\n";
+    const std::string target = "[targets.build]\ncommand = \"x\"\n" + inputs;
+
+    EXPECT_EQ(problemsIn(temp, "[project]\nversion = \"0.1.0\"\n" + inputs + target), std::vector<std::string>{"1:1: [project] is missing required key 'name'"});
+    EXPECT_EQ(problemsIn(temp, "[project]\nversion = \"0.1.0\"\n" + target), std::vector<std::string>{"1:1: [project] is missing required key 'name'"});
+    EXPECT_EQ(problemsIn(temp, target), std::vector<std::string>{"0:0: missing required table [project]"});
+}
+
 // Services
 
 TEST(ProjectLoaderTest, LoadsAServiceWithTheDefaultTimeLimit) {

@@ -294,14 +294,20 @@ bool isParallelTarget(const QualifiedName &name, std::span<const Project> projec
     return !projectNamed(projects, name.project)->targets.at(name.target).parallel.empty();
 }
 
+// What the Target of dependency does with what it names, for an error message.
+std::string relationOf(const OutsideDependency &dependency) {
+    if (dependency.kind == EntryKind::kInputs) return "takes the inputs of project '" + dependency.dependency.project + "'";
+
+    const std::string entry = "'" + formatQualifiedName(dependency.dependency) + "'";
+    return dependency.kind == EntryKind::kParallel ? "runs " + entry + " in parallel" : "depends on " + entry;
+}
+
 // Loads the Workspace that dependency of project, the current one, needs. On
 // failure, prints why to err and returns std::nullopt.
 std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, const Project &project, std::ostream &err) {
     const std::optional<std::filesystem::path> file = findWorkspaceFile(project.root);
     if (!file) {
-        const std::string entry = "'" + formatQualifiedName(dependency.dependency) + "'";
-        const std::string relation = dependency.kind == EntryKind::kParallel ? "runs " + entry + " in parallel" : "depends on " + entry;
-        err << "notch: target '" << dependency.target.target << "' " << relation << ", but no " << kWorkspaceFileName
+        err << "notch: target '" << dependency.target.target << "' " << relationOf(dependency) << ", but no " << kWorkspaceFileName
             << " was found in " << project.root.string() << " or its parents\n";
         return std::nullopt;
     }

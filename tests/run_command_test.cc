@@ -62,6 +62,19 @@ std::vector<std::string> linesOf(const std::string &text) {
     return lines;
 }
 
+// The names of the marker files (*.txt) that Targets left in root, sorted.
+std::vector<std::string> markersIn(const std::filesystem::path &root) {
+    std::vector<std::string> markers;
+    for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(root)) {
+        if (entry.path().extension() == ".txt") {
+            markers.push_back(entry.path().filename().string());
+        }
+    }
+    std::ranges::sort(markers);
+
+    return markers;
+}
+
 // Arguments
 
 TEST(RunCommandTest, NoTargetNamesIsAUsageErrorEvenWithoutAProjectFile) {
@@ -565,6 +578,114 @@ TEST(RunCommandTest, ProjectWithAnOutsideEntryNeedsNoWorkspaceFile) {
     EXPECT_EQ(result.err, "");
 }
 
+// Inputs of other Projects
+
+// A Project whose Shared Inputs include those of core. build reaches core through them,
+// direct names it itself, and test depends on build. lint and plain reach no other
+// Project. Every Target leaves its own marker file, which is none of its Inputs.
+constexpr std::string_view kSharedInputsFile =
+        "[project]\nname = \"app\"\nversion = \"1.0.0\"\ninputs = [\"notch.toml\", \"@core\"]\n"
+        "[targets.build]\ncommand = \"echo ran > build.txt\"\ninputs = [\"@app\"]\n"
+        "[targets.direct]\ncommand = \"echo ran > direct.txt\"\ninputs = [\"@core\"]\n"
+        "[targets.test]\ncommand = \"echo ran > test.txt\"\ndepends_on = [\"build\"]\n"
+        "[targets.lint]\ncommand = \"echo ran > lint.txt\"\ninputs = [\"notch.toml\"]\n"
+        "[targets.plain]\ncommand = \"echo ran > plain.txt\"\n";
+
+// The Project core, with Shared Inputs and a Target that leaves a marker file.
+constexpr std::string_view kCoreFile =
+        "[project]\nname = \"core\"\nversion = \"1.0.0\"\ninputs = [\"notch.toml\"]\n"
+        "[targets.build]\ncommand = \"echo ran > build.txt\"\n";
+
+TEST(RunCommandTest, InputsOfAnotherProjectWithoutAWorkspaceFileRunNothing) {
+    struct TestCase {
+        std::vector<std::string_view> command_line;
+        std::string_view target;
+    };
+    const std::vector<TestCase> test_cases = {
+            {{"run", "plain", "build"}, "build"},
+            {{"run", "plain", "direct"}, "direct"},
+            {{"run", "plain", "test"}, "build"},
+            {{"run", "--force", "-j", "2", "plain", "build"}, "build"},
+    };
+
+    for (const TestCase &test_case : test_cases) {
+        const TempDir dir;
+        dir.write("notch.toml", kSharedInputsFile);
+        const ScopedCurrentPath current(dir.path());
+
+        const Result result = runNotch(test_case.command_line);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err, "notch: target '" + std::string(test_case.target) +
+                                      "' takes the inputs of project 'core', but no notch-workspace.toml was found in " +
+                                      dir.path().string() + " or its parents\n");
+        EXPECT_EQ(markersIn(dir.path()), std::vector<std::string>{}) << ::testing::PrintToString(test_case.command_line);
+    }
+}
+
+TEST(RunCommandTest, InputsOfAnotherProjectLoadTheWorkspaceAndQualifyNames) {
+    for (const std::string_view target : {"build", "direct"}) {
+        const TempDir dir;
+        dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"app\", \"core\"]\n");
+        const std::filesystem::path core = dir.write("core/notch.toml", kCoreFile);
+        const std::filesystem::path app = dir.write("app/notch.toml", kSharedInputsFile);
+        const ScopedCurrentPath current(app.parent_path());
+        const std::string name(target);
+
+        const Result result = runNotch({"run", target});
+
+        EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+        EXPECT_NE(result.err.find("> app/" + name + ": echo ran > " + name + ".txt\n"), std::string::npos) << result.err;
+        EXPECT_EQ(markersIn(app.parent_path()), std::vector<std::string>{name + ".txt"});
+        EXPECT_EQ(markersIn(core.parent_path()), std::vector<std::string>{});
+    }
+}
+
+TEST(RunCommandTest, InputsOfAnotherProjectNeedTheCurrentProjectToBeAMember) {
+    const TempDir dir;
+    const std::filesystem::path workspace = dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"core\"]\n");
+    dir.write("core/notch.toml", kCoreFile);
+    const std::filesystem::path app = dir.write("app/notch.toml", kSharedInputsFile);
+    const ScopedCurrentPath current(app.parent_path());
+
+    const Result result = runNotch({"run", "plain", "build"});
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_EQ(result.err, "notch: " + app.string() + " is not a member of " + workspace.string() + "\n");
+    EXPECT_EQ(markersIn(app.parent_path()), std::vector<std::string>{});
+}
+
+TEST(RunCommandTest, InputsOfAnotherProjectBelowABrokenWorkspaceFileRunNothing) {
+    const TempDir dir;
+    const std::filesystem::path workspace = dir.write("notch-workspace.toml", "[broken\n");
+    const std::filesystem::path app = dir.write("app/notch.toml", kSharedInputsFile);
+    const ScopedCurrentPath current(app.parent_path());
+
+    const Result result = runNotch({"run", "plain", "build"});
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_TRUE(result.err.starts_with(workspace.string() + ":1:")) << result.err;
+    EXPECT_EQ(markersIn(app.parent_path()), std::vector<std::string>{});
+}
+
+TEST(RunCommandTest, TargetsThatReachNoOtherProjectNeedNoWorkspaceFile) {
+    for (const bool broken_workspace : {false, true}) {
+        const TempDir dir;
+        if (broken_workspace) {
+            dir.write("notch-workspace.toml", "[broken\n");
+        }
+        const std::filesystem::path app = dir.write("app/notch.toml", kSharedInputsFile);
+        const ScopedCurrentPath current(app.parent_path());
+
+        const Result result = runNotch({"run", "lint", "plain"});
+
+        EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+        EXPECT_EQ(result.err, "> lint: echo ran > lint.txt\n> plain: echo ran > plain.txt\n");
+        EXPECT_EQ(markersIn(app.parent_path()), (std::vector<std::string>{"lint.txt", "plain.txt"}));
+    }
+}
+
 // Services that would keep the run from going on
 
 // A Project with two Services that nothing needs, api and web, a Target that needs the
@@ -580,19 +701,6 @@ constexpr std::string_view kServicesFile =
         "[targets.test]\ncommand = \"echo ran > test.txt\"\n"
         "[targets.outside]\ncommand = \"echo ran > outside.txt\"\ninputs = [\"../shared.txt\"]\n"
         "[targets.dev]\nparallel = [\"api\", \"web\"]\n";
-
-// The names of the marker files that Targets of kServicesFile left in root, sorted.
-std::vector<std::string> markersIn(const std::filesystem::path &root) {
-    std::vector<std::string> markers;
-    for (const std::filesystem::directory_entry &entry : std::filesystem::directory_iterator(root)) {
-        if (entry.path().extension() == ".txt") {
-            markers.push_back(entry.path().filename().string());
-        }
-    }
-    std::ranges::sort(markers);
-
-    return markers;
-}
 
 TEST(RunCommandTest, AServiceThatKeepsLaterTargetsFromStartingIsRefusedAndNothingRuns) {
     struct TestCase {

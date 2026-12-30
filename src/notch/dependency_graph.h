@@ -2,7 +2,8 @@
 #define NOTCH_DEPENDENCY_GRAPH_H_
 
 // Internal to notch_core: cycle detection over any named nodes: Targets and what
-// their depends_on and parallel list, or Projects and the Projects they bundle.
+// their depends_on and parallel list, Projects and the Projects they bundle, or Projects
+// and the Projects whose Shared Inputs they include.
 // Also finds the entries of a Parallel Target that can't run at the same time.
 
 #include <cstddef>
@@ -15,9 +16,10 @@ namespace notch {
 
 // graph maps each name to the names it leads to, in the order to follow them:
 // a Target to the Targets in its depends_on and then those in its parallel, both
-// in file order, or a Project to the Projects it bundles, sorted by name as in
-// Project::bundles. The function treats both the same, so it finds bundle cycles
-// as it finds cycles of Targets; one graph holds only one of the two kinds.
+// in file order; a Project to the Projects it bundles, sorted by name as in
+// Project::bundles; or a Project to the Projects that its inputs name, in file order.
+// The function treats all the same, so it finds cycles of Projects as it finds
+// cycles of Targets; one graph holds only one of the three kinds.
 //
 // Callers pass only edges that lead to a name that is a key of graph, and no
 // self-edges. Returns at most one cycle per name t: the one that starts and

@@ -73,6 +73,11 @@ TEST(StepReportTest, AnInputWithoutAMatchIsNamedAsWritten) {
               "notch: warning: input './src/**/*.ts' of target 'build' matches no file, so it always runs\n");
 }
 
+TEST(StepReportTest, ASharedInputWithoutAMatchIsNamedAsWrittenWithItsProject) {
+    EXPECT_EQ(linesOf([](std::ostream &log) { writeUnmatchedSharedInput(log, "contracts", "./src/**/*.ts"); }),
+              "notch: warning: input './src/**/*.ts' of project 'contracts' matches no file, so targets that use it always run\n");
+}
+
 TEST(StepReportTest, AnUnreadableInputIsNamedWithTheReason) {
     EXPECT_EQ(linesOf([](std::ostream &log) { writeUnreadableInput(log, "api/build", "../secret", "Permission denied"); }),
               "notch: warning: cannot read input '../secret' of target 'api/build': Permission denied\n");

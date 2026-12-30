@@ -36,12 +36,17 @@ struct DependencyFingerprint {
 // fingerprint is set, unmatched isn't empty, or unreadable is set.
 struct FingerprintResult {
     std::optional<Fingerprint> fingerprint;
-    std::vector<std::string> unmatched;         // as in InputFiles
+    std::vector<UnmatchedInput> unmatched;      // as in InputFiles
     std::optional<UnreadableInput> unreadable;  // as in InputFiles, or the first Input by name whose contents can't be read
 };
 
 // Works out the Fingerprint of target from what is on disk and in notch's environment
 // now, over exactly what spec 0013 lists under "Fingerprint".
+//
+// projects is where the Projects that the inputs of target reach are looked up, and is as
+// for findInputFiles. The Fingerprint covers the files found, with their paths relative to
+// root, and not how they were found: moving entries from target to the Shared Inputs that it
+// includes gives the same one, as long as the files stay the same.
 //
 // target has inputs and Steps. args are the Target arguments it runs with, empty for a
 // Target that doesn't get them. shell is the kind of Shell that runs its Steps.
@@ -52,8 +57,8 @@ struct FingerprintResult {
 // Finds the Inputs with findInputFiles. When that gives unmatched or unreadable, passes it
 // on without reading any contents. An Input that is gone by the time it is read counts as
 // unreadable.
-FingerprintResult fingerprintOf(const std::filesystem::path &root, const Target &target, std::span<const std::string> args,
-                                ShellKind shell, std::span<const DependencyFingerprint> dependencies);
+FingerprintResult fingerprintOf(std::span<const Project> projects, const std::filesystem::path &root, const Target &target,
+                                std::span<const std::string> args, ShellKind shell, std::span<const DependencyFingerprint> dependencies);
 
 // A stored Fingerprint that couldn't be written or removed.
 struct StoreProblem {

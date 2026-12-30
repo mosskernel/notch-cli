@@ -22,7 +22,7 @@ namespace notch {
 struct CheckedTarget {
     QualifiedName name;
     std::string shown_name;                   // how every line names it: plain or qualified
-    const Project *project;                   // the Target's own Project; not null
+    const Project *project;                   // the Target's own Project, one of the projects of the UpToDateCheck; not null
     const Target *target;                     // the one in project->targets, which begin and finish get; not null, has Steps
     std::span<const std::string> args;        // Target arguments; empty for a Target that doesn't get them
     std::vector<QualifiedName> dependencies;  // what ownDependencies in runner.h gives for it
@@ -32,12 +32,16 @@ struct CheckedTarget {
 // Fingerprints of Dependencies that ran earlier.
 class UpToDateCheck : public TargetCheck {
 public:
+    // projects are those of the run, which outlive this object. Every Project that the
+    // inputs of targets reach is in it, and their Shared Inputs form no cycle, as for
+    // findInputFiles.
+    //
     // targets holds every Target with Steps in the Run order, each once, in any order, and
     // may be empty. With force, no Target is up to date, but Fingerprints are still
     // stored. shell is the kind of Shell that runs the Steps. The up-to-date lines and
     // the warnings of step_report.h go to log, which must outlive this object. Reads and
     // changes nothing on disk yet.
-    UpToDateCheck(std::vector<CheckedTarget> targets, bool force, ShellKind shell, std::ostream &log);
+    UpToDateCheck(std::span<const Project> projects, std::vector<CheckedTarget> targets, bool force, ShellKind shell, std::ostream &log);
 
     UpToDateCheck(const UpToDateCheck &) = delete;
     UpToDateCheck &operator=(const UpToDateCheck &) = delete;
@@ -47,8 +51,13 @@ public:
     // Works out the Fingerprint of target, which must be in targets. It has none when it
     // has no inputs, or when one of its dependencies has none in this run: because that
     // one has none itself, failed, hasn't had its turn, or lost it as below. Its Inputs
-    // aren't looked at then. It has none either when fingerprintOf says so, which writes a warning for
-    // each unmatched entry, or the one for what is unreadable.
+    // aren't looked at then. It has none either when fingerprintOf says so, which writes the
+    // warning for what is unreadable, or one for each unmatched entry, in their order:
+    // - for an entry of the Target's own list, writeUnmatchedInput, for every Target that has
+    //   one;
+    // - for an entry of Shared Inputs, writeUnmatchedSharedInput, at most once for each
+    //   Project and entry in the life of this object. Another Target that reaches the entry
+    //   and for which it is unmatched has no Fingerprint either, without a line.
     //
     // Returns kUpToDate, after the up-to-date line, when target has a Fingerprint,
     // isUpToDate holds for it and there is no force. Changes nothing on disk then.

@@ -328,7 +328,7 @@ int runTargets(std::span<const Project> projects, std::span<const QualifiedName>
         addCheckedTargets(projects, stage, stage_args, style, checked);
     }
 
-    UpToDateCheck check(std::move(checked), options.force, shell.kind, log);
+    UpToDateCheck check(projects, std::move(checked), options.force, shell.kind, log);
     if (options.jobs || !services.empty()) {
         return runTogether(stages, options.jobs.value_or(1), options.keep_going, check, shell, out, log);
     }
