@@ -144,31 +144,31 @@ Readings made while planning, where the text above leaves room:
 
 Project file:
 
-- [ ] `version = "private"` loads. `""`, `"Private"`, `"private "` and `"1.2"` give the invalid version message. A
+- [x] `version = "private"` loads. `""`, `"Private"`, `"private "` and `"1.2"` give the invalid version message. A
       missing `version` is still an error.
-- [ ] Each problem in the two tables gives its message at its position and exit 3, and several are all reported.
-- [ ] `contracts = "private"` in `bundles` gives the invalid version message of spec 0009.
-- [ ] A private Project with `uses`, `inputs` and Targets loads. `notch run` runs its Targets, also as a Dependency of
+- [x] Each problem in the two tables gives its message at its position and exit 3, and several are all reported.
+- [x] `contracts = "private"` in `bundles` gives the invalid version message of spec 0009.
+- [x] A private Project with `uses`, `inputs` and Targets loads. `notch run` runs its Targets, also as a Dependency of
       another Project and with `--all`, and another Project can include its Shared Inputs.
-- [ ] `notch project` and `notch workspace` print `private` as above, with aligned columns.
+- [x] `notch project` and `notch workspace` print `private` as above, with aligned columns.
 
 Versioning:
 
-- [ ] `notch version` in a private Project, and `notch version contracts`, give their message and exit 3 and 2, also
+- [x] `notch version` in a private Project, and `notch version contracts`, give their message and exit 3 and 2, also
       with `--json`, `--dry-run` and `--release`, with an empty stdout.
-- [ ] `notch version` in a private Project gives its message outside a git repository and below a broken Workspace
+- [x] `notch version` in a private Project gives its message outside a git repository and below a broken Workspace
       file too.
-- [ ] `notch version api contracts` versions neither. With an unknown name as well, both are reported.
-- [ ] `notch version --all` with two private Projects and one versioned one with the default Tag pattern, in one
+- [x] `notch version api contracts` versions neither. With an unknown name as well, both are reported.
+- [x] `notch version --all` with two private Projects and one versioned one with the default Tag pattern, in one
       repository, versions that one and says nothing about the others. No file of a private Project changes.
-- [ ] `notch version --all` works when a private Member is in no git repository.
-- [ ] A `feat` that only changes private `contracts` gives no Project a Bump, also when `contracts` is in the folder of
+- [x] `notch version --all` works when a private Member is in no git repository.
+- [x] A `feat` that only changes private `contracts` gives no Project a Bump, also when `contracts` is in the folder of
       `api`, and `--all` exits 4. A `feat` that changes both raises `api`.
-- [ ] `--all` with only private Members gives its message and exits 4, and `{"projects":[]}` with `--json`.
-- [ ] `e2e`, private, with `uses.api = "1"`, gives the warning of spec 0009 when `api` goes to 2.0.0.
+- [x] `--all` with only private Members gives its message and exits 4, and `{"projects":[]}` with `--json`.
+- [x] `e2e`, private, with `uses.api = "1"`, gives the warning of spec 0009 when `api` goes to 2.0.0.
 
 Existing behaviour and documentation:
 
-- [ ] Without `private` in any Project file, every acceptance criterion of specs 0008, 0009 and 0010 still holds,
+- [x] Without `private` in any Project file, every acceptance criterion of specs 0008, 0009 and 0010 still holds,
       apart from the longer message for an invalid `project.version`.
-- [ ] The README explains private Projects, and that their changes don't release the Projects that ship them.
+- [x] The README explains private Projects, and that their changes don't release the Projects that ship them.
