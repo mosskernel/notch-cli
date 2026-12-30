@@ -1,3 +1,28 @@
+## 0.3.0 (2026-12-30)
+
+### Features
+
+- let targets depend on running services (#18) (7cc1ca2)
+- don't run targets again while their declared inputs are unchanged (#17) (1eadab0)
+- run independent targets at the same time with -j and keep going after a failure (#16) (2fe1763)
+- run targets at the same time with parallel (#14) (61d7e43)
+
+### Bug fixes
+
+- name only what was really skipped in the summary (51d3a08)
+
+### Performance
+
+- free finished steps on windows and run tests in parallel (#19) (1d7e2c2)
+
+### Refactoring
+
+- share the matcher for patterns with * (db6c8f1)
+
+### Tests
+
+- share the helpers of the end-to-end tests (ceeb12e)
+
 ## 0.2.0 (2026-12-27)
 
 ### Features
