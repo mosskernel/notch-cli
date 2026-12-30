@@ -2,7 +2,7 @@
 
 - **Spec:** [0017](../specs/0017-private-projects.md)
 - **Branch:** `feat/private-projects`
-- **Status:** Draft
+- **Status:** Approved
 
 ## Tree
 
