@@ -142,7 +142,7 @@ for each task.
 | Specs 0008, 0009 and 0010 still hold | the full suite, where `git diff develop -- tests` changes no existing expectation but the message for an invalid `project.version` |
 | README | read it against the spec, and run its example with `build/debug/notch` in a temporary folder |
 
-- [ ] Done
+- [x] Done
 
 ## Deviations
 
