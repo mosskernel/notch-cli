@@ -2,7 +2,7 @@
 
 - **Spec:** [0016](../specs/0016-shared-inputs.md)
 - **Branch:** `feat/shared-inputs`
-- **Status:** Approved
+- **Status:** In progress
 
 ## Tree
 
