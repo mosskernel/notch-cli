@@ -51,7 +51,7 @@ that, each belongs to its task:
 
 **Verify:** `notch run test lint`: everything compiles without warnings and all existing tests pass.
 
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
