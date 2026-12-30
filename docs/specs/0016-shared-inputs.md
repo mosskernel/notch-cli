@@ -192,6 +192,24 @@ the Target run, as long as the files stay the same.
   that uses them. In return, there is one place to correct.
 - An older notch refuses a Project file with `inputs` in `[project]`, as it does with every unknown key.
 
+Readings made while planning, where the text above leaves room:
+
+- **Problems in the Project file.** As in spec 0013, an entry gives at most one problem. A repeated entry comes
+  first, then the problems of the first table above in its order, then those of an invalid path. A Target that
+  names its own Project gets no problem when `[project]` has an `inputs` key with a wrong value, since
+  that has its own. When the file gives no `name`, notch can't tell which Project is its own.
+- **`@` only means something in `inputs`.** In `outputs` it stays part of the name.
+- **An `@` entry without files** gives its warning whatever the reason, so also when the Shared Inputs it
+  stands for are already empty. For one in Shared Inputs that is the new warning, with `@<project>` as the entry.
+- **Order of the warnings.** Entries are followed in the order of their list, and an `@` entry through the list
+  that it stands for. The warnings of that list come before the one about the `@` entry itself.
+- **A list that is reached in several ways** leaves a folder unread only when every way to it excludes
+  that folder.
+- **Which Project a missing Workspace file is about.** It is the first one that is found missing, with the Target
+  whose `inputs` lead to it. The `depends_on` of a Target come before its `inputs`.
+- **Order of the problems with `..`.** The Projects come in the order in which the run reaches them: that of a Target
+  first, and then those whose Shared Inputs it reaches. Within a Project, they are sorted by position.
+
 ## Acceptance criteria
 
 Shared Inputs in one Project:
