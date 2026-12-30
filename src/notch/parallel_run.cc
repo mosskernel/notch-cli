@@ -591,9 +591,22 @@ private:
         return found;
     }
 
+    // The indexes of the stages without Targets whose turn never came.
+    std::vector<std::size_t> skippedEmptyStages() const {
+        std::vector<std::size_t> found;
+        for (std::size_t index = 0; index < stages_.size(); ++index) {
+            const StageProgress &stage = stages_[index];
+            if (stage.first_target == stage.end_target && !stage.begun) {
+                found.push_back(index);
+            }
+        }
+
+        return found;
+    }
+
     ParallelResult result() const {
         if (cause_ == Cause::kSucceeded) return {kExitOk, {}, interrupted_while_stopping_};
-        if (cause_ == Cause::kNothingLeft) return {kExitTargetFailed, targetsIn(State::kFailed), interrupted_while_stopping_, targetsIn(State::kWaiting)};
+        if (cause_ == Cause::kNothingLeft) return {kExitTargetFailed, targetsIn(State::kFailed), interrupted_while_stopping_, targetsIn(State::kWaiting), skippedEmptyStages()};
         if (cause_ == Cause::kInterrupted) return {kExitInterrupted, {}};
 
         return {kExitTargetFailed, {}, interrupted_while_stopping_};

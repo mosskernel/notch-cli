@@ -265,8 +265,8 @@ Decided while building:
   it lists is needed. Otherwise a list with only Services would keep the run from ending.
 - **A ready check that can't start** fails the Service. With `--keep-going`, the Service then runs on until the end of the
   run, like one that wasn't ready in time.
-- **Known limitation:** with `--keep-going`, the summary names a Parallel Target with nothing left to start as skipped
-  when a Service it depends on crashes after its place came. What runs and the exit code are right.
+- **A Parallel Target with nothing left to start** isn't named as skipped when a Service it depends on crashes after
+  its place came, as for any other Target.
 
 ## Acceptance criteria
 

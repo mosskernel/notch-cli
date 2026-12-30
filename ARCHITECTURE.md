@@ -256,8 +256,9 @@ For `notch run seed`, where `seed` depends on `mail`, which has `ready`:
 7. Once every ordinary Target has ended, `stop` asks the Services to stop, like what other Steps left behind.
    How they end doesn't count.
 
-With `--keep-going`, `runTogether` takes a stage as skipped when all its Targets are in `ParallelResult::skipped`, since
-a Service can also fail after what waited for it began. [Spec 0014](docs/specs/0014-services.md) has the rules.
+With `--keep-going`, `runTogether` takes a stage as skipped when all its Targets are in `ParallelResult::skipped`, or,
+without Targets, when it is in `skipped_empty_stages`, since a Service can also fail after what waited for it had
+its turn. [Spec 0014](docs/specs/0014-services.md) has the rules.
 
 ## Conventions
 

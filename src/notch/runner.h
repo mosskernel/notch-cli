@@ -198,7 +198,6 @@ struct RunOptions {
 // Steps in the Run order, and a stdin without input, also when jobs is 1. What a Step
 // leaves in the background is stopped when the run ends. A Parallel Target with nothing
 // left to run takes no Job, and neither does a stage in which every Target is up to date.
-// Such a Parallel Target is passed to runParallel only when it needs a Service itself.
 //
 // Without options.keep_going, the first failure ends the run: nothing starts after it,
 // and what still runs is stopped.
@@ -207,8 +206,9 @@ struct RunOptions {
 // stage is skipped when something in its waits_for hasn't succeeded, because it failed
 // or was skipped itself; this holds for a Parallel Target with nothing left to run too.
 // In a run that needs a Service, a stage with Targets is skipped exactly when all of them
-// are in ParallelResult::skipped. That includes a Service that wasn't needed any more when
-// its turn came, and leaves out what had begun when a Service that it needs failed.
+// are in ParallelResult::skipped, and one without when it is in skipped_empty_stages. That
+// includes a Service that wasn't needed any more when its turn came, and leaves out what
+// had its turn before a Service that it needs failed.
 // When a Target failed, the run ends with writeSummary of step_report.h, both lists in
 // Run order. The failed Targets are named themselves, also when a Parallel Target
 // listed them. A skipped stage is named by its target alone. A Parallel Target that

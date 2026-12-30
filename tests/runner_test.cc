@@ -1136,6 +1136,37 @@ TEST_F(RunnerTest, KeepGoingDoesNotNameWhatRanBeforeItsServiceCrashedAsSkipped) 
     EXPECT_TRUE(buffer.str().ends_with("\nnotch: failed: 'mail'\nnotch: skipped: 'late'\n")) << buffer.str();
 }
 
+TEST_F(RunnerTest, KeepGoingDoesNotNameAParallelTargetWhoseTurnCameBeforeItsServiceCrashedAsSkipped) {
+    options_.keep_going = true;
+    addTarget("a", {"true"});
+    addService("mail", "touch mail.txt; " + waitFor("seeding.txt") + "; exit 3", "test -f mail.txt");
+    // Both have nothing left to start. The turn of dev comes as soon as mail is ready, and
+    // that of late never does.
+    addParallel("dev", {"a"}, {"mail"});
+    // Ends only after notch noticed that the Service crashed.
+    addTarget("seed", {"touch seeding.txt; " + waitFor("noticed.txt")}, {"mail"});
+    addParallel("late", {"a"}, {"seed", "mail"});
+    addTarget("after_late", {"touch never.txt"}, {"late", "bad"});
+    addTarget("bad", {waitFor("noticed.txt") + "; exit 4"});
+
+    for (const std::optional<std::size_t> jobs : kEveryJobs) {
+        options_.jobs = jobs;
+        for (const std::string file : {"mail.txt", "seeding.txt", "noticed.txt"}) {
+            std::filesystem::remove(root_.path() / file);
+        }
+        WatchedBuffer buffer;
+        buffer.whenShown({"notch: target 'mail' failed: step 1 exited with 3\n"}, [this] { root_.write("noticed.txt", ""); });
+        std::ostream log(&buffer);
+        const std::vector<QualifiedName> named = {{project_.name, "a"}, {project_.name, "dev"}, {project_.name, "after_late"}};
+
+        const int code = runTargets({&project_, 1}, named, {}, options_, NameStyle::kPlain, findShell(), out_, log);
+
+        EXPECT_EQ(code, kExitTargetFailed);
+        EXPECT_FALSE(std::filesystem::exists(root_.path() / "never.txt"));
+        EXPECT_TRUE(buffer.str().ends_with("\nnotch: failed: 'mail', 'bad'\nnotch: skipped: 'late', 'after_late'\n")) << buffer.str();
+    }
+}
+
 TEST_F(RunnerTest, KeepGoingNamesAServiceThatNeverHadToStartAsSkipped) {
     options_.keep_going = true;
     addTarget("build", {"exit 2"});

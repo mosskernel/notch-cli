@@ -5,6 +5,7 @@
 #endif
 
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -479,6 +480,21 @@ TEST_F(ParallelRunServicesTest, KeepGoingLeavesTargetsThatNeedACrashedServiceRun
     EXPECT_EQ(namesOf(result.failed), Names{"mail"});
     EXPECT_TRUE(result.skipped.empty());
     EXPECT_TRUE(exists("done.txt"));
+}
+
+TEST_F(ParallelRunServicesTest, KeepGoingGivesTheStagesWithoutTargetsWhoseTurnNeverCame) {
+    addService("mail", {"touch mail.txt; " + waitFor("seed.txt")}, whenThere("mail.txt"));
+    addTarget("seed", {"touch seed.txt; " + waitFor("go.txt")});
+    letNeed("seed", {"mail"});
+    log_buffer_.whenShown({"it ended while"}, [this] { root_.write("go.txt", ""); });
+
+    // The turn of the second stage comes once mail is ready, and that of the last after seed.
+    const ParallelResult result = runStages({{{"mail"}}, {{}, {}, {"mail"}}, {{"seed"}}, {{}, {"seed"}, {"mail"}}, {{}, {"seed"}}}, keepGoing(1));
+
+    EXPECT_EQ(result.exit_code, kExitTargetFailed);
+    EXPECT_EQ(namesOf(result.failed), Names{"mail"});
+    EXPECT_TRUE(result.skipped.empty());
+    EXPECT_EQ(result.skipped_empty_stages, std::vector<std::size_t>{3});
 }
 
 TEST_F(ParallelRunServicesTest, KeepGoingLetsAServiceThatWasNotReadyInTimeRunUntilTheEnd) {

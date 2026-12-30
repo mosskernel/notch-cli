@@ -45,8 +45,8 @@ struct StageTarget {
 // Targets that start together and share one Job: one Target with Steps, or those that a
 // Parallel Target starts.
 struct ParallelStage {
-    // In list order. Empty only for a Parallel Target with nothing left to start that has
-    // needs, and never in the first stage of a call.
+    // In list order. Empty only for a Parallel Target with nothing left to start, and never
+    // in the first stage of a call.
     std::vector<StageTarget> targets;
 
     // Must have succeeded first, or be ready when it is a Service that the run needs. Each
@@ -85,9 +85,14 @@ struct ParallelResult {
 
     // Only when failed has entries: the Targets that never began, in the order of the
     // stages and their targets. They waited for something that failed or is here itself,
-    // or are Services that weren't needed any more when their turn came. A stage without
-    // Targets isn't here.
+    // or are Services that weren't needed any more when their turn came.
     std::vector<const Target *> skipped = {};
+
+    // Only when failed has entries: the stages without targets whose turn never came, as
+    // indexes in the stages of the call, in order. They waited for something that failed
+    // or is in skipped. One whose turn came isn't here, also when a Service that it waited
+    // for failed later.
+    std::vector<std::size_t> skipped_empty_stages = {};
 };
 
 // Runs the Targets of stages, each one's Steps in order, and returns when all that
@@ -202,7 +207,7 @@ struct ParallelResult {
 // - With keep_going, a Target failed, every ordinary Target has ended or is skipped, and
 //   every stage without targets had its turn or is skipped. Again only what they left
 //   behind and Services are stopped. Returns kExitTargetFailed, with the failed and the
-//   skipped Targets.
+//   skipped Targets, and the skipped stages without targets.
 // - Without keep_going, a Target fails. After its failure line, and for a time limit the
 //   last check, comes "notch: stopping '<a>', '<b>'" with the other Targets that haven't
 //   ended, of all stages that started, in the order of stages and targets, when there are

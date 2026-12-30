@@ -178,20 +178,17 @@ ParallelResult runAlone(const StageToRun &stage, bool keep_going, TargetCheck &c
     return result;
 }
 
-// Runs all stages with jobs Jobs. Returns what runParallel does.
+// Runs all stages with jobs Jobs. Returns what runParallel does, with indexes in stages.
 ParallelResult runWithJobs(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, TargetCheck &check,
                            const Shell &shell, std::ostream &out, std::ostream &log) {
     std::size_t name_width = 0;
     std::vector<ParallelStage> work;
     for (const StageToRun &stage : stages) {
-        if (stage.work.targets.empty() && stage.work.needs.empty()) continue;
-
         for (const StageTarget &target : stage.work.targets) {
             name_width = std::max(name_width, target.shown_name.size());
         }
         work.push_back(stage.work);
     }
-    if (work.empty()) return {kExitOk, {}};
 
     return runParallel(work, name_width, ParallelOptions{.jobs = jobs, .keep_going = keep_going}, check, shell, out, log);
 }
@@ -221,20 +218,12 @@ public:
         return skipped;
     }
 
-    // Like skips, after a run of all stages together in which the Targets in never_began
-    // didn't begin. They decide it, since what a stage waited for can also have failed after
-    // the stage began: a Service. Only a stage without Targets is judged as skips does.
-    bool skippedTogether(const StageToRun &stage, std::span<const Target *const> never_began) {
-        if (stage.work.targets.empty()) return skips(stage);
-
-        const bool skipped = std::ranges::all_of(stage.work.targets, [&](const StageTarget &target) {
-            return std::ranges::find(never_began, target.target) != never_began.end();
-        });
-        if (skipped) {
-            addSkipped(stage);
+    // Notes that stage was skipped.
+    void addSkipped(const StageToRun &stage) {
+        skipped_names_.push_back(stage.shown_name);
+        for (const StageTarget &target : stage.work.targets) {
+            unsuccessful_.insert(target.target);
         }
-
-        return skipped;
     }
 
     bool hasFailures() const { return !failed_names_.empty(); }
@@ -249,13 +238,6 @@ public:
     }
 
 private:
-    void addSkipped(const StageToRun &stage) {
-        skipped_names_.push_back(stage.shown_name);
-        for (const StageTarget &target : stage.work.targets) {
-            unsuccessful_.insert(target.target);
-        }
-    }
-
     std::vector<std::string> failed_names_;   // in Run order
     std::vector<std::string> skipped_names_;  // in Run order
     std::set<const Target *> unsuccessful_;   // failed, or in a skipped stage
@@ -273,6 +255,16 @@ int finishInterrupted(FailureRecord record, std::span<const StageToRun> later, s
     return kExitInterrupted;
 }
 
+// Whether stage, at index in a run of all stages together that gave result, never had its
+// turn. What it waited for can't tell, since a Service can also fail after that turn came.
+bool wasSkipped(const StageToRun &stage, std::size_t index, const ParallelResult &result) {
+    if (stage.work.targets.empty()) return std::ranges::find(result.skipped_empty_stages, index) != result.skipped_empty_stages.end();
+
+    return std::ranges::all_of(stage.work.targets, [&result](const StageTarget &target) {
+        return std::ranges::find(result.skipped, target.target) != result.skipped.end();
+    });
+}
+
 // Runs stages at the same time, as runTargets does with Jobs or when it needs a Service.
 int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_going, TargetCheck &check,
                 const Shell &shell, std::ostream &out, std::ostream &log) {
@@ -280,9 +272,11 @@ int runTogether(std::span<const StageToRun> stages, std::size_t jobs, bool keep_
     if (result.exit_code != kExitOk && result.failed.empty()) return result.exit_code;
 
     FailureRecord record;
-    for (const StageToRun &stage : stages) {
-        if (!record.skippedTogether(stage, result.skipped)) {
-            record.addFailures(stage, result.failed);
+    for (std::size_t index = 0; index < stages.size(); ++index) {
+        if (wasSkipped(stages[index], index, result)) {
+            record.addSkipped(stages[index]);
+        } else {
+            record.addFailures(stages[index], result.failed);
         }
     }
     if (result.interrupted_while_stopping) return finishInterrupted(record, {}, log);
