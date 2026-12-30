@@ -338,7 +338,9 @@ std::map<std::string, Cycle> inputsCycles(const std::vector<Project> &projects) 
         std::vector<std::string> &edges = graph[project.name];
         for (const PathEntry &input : project.inputs) {
             const std::string_view name = namedProject(input);
-            if (!name.empty()) edges.emplace_back(name);
+            if (name.empty()) continue;
+
+            edges.emplace_back(name);
         }
     }
 
