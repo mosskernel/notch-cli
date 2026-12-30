@@ -88,12 +88,17 @@ struct InputFiles {
 //   out. files is what inputs stands for.
 // - For an entry of Shared Inputs, what its own list doesn't leave out, but every way from
 //   there up to inputs does, in one of the lists on that way, isn't looked at, not even to
-//   see whether it exists. This goes for files, for folders as a whole and for the folder in which a
-//   pattern starts, and for a part with '*' for each name that listing its folder gives. It
-//   gives no file, but it does count as a match for that entry. When one way doesn't leave
-//   it out, it is looked at as usual.
+//   see whether it exists. This goes for files, for folders as a whole and for the folder in
+//   which a pattern starts. It gives no file, but it does count as a match for that entry.
+//   When one way doesn't leave it out, it is looked at as usual.
+// - Where a pattern needs its folder listed, for a part with '*' and for everything below
+//   "**", the previous rule only goes for the names that the listing gives. So "**/gone.ts"
+//   is unmatched with "!gone.ts" when there is no such file. The type in the listing then
+//   decides what a name can match: a regular file only an entry that matches the file
+//   itself, and a folder only one that can match something in it. A symlink, and a name
+//   whose type the listing doesn't tell, count for both.
 // - An entry without '!' is unmatched when nothing that it found, files and what counts as
-//   a match by the previous rule, is left after its own list has left out what it does.
+//   a match by the previous two rules, is left after its own list has left out what it does.
 //   For an entry that names a Project, what it found is what the list of that Project
 //   found, after that one left out what it does. So such an entry is unmatched too when the
 //   Shared Inputs it stands for match nothing at all.

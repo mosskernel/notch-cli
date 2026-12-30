@@ -195,7 +195,9 @@ the Target run, as long as the files stay the same.
 - An older notch refuses a Project file with `inputs` in `[project]`, as it does with every unknown key.
 - **What is excluded isn't checked.** With `e2e/**/*.spec.ts` in the Shared Inputs and `!e2e` in a Target, notch doesn't
   look in `e2e` for that Target, so the entry can't make it warn or always run. A Target that doesn't exclude
-  `e2e` still gets the warning when nothing there matches.
+  `e2e` still gets the warning when nothing there matches. Where a pattern lists a folder, the type in that listing decides
+  what an excluded name can match: a file never stands for something below it, nor a folder for a file. Below `**` only
+  names that are there count, so `**/gone.ts` with `!gone.ts` and no such file does give the warning.
 
 Readings made while planning, where the text above leaves room:
 

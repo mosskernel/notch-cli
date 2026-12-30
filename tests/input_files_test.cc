@@ -845,6 +845,44 @@ TEST_F(InputFilesTest, APartWithAStarOnlyLeadsToNamesThatAreThere) {
     expectFound({"@app", "!two", "!two/e2e"}, {"a"}, {"app: */e2e/x", "app: t*"});
 }
 
+TEST_F(InputFilesTest, AnExcludedFileIsNoMatchForAnEntryThatNeedsAFolderThere) {
+    addFiles({"a", "readme.md", "e2e/x"});
+    addApp({"a", "**/*.spec.ts", "*/gone"});
+    const Texts both{"app: **/*.spec.ts", "app: */gone"};
+
+    expectFound({"@app"}, {"a"}, both);
+    expectFound({"@app", "!readme.md"}, {"a"}, both);
+    expectFound({"@app"}, {"a"}, both, {"readme.md"});
+    expectFound({"@app", "!gone.spec.ts"}, {"a"}, both);
+    expectNames({"@app", "!e2e"}, {"a"});
+}
+
+TEST_F(InputFilesTest, AnExcludedFolderIsNoMatchForAnEntryThatOnlyMatchesFilesThere) {
+    addFiles({"b", "ab/x"});
+    addApp({"b", "a*", "**/a*"});
+    const Texts both{"app: a*", "app: **/a*"};
+
+    expectFound({"@app"}, {"b"}, both);
+    expectFound({"@app", "!a*"}, {"b"}, both);
+    // The second entry could match a file in the folder.
+    expectFound({"@app", "!ab"}, {"b"}, {"app: a*"});
+
+    addFiles({"ac"});
+    expectNames({"@app", "!a*", "!**/a*"}, {"b"});
+}
+
+TEST_F(InputFilesTest, AnExcludedSymlinkIsAMatchWhateverItLeadsTo) {
+    addFiles({"b", "file", "folder/x"});
+    if (!link("file", "to_file") || !link("folder", "to_folder", true)) GTEST_SKIP() << "cannot create a symlink";
+
+    addApp({"b", "to_*", "to_*/gone"});
+
+    expectFound({"@app"}, {"b", "to_file", "to_folder"}, {"app: to_*/gone"});
+    expectNames({"@app", "!to_file", "!to_folder"}, {"b"});
+    expectNames({"@app", "!to_file"}, {"b", "to_folder"});
+    expectNames({"@app", "!to_folder"}, {"b", "to_file"});
+}
+
 TEST_F(InputFilesTest, AProjectWhoseFolderTheTargetLeavesOutGivesOnlyTheWarningOfItsEntry) {
     addFiles({"a"});
     addApp({"a", "@lib"});

@@ -175,6 +175,26 @@ bool isLink(std::filesystem::file_type type) {
     return type == std::filesystem::file_type::symlink;
 }
 
+// The type of entry as listing its folder gave it: symlink, regular, directory, or unknown for
+// anything else. Doesn't look at entry again, unless the file system lists names without types.
+std::filesystem::file_type listedType(const std::filesystem::directory_entry &entry) {
+    std::error_code error;
+#ifdef _MSC_VER
+    // This is what the listing gave, and it tells a junction from the folder that it leads to.
+    const std::filesystem::file_type type = entry.symlink_status(error).type();
+    if (isLink(type)) return std::filesystem::file_type::symlink;
+    if (type == std::filesystem::file_type::regular || type == std::filesystem::file_type::directory) return type;
+#else
+    // The other two follow a symlink, so this comes first.
+    if (entry.is_symlink(error)) return std::filesystem::file_type::symlink;
+    if (error) return std::filesystem::file_type::unknown;
+    if (entry.is_regular_file(error)) return std::filesystem::file_type::regular;
+    if (entry.is_directory(error)) return std::filesystem::file_type::directory;
+#endif
+
+    return std::filesystem::file_type::unknown;
+}
+
 // Whether folder lists name with exactly this spelling, which looking it up doesn't tell
 // on a file system that ignores case. True when folder can't be listed.
 bool isSpelledAsOnDisk(const std::filesystem::path &folder, const NativeString &name) {
@@ -497,12 +517,19 @@ private:
 
     // Finds what pattern matches in folder.
     void enter(const Pattern &pattern, const std::filesystem::path &folder, const Progress &progress, const LeftOuts &left_outs) {
-        const bool is_listed = needsListing(pattern, progress);
-        const std::set<NativeString> names = is_listed ? namesIn(folder) : literalNames(pattern, progress);
-        for (const NativeString &name : names) {
+        if (needsListing(pattern, progress)) {
+            for (const auto &[name, entry] : entriesIn(folder)) {
+                if (unreadable_) return;
+
+                visit(pattern, folder, name, &entry, progress, left_outs);
+            }
+            return;
+        }
+
+        for (const NativeString &name : literalNames(pattern, progress)) {
             if (unreadable_) return;
 
-            visit(pattern, folder, name, is_listed, progress, left_outs);
+            visit(pattern, folder, name, nullptr, progress, left_outs);
         }
     }
 
@@ -545,11 +572,13 @@ private:
     bool leadsToRoot(const std::filesystem::path &path) const { return isSameOrInside(lists_[stops_.front().list].root, path); }
 
     // Counts what is cut off of candidate as a match, for a path that isn't looked at or isn't there.
-    void countCutOff(const Candidate &candidate) {
-        if (candidate.wants_itself && candidate.is_itself_cut_off) {
+    // type is what listing its folder gave: a folder doesn't match by itself, and nothing is below
+    // a file. Anything else can be both.
+    void countCutOff(const Candidate &candidate, std::filesystem::file_type type = std::filesystem::file_type::unknown) {
+        if (candidate.wants_itself && candidate.is_itself_cut_off && type != std::filesystem::file_type::directory) {
             countMatch(candidate.left_outs, &LeftOut::itself);
         }
-        if (candidate.wants_below && candidate.is_below_cut_off) {
+        if (candidate.wants_below && candidate.is_below_cut_off && type != std::filesystem::file_type::regular) {
             countMatch(candidate.left_outs, &LeftOut::all_below);
         }
     }
@@ -568,19 +597,19 @@ private:
         }
     }
 
-    // Looks at name in folder, if pattern can match it or something below it. is_listed
-    // tells whether the name comes from the disk.
-    void visit(const Pattern &pattern, const std::filesystem::path &folder, const NativeString &name, bool is_listed, const Progress &progress, const LeftOuts &folder_left_outs) {
+    // Looks at name in folder, if pattern can match it or something below it. listed
+    // is what listing folder gave for the name, or nullptr when it comes from the pattern.
+    void visit(const Pattern &pattern, const std::filesystem::path &folder, const NativeString &name, const std::filesystem::directory_entry *listed, const Progress &progress, const LeftOuts &folder_left_outs) {
         const std::optional<Candidate> found = candidateAt(pattern, folder, name, progress, folder_left_outs);
         if (!found) return;
-        if (!found->needsLook()) return countCutOff(*found);
+        if (!found->needsLook()) return countCutOff(*found, listed != nullptr ? listedType(*listed) : std::filesystem::file_type::unknown);
 
         const std::filesystem::path &path = found->path;
         std::error_code error;
         std::filesystem::file_type type = std::filesystem::symlink_status(path, error).type();
         const bool is_there = type != std::filesystem::file_type::not_found;
         if (is_there && error) return fail(path, error);
-        if (!is_there || (!is_listed && !isSpelledAsOnDisk(folder, name))) {
+        if (!is_there || (listed == nullptr && !isSpelledAsOnDisk(folder, name))) {
             countCutOff(*found);
             return leadOn(pattern, *found, found->next.progress);
         }
@@ -614,17 +643,17 @@ private:
         }
     }
 
-    // The names in folder, in the order of their bytes, or of their UTF-16 units on
-    // Windows. None when it is gone by now.
-    std::set<NativeString> namesIn(const std::filesystem::path &folder) {
-        std::set<NativeString> names;
+    // What is in folder by name, in the order of the bytes of the names, or of their UTF-16
+    // units on Windows. Nothing when it is gone by now.
+    std::map<NativeString, std::filesystem::directory_entry> entriesIn(const std::filesystem::path &folder) {
+        std::map<NativeString, std::filesystem::directory_entry> entries;
         std::error_code error;
         std::filesystem::directory_iterator entry(folder, error);
         for (; !error && entry != std::filesystem::directory_iterator(); entry.increment(error)) {
-            names.insert(entry->path().filename().native());
+            entries.emplace(entry->path().filename().native(), *entry);
         }
 
-        if (!error) return names;
+        if (!error) return entries;
 
         if (!isNotThere(error)) {
             fail(folder, error);

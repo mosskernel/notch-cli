@@ -455,6 +455,17 @@ TEST_F(SharedInputsEndToEndTest, AnEntryWithoutAMatchInAFolderThatATargetExclude
     }
 }
 
+TEST_F(SharedInputsEndToEndTest, ExcludingAFileDoesNotHideThatAnEntryMatchesNothing) {
+    dir_.write("app/src/a", "1");
+    dir_.write("app/readme.md", "1");
+    writeProjectIn("app", inputs(R"("src", "**/*.spec.ts")") + reader("build", R"("@app", "!readme.md")"));
+
+    for (int run = 0; run < 2; ++run) {
+        EXPECT_EQ(ranBy("run build"), Lines{"build"});
+        EXPECT_EQ(notices(), Lines{"warning: input '**/*.spec.ts' of project 'app' matches no file, so targets that use it always run"});
+    }
+}
+
 TEST_F(SharedInputsEndToEndTest, ExcludingEverythingOfTheProjectGivesTheWarningForTheEntryOfTheTarget) {
     dir_.write("app/src/a", "1");
     dir_.write("app/b", "1");
