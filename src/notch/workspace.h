@@ -20,8 +20,10 @@ constexpr std::string_view kWorkspaceFileName = "notch-workspace.toml";
 // Projects. No entry of parallel names a Parallel Target, or a Target other than a
 // Service that the Parallel Target or another entry of the list depends on, directly
 // or through other Targets. Every entry of a Member's bundles and uses names another
-// Member, and no Members bundle each other, directly or through a chain. Members may
-// use each other.
+// Member that isn't private, and no Members bundle each other, directly or through a
+// chain. Members may use each other, and a private one may use others. Every Project
+// that an entry of inputs names, in a Member or in one of its Targets, is a Member
+// whose own inputs aren't empty, and the inputs of Members form no cycle.
 struct Workspace {
     std::filesystem::path file;     // absolute, normalized path of the Workspace file
     std::filesystem::path root;     // file.parent_path()
@@ -80,7 +82,12 @@ std::optional<std::filesystem::path> findWorkspaceFile(const std::filesystem::pa
 //    unknown target '<project>/<target>'", at the entry; the same two with
 //    "parallel names" for an entry of parallel; and "bundles names unknown
 //    project '<name>'" or "uses names unknown project '<name>'", at the entry's
-//    key.
+//    key. When that Project exists but is private: "bundles names project '<name>',
+//    which is private and has no version" or "uses names project '<name>', which is
+//    private and has no version", at the entry's key. Also, for every entry of a
+//    Member's or a Target's inputs that names a Project: "inputs names unknown project
+//    '<name>'", when no Member has that name, or "inputs names project '<name>', which
+//    has no inputs", when that Member's inputs are empty, at the entry.
 // 5. Lists that can't run, at the entry of parallel, which gets the first of
 //    these that applies: "parallel lists '<entry>', which has a 'parallel' list
 //    itself", for an entry in another Project; and "parallel lists '<entry>', but
@@ -100,6 +107,11 @@ std::optional<std::filesystem::path> findWorkspaceFile(const std::filesystem::pa
 //    -> api", each starting with its alphabetically first Project, and at most
 //    one per first Project, as findDependencyCycles gives them. Each is at the
 //    key in its first Project's bundles that leads to the second.
+//    Also cycles of Projects whose inputs name each other: "inputs cycle: a -> b -> a",
+//    with the same start and at most one per first Project, as findDependencyCycles gives
+//    them when a Project leads to the Projects that its inputs name, in file order. Each is
+//    at the entry in its first Project's inputs that names the second. The inputs of
+//    Targets are never part of one.
 //    All of these come together in the Member order of the Project whose file
 //    they are in, then by position.
 Workspace loadWorkspace(const std::filesystem::path &file);

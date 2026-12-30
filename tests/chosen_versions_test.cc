@@ -514,6 +514,19 @@ TEST_F(ChosenVersionsTest, ANewMajorVersionOfAUsedProjectWarnsUntilItIsDeclared)
               "notch: web: no releasable commits since web@2.0.0\n");
 }
 
+TEST_F(ChosenVersionsTest, ANewMajorVersionWarnsAboutAPrivateProjectThatUsesIt) {
+    add("api", "1.4.0");
+    addAt(repository_.dir().mkdir("e2e"), "e2e", "private", {}, {{"api", "1"}});
+    commit("api", "feat!: a");
+
+    const Result result = run({"api"});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.versions, Lines{"api 2.0.0"});
+    EXPECT_EQ(result.err,
+              "notch: warning: e2e uses api 1, but api is at 2.0.0; once e2e works with it, set api = \"2\" in its [project.uses]\n");
+}
+
 TEST_F(ChosenVersionsTest, ADeclaredMajorVersionAboveTheCurrentOneWarns) {
     add("api", "1.4.0");
     add("web", "2.0.0", {}, {{"api", "2"}});

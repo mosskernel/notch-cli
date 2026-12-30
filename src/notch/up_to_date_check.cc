@@ -7,6 +7,7 @@
 #include <optional>
 #include <ostream>
 #include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -14,6 +15,7 @@
 
 #include "notch/entry_path.h"
 #include "notch/fingerprint.h"
+#include "notch/input_files.h"
 #include "notch/process.h"
 #include "notch/project.h"
 #include "notch/qualified_name.h"
@@ -46,8 +48,8 @@ bool anyOverlap(const std::vector<std::filesystem::path> &one, const std::vector
 
 struct UpToDateCheck::Impl {
     // The Fingerprint of checked, or std::nullopt when it has none. Writes the warnings
-    // about its Inputs.
-    std::optional<Fingerprint> workOut(const CheckedTarget &checked) const {
+    // about its Inputs, those about Shared Inputs only when they are new in this run.
+    std::optional<Fingerprint> workOut(const CheckedTarget &checked) {
         if (checked.target->inputs.empty()) return std::nullopt;
 
         std::vector<DependencyFingerprint> dependencies;
@@ -58,9 +60,13 @@ struct UpToDateCheck::Impl {
             dependencies.push_back({name, found->second});
         }
 
-        const FingerprintResult result = fingerprintOf(checked.project->root, *checked.target, checked.args, shell, dependencies);
-        for (const std::string &entry : result.unmatched) {
-            writeUnmatchedInput(log, checked.shown_name, entry);
+        const FingerprintResult result = fingerprintOf(projects, checked.project->root, *checked.target, checked.args, shell, dependencies);
+        for (const UnmatchedInput &unmatched : result.unmatched) {
+            if (unmatched.project.empty()) {
+                writeUnmatchedInput(log, checked.shown_name, unmatched.entry);
+            } else if (reported_shared.emplace(unmatched.project, unmatched.entry).second) {
+                writeUnmatchedSharedInput(log, unmatched.project, unmatched.entry);
+            }
         }
         if (result.unreadable) {
             writeUnreadableInput(log, checked.shown_name, result.unreadable->path, result.unreadable->reason);
@@ -141,18 +147,20 @@ struct UpToDateCheck::Impl {
         }
     }
 
+    std::span<const Project> projects;
     bool force;
     ShellKind shell;
     std::ostream &log;
     std::unordered_map<const Target *, CheckedTarget> targets;
 
-    std::map<const Target *, std::optional<Fingerprint>> running;  // every Target between begin and finish
-    std::map<QualifiedName, Fingerprint> succeeded;                // what dependants build on, also of those that were up to date
-    std::set<std::filesystem::path> reported;
+    std::map<const Target *, std::optional<Fingerprint>> running;   // every Target between begin and finish
+    std::map<QualifiedName, Fingerprint> succeeded;                 // what dependants build on, also of those that were up to date
+    std::set<std::filesystem::path> reported;                       // the paths of the StoreProblems with a warning
+    std::set<std::pair<std::string, std::string>> reported_shared;  // the Project and entry of the unmatched Shared Inputs with one
 };
 
-UpToDateCheck::UpToDateCheck(std::vector<CheckedTarget> targets, bool force, ShellKind shell, std::ostream &log)
-    : impl_(new Impl{force, shell, log, {}, {}, {}, {}}) {
+UpToDateCheck::UpToDateCheck(std::span<const Project> projects, std::vector<CheckedTarget> targets, bool force, ShellKind shell, std::ostream &log)
+    : impl_(new Impl{projects, force, shell, log, {}, {}, {}, {}, {}}) {
     for (CheckedTarget &checked : targets) {
         const Target *target = checked.target;
         impl_->targets.emplace(target, std::move(checked));

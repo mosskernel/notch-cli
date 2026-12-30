@@ -47,6 +47,11 @@ Diagnostic atRelationship(const Project &project, const Relationship &relationsh
     return Diagnostic{project.file, relationship.line, relationship.column, std::move(message)};
 }
 
+// The problem of input, an entry in project's file.
+Diagnostic atInput(const Project &project, const PathEntry &input, std::string message) {
+    return Diagnostic{project.file, input.line, input.column, std::move(message)};
+}
+
 // Reads the [workspace] table. Returns the folder of every Member, relative to
 // root, in Member order. The same folder can be in it more than once.
 std::vector<std::filesystem::path> readWorkspaceTable(const toml::table &document, const std::filesystem::path &root, Problems &problems) {
@@ -154,12 +159,15 @@ void checkNames(const std::vector<Project> &projects) {
 }
 
 // Adds a problem for each entry of relationships, the table called table in
-// project's file, that no Project in projects has the name of.
-void addUnknownProjects(const std::vector<Project> &projects, const Project &project, std::string_view table, const std::vector<Relationship> &relationships, std::vector<Diagnostic> &problems) {
+// project's file, that names a Project that doesn't exist or that is private.
+void addUnusableRelationships(const std::vector<Project> &projects, const Project &project, const std::string &table, const std::vector<Relationship> &relationships, std::vector<Diagnostic> &problems) {
     for (const Relationship &relationship : relationships) {
-        if (projectNamed(projects, relationship.project) != nullptr) continue;
-
-        problems.push_back(atRelationship(project, relationship, std::string(table) + " names unknown project '" + relationship.project + "'"));
+        const Project *other = projectNamed(projects, relationship.project);
+        if (other == nullptr) {
+            problems.push_back(atRelationship(project, relationship, table + " names unknown project '" + relationship.project + "'"));
+        } else if (other->isPrivate()) {
+            problems.push_back(atRelationship(project, relationship, table + " names project '" + relationship.project + "', which is private and has no version"));
+        }
     }
 }
 
@@ -179,8 +187,26 @@ void addUnknownTargets(const std::vector<Project> &projects, const Project &proj
     }
 }
 
+// Adds a problem for each entry of inputs, a list in project's file, that names a
+// Project that doesn't exist or that has no Shared Inputs.
+void addUnusableInputs(const std::vector<Project> &projects, const Project &project, const std::vector<PathEntry> &inputs, std::vector<Diagnostic> &problems) {
+    for (const PathEntry &input : inputs) {
+        const std::string name(namedProject(input));
+        if (name.empty()) continue;
+
+        const Project *other = projectNamed(projects, name);
+        if (other == nullptr) {
+            problems.push_back(atInput(project, input, "inputs names unknown project '" + name + "'"));
+        } else if (other->inputs.empty()) {
+            problems.push_back(atInput(project, input, "inputs names project '" + name + "', which has no inputs"));
+        }
+    }
+}
+
 // Stage 4: checks that every Target in another Project that depends_on or
-// parallel names exists, and every Project that another one bundles or uses.
+// parallel names exists, every Project that another one bundles or uses, which
+// must not be private, and every Project that inputs names, which must have
+// Shared Inputs too.
 void checkReferences(const std::vector<Project> &projects) {
     std::vector<Diagnostic> problems;
     for (const Project &project : projects) {
@@ -188,9 +214,11 @@ void checkReferences(const std::vector<Project> &projects) {
         for (const auto &[name, target] : project.targets) {
             addUnknownTargets(projects, project, "depends_on", target.depends_on, in_project);
             addUnknownTargets(projects, project, "parallel", target.parallel, in_project);
+            addUnusableInputs(projects, project, target.inputs, in_project);
         }
-        addUnknownProjects(projects, project, "bundles", project.bundles, in_project);
-        addUnknownProjects(projects, project, "uses", project.uses, in_project);
+        addUnusableRelationships(projects, project, "bundles", project.bundles, in_project);
+        addUnusableRelationships(projects, project, "uses", project.uses, in_project);
+        addUnusableInputs(projects, project, project.inputs, in_project);
 
         sortByPosition(in_project);
         append(problems, std::move(in_project));
@@ -306,6 +334,23 @@ std::map<std::string, Cycle> bundleCycles(const std::vector<Project> &projects) 
     return cyclesByFirstName(graph);
 }
 
+// The cycles of Projects whose Shared Inputs include each other, by the name of
+// their first Project.
+std::map<std::string, Cycle> inputsCycles(const std::vector<Project> &projects) {
+    std::map<std::string, std::vector<std::string>> graph;
+    for (const Project &project : projects) {
+        std::vector<std::string> &edges = graph[project.name];
+        for (const PathEntry &input : project.inputs) {
+            const std::string_view name = namedProject(input);
+            if (name.empty()) continue;
+
+            edges.emplace_back(name);
+        }
+    }
+
+    return cyclesByFirstName(graph);
+}
+
 // Adds a problem for each of cycles that starts with a Target of project, at the
 // entry that leads to its second Target: the one in depends_on when both lists
 // have it.
@@ -338,13 +383,28 @@ void addBundleCycle(const Project &project, const std::map<std::string, Cycle> &
     }
 }
 
+// Adds a problem when one of cycles, which is what inputsCycles gives, starts
+// with project.
+void addInputsCycle(const Project &project, const std::map<std::string, Cycle> &cycles, std::vector<Diagnostic> &problems) {
+    const auto cycle = cycles.find(project.name);
+    if (cycle == cycles.end()) return;
+
+    for (const PathEntry &input : project.inputs) {
+        if (namedProject(input) == cycle->second.second) {
+            problems.push_back(atInput(project, input, "inputs cycle: " + cycle->second.path));
+        }
+    }
+}
+
 // Stage 5: checks that every parallel list can run, that no Targets form a cycle
-// through depends_on and parallel, and that no Projects bundle each other. Every
-// Target and every bundled Project that is named must exist.
+// through depends_on and parallel, that no Projects bundle each other, and that no
+// Shared Inputs include each other. Every Target, every bundled Project and every
+// Project in inputs that is named must exist.
 void checkListsAndCycles(const std::vector<Project> &projects) {
     const std::map<std::string, TargetEdges> graph = targetGraph(projects);
     const std::map<std::string, Cycle> dependency_cycles = dependencyCycles(graph);
     const std::map<std::string, Cycle> bundle_cycles = bundleCycles(projects);
+    const std::map<std::string, Cycle> inputs_cycles = inputsCycles(projects);
 
     std::vector<Diagnostic> problems;
     for (const Project &project : projects) {
@@ -352,6 +412,7 @@ void checkListsAndCycles(const std::vector<Project> &projects) {
         addUnrunnableEntries(project, graph, in_project);
         addDependencyCycles(project, dependency_cycles, in_project);
         addBundleCycle(project, bundle_cycles, in_project);
+        addInputsCycle(project, inputs_cycles, in_project);
 
         sortByPosition(in_project);
         append(problems, std::move(in_project));

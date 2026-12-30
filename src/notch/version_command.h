@@ -35,8 +35,9 @@ struct VersionOptions {
 // Runs `notch version` for a loaded Project: works out the next Version from
 // the commits since the Version tag and the Projects it bundles, then writes it to
 // project.file, with the recorded Versions that it raises, and its section to the
-// Changelog in project.root. With options.release, also commits those two files
-// and puts the new Version tag on that commit; without it, never commits or tags.
+// Changelog in project.root. project is never private. With options.release, also
+// commits those two files and puts the new Version tag on that commit; without it,
+// never commits or tags.
 //
 // workspace is the loaded Workspace whose relationships count, or nullptr when
 // there is none; then project.bundles and project.uses are not looked at: only
@@ -64,7 +65,8 @@ struct VersionOptions {
 //       changes, "notch: cannot release: tracked files have uncommitted
 //       changes".
 //  3. Reads the commits that change a path under project.root, without those
-//     that change only nested Projects, as nestedProjectFolders finds them. When
+//     that change only nested Projects that aren't private. A nested Project is one
+//     that nestedProjectFolders finds; one whose file can't be parsed isn't private. When
 //     <tag> names no commit, every commit counts; if the Tag pattern isn't
 //     v{version} and v<Version> does name one, first prints two lines to err:
 //     "notch: warning: no tag <tag>, but v<Version> exists; counting every
@@ -146,13 +148,14 @@ int runVersion(const Project &project, const Workspace *workspace, const Version
 // Version tag for each.
 //
 // workspace is a loaded Workspace. chosen point into workspace.projects, in
-// Member order, each once. date, options, write_file, out and err are as for
-// runVersion, and so are the messages, except that one about a Project starts
-// with "notch: <project>: ". Two Projects are in the same repository when
-// workTreeTop gives the same folder for both; that is <top folder> below. When
-// chosen is empty, prints "notch: the workspace has no projects" and returns
-// kExitNothingToRelease. When git is missing, prints "notch: git not found on
-// PATH" and returns kExitGit.
+// Member order, each once, and none is private. date, options, write_file, out and err
+// are as for runVersion, and so are the messages, except that one about a Project
+// starts with "notch: <project>: ". Two Projects are in the same repository when
+// workTreeTop gives the same folder for both; that is <top folder> below. When chosen
+// is empty, prints "notch: the workspace has no projects" when workspace has no Members
+// and "notch: every project of the workspace is private" otherwise, and returns
+// kExitNothingToRelease, before it looks for git. When git is missing, prints "notch:
+// git not found on PATH" and returns kExitGit.
 //
 // Then, in order. Steps 1 to 5 write nothing. Each reports every problem it
 // finds before the run stops with the exit code of the first one printed:
@@ -162,7 +165,8 @@ int runVersion(const Project &project, const Workspace *workspace, const Version
 //     first one in its repository that has its pattern, in Member order: "notch:
 //     projects '<first>' and '<later>' share the tag pattern '<pattern>' in one
 //     repository; set tag in notch.toml", kExitProject. A Member whose work tree
-//     git can't find is passed over.
+//     git can't find is passed over. A private Member doesn't count here, and git
+//     isn't asked about it.
 //  2. Checks that each chosen Project is in a repository with commits: "notch:
 //     <project>: <reason>", kExitGit.
 //  3. With release, checks each repository of a chosen Project once: "notch:

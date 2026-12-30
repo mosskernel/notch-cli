@@ -1,3 +1,11 @@
+## 0.4.0 (2026-12-30)
+
+### Features
+
+- **version:** count private sub-projects for the project around them (23bb427)
+- let a project be private so that it is never versioned (#22) (9170593)
+- share a project's inputs between its targets and other projects (#20) (99fa4a7)
+
 ## 0.3.0 (2026-12-30)
 
 ### Features

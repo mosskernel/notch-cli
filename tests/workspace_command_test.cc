@@ -55,6 +55,10 @@ constexpr std::string_view kApiWorkspaceFile = "[workspace]\nmembers = [\"types\
 constexpr std::string_view kBundlesTypes = "[project.bundles]\ntypes = \"1.2.0\"\n";
 constexpr std::string_view kUsesTypes = "[project.uses]\ntypes = \"1\"\n";
 
+constexpr std::string_view kPrivateFile = "[project]\nname = \"contracts\"\nversion = \"private\"\n";
+
+constexpr std::string_view kPrivateError = "notch: project 'contracts' is private and has no version\n";
+
 struct Result {
     int exit_code;
     std::string out;
@@ -101,6 +105,30 @@ void commitTypesAndApi(const TestRepository &repository, std::string_view relati
     repository.dir().write("api/notch.toml", std::string(kApiFile) + std::string(relationships));
     repository.git({"add", "."});
     repository.commit(message, "api/file.txt");
+}
+
+// Expects `notch version` with arguments, in the current folder, to print only
+// errors and exit with exit_code, for each choice of its options.
+void expectVersionFails(const std::vector<std::string_view> &arguments, int exit_code, std::string_view errors) {
+    const std::vector<std::vector<std::string_view>> choices = {
+            {},
+            {"--json"},
+            {"--dry-run"},
+            {"--release"},
+            {"--json", "--dry-run", "--release"},
+    };
+
+    for (const std::vector<std::string_view> &options : choices) {
+        std::vector<std::string_view> command_line = {"version"};
+        command_line.insert(command_line.end(), arguments.begin(), arguments.end());
+        command_line.insert(command_line.end(), options.begin(), options.end());
+
+        const Result result = runNotch(command_line);
+
+        EXPECT_EQ(result.exit_code, exit_code) << testing::PrintToString(command_line);
+        EXPECT_EQ(result.out, "") << testing::PrintToString(command_line);
+        EXPECT_EQ(result.err, errors) << testing::PrintToString(command_line);
+    }
 }
 
 // Expects command_line to be a usage error with message, in a folder without a
@@ -842,6 +870,76 @@ TEST(WorkspaceCommandTest, PlainVersionWithEmptyRelationshipTablesNeverSearchesT
     EXPECT_EQ(below_invalid_workspace.exit_code, kExitOk);
     EXPECT_EQ(below_invalid_workspace.err, "");
     EXPECT_EQ(below_invalid_workspace.out, without_workspace.out);
+}
+
+// notch version: private Projects
+
+TEST(WorkspaceCommandTest, PlainVersionInAPrivateProjectIsAnErrorAndWritesNothing) {
+    const TestRepository repository;
+    repository.dir().write("notch.toml", kPrivateFile);
+    repository.git({"add", "."});
+    repository.commit("feat: start");
+    const std::string before = repository.state();
+    const ScopedCurrentPath current(repository.dir().path());
+
+    expectVersionFails({}, kExitProject, kPrivateError);
+
+    EXPECT_EQ(repository.git({"status", "--porcelain"}), "");
+    EXPECT_EQ(repository.state(), before);
+}
+
+TEST(WorkspaceCommandTest, PlainVersionInAPrivateProjectNeedsNoRepository) {
+    const TestRepository isolated_configuration;
+    const TempDir dir;
+    const std::filesystem::path file = dir.write("notch.toml", kPrivateFile);
+    const ScopedCurrentPath current(dir.path());
+
+    expectVersionFails({}, kExitProject, kPrivateError);
+
+    EXPECT_EQ(readFile(file), kPrivateFile);
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "CHANGELOG.md"));
+}
+
+// uses is what makes plain `notch version` look for the Workspace.
+TEST(WorkspaceCommandTest, PlainVersionInAPrivateProjectNeverSearchesTheWorkspace) {
+    const TempDir dir;
+    dir.write("contracts/notch.toml", std::string(kPrivateFile) + std::string(kUsesTypes));
+    const ScopedCurrentPath current(dir.path() / "contracts");
+
+    expectVersionFails({}, kExitProject, kPrivateError);
+
+    dir.write("notch-workspace.toml", kInvalidWorkspaceFile);
+    expectVersionFails({}, kExitProject, kPrivateError);
+}
+
+TEST(WorkspaceCommandTest, VersionThatNamesAPrivateProjectVersionsNothing) {
+    const TestRepository repository;
+    repository.dir().write("notch-workspace.toml", "[workspace]\nmembers = [\"api\", \"contracts\"]\n");
+    repository.dir().write("api/notch.toml", kApiFile);
+    repository.dir().write("contracts/notch.toml", kPrivateFile);
+    repository.git({"add", "."});
+    repository.commit("feat: start", "api/file.txt");
+    const std::string before = repository.state();
+    const std::string private_error(kPrivateError);
+    const ScopedCurrentPath current(repository.dir().path());
+
+    expectVersionFails({"contracts"}, kExitUsage, private_error);
+    expectVersionFails({"api", "contracts"}, kExitUsage, private_error);
+    expectVersionFails({"contracts", "nope", "api", "contracts"}, kExitUsage, private_error + "notch: unknown project 'nope'\n");
+    expectVersionFails({"nope", "contracts"}, kExitUsage, "notch: unknown project 'nope'\n" + private_error);
+
+    EXPECT_EQ(repository.git({"status", "--porcelain"}), "");
+    EXPECT_EQ(repository.state(), before);
+}
+
+TEST(WorkspaceCommandTest, VersionThatNamesAPrivateProjectNeedsNoRepository) {
+    const TestRepository isolated_configuration;
+    const TempDir dir;
+    dir.write("notch-workspace.toml", "[workspace]\nmembers = [\"contracts\"]\n");
+    dir.write("contracts/notch.toml", kPrivateFile);
+    const ScopedCurrentPath current(dir.path());
+
+    expectVersionFails({"contracts"}, kExitUsage, kPrivateError);
 }
 
 }  // namespace

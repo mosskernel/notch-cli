@@ -90,6 +90,43 @@ TEST(ProjectTest, ProjectNamedReturnsNullptrWithoutAMatch) {
     EXPECT_EQ(projectNamed({}, "core"), nullptr);
 }
 
+TEST(ProjectTest, AProjectWithThePrivateVersionIsPrivate) {
+    Project project;
+    project.version = "private";
+
+    EXPECT_TRUE(project.isPrivate());
+}
+
+TEST(ProjectTest, AProjectWithAnyOtherVersionIsNotPrivate) {
+    for (const std::string version : {"", "1.2.0", "1.0.0-private", "Private", "private "}) {
+        SCOPED_TRACE(version);
+        Project project;
+        project.version = version;
+
+        EXPECT_FALSE(project.isPrivate());
+    }
+}
+
+TEST(ProjectTest, NamedProjectIsWhatFollowsTheAtSign) {
+    const PathEntry input{"@my-lib_2"};
+
+    EXPECT_EQ(namedProject(input), "my-lib_2");
+}
+
+TEST(ProjectTest, NamedProjectPointsIntoTheEntry) {
+    const PathEntry input{"@core"};
+
+    EXPECT_EQ(namedProject(input).data(), input.text.data() + 1);
+}
+
+TEST(ProjectTest, NamedProjectIsEmptyForAPath) {
+    for (const std::string text : {"src", "**", "!node_modules", "../../tsconfig.json", "src/@core", "./@core", "!./@core"}) {
+        const PathEntry input{text};
+
+        EXPECT_EQ(namedProject(input), "") << text;
+    }
+}
+
 TEST(ProjectTest, ProjectErrorSortsDiagnosticsByLineThenColumn) {
     const ProjectError error({
             {"f", 9, 1, "c"},

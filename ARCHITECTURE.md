@@ -1,6 +1,6 @@
 # Architecture
 
-Verified against 345f679 on 2026-12-29.
+Verified against e5a801e on 2026-12-30.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, one by one or at the same time and without
@@ -36,13 +36,14 @@ in several `.cc` files.
 - [`cli.h`](src/notch/cli.h) / `cli.cc`: parses the command line, dispatches the
   Subcommands and defines every exit code. Depends on all the modules below.
 - [`project.h`](src/notch/project.h): the `Project`, `Target`, `TargetReference`
-  (an entry of `depends_on` or `parallel`), `PathEntry` (one of `inputs` or `outputs`), `Relationship` and `Diagnostic` types and `ProjectError`. Implemented by `project.cc` (errors), `discovery.cc`
-  (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate) and
+  (an entry of `depends_on` or `parallel`), `PathEntry` (one of `inputs` or `outputs`), `Relationship` and `Diagnostic` types and `ProjectError`. `Project::inputs` are the Shared Inputs,
+  `Project::isPrivate` tells whether it is a Private Project, and `namedProject` whether an entry of `inputs` names a Project. Implemented by `project.cc` (errors, lookups), `discovery.cc`
+  (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate; `declaresPrivateProject`: only that) and
   `project_version.cc` (`withVersion`: replaces only the bytes of the Version and of recorded Versions).
 - [`workspace.h`](src/notch/workspace.h): the `Workspace` type and `WorkspaceError`.
   Implemented by `workspace.cc` (errors), `discovery.cc` (`findWorkspaceFile`) and
   `workspace_loader.cc` (`loadWorkspace`: loads every Member with `loadProject`, then
-  checks names, Dependencies, Parallel Targets, relationships and cycles across them).
+  checks names, Dependencies, Parallel Targets, relationships, Shared Inputs and cycles across them).
 - [`workspace_members.h`](src/notch/workspace_members.h): the folders that one entry of
   `members`, a path or a pattern, stands for. Used by the Workspace loader.
 - [`toml_reader.h`](src/notch/toml_reader.h): parses a TOML file and checks keys and types, for
@@ -51,13 +52,13 @@ in several `.cc` files.
   in every run, with or without a Workspace.
 - [`project_rules.h`](src/notch/project_rules.h), [`dependency_graph.h`](src/notch/dependency_graph.h):
   value rules (names, SemVer, Tag patterns, `cwd`, Inputs and Outputs), and what can be wrong between Targets: cycles, also
-  among bundles, and entries of a `parallel` list that would have to finish first
+  among bundles and Shared Inputs, and entries of a `parallel` list that would have to finish first
   (`findBlockedEntries`), which a Service never has to. Used by both loaders.
 - [`project_printer.h`](src/notch/project_printer.h): the `notch project` report.
   [`workspace_printer.h`](src/notch/workspace_printer.h) is the `notch workspace` one.
 - [`target_selection.h`](src/notch/target_selection.h): turns the names on the command line,
-  plain, qualified or with `--all`, into Targets, and Project names into Projects, or into
-  problems to print.
+  plain, qualified or with `--all`, into Targets, and Project names into Projects to version, or into
+  problems to print. Projects to version never include a Private Project; it gives `privateProjectProblem` for one that was named.
 - [`runner.h`](src/notch/runner.h): `runOrder`, which gives stages and what each waits for,
   `ownDependencies` and `findOutsideDependency`, which Services a run needs (`neededServices`) and which one would
   keep it from going on (`findEndlessService`), all in `run_order.cc`, and `runTargets` (`runner.cc`), over a set of Projects;
@@ -75,31 +76,36 @@ in several `.cc` files.
 - [`target_check.h`](src/notch/target_check.h): `TargetCheck`, the interface through which both ways to
   run ask whether a Target has to run (`begin`) and tell how it ended (`finish`).
 - [`up_to_date_check.h`](src/notch/up_to_date_check.h): `UpToDateCheck`, the `TargetCheck` of a real run:
-  which Targets have a Fingerprint, and when one is stored or removed, also for shared Outputs.
+  which Targets have a Fingerprint, and when one is stored or removed, also for shared Outputs. Writes the
+  warning about an entry of Shared Inputs without a match once for the whole run.
   Depends on `fingerprint`, `entry_path` and `step_report`.
 - [`fingerprint.h`](src/notch/fingerprint.h): works out a Fingerprint (`fingerprint.cc`), and stores,
   compares and removes it (`fingerprint_store.cc`, the only code that knows `.notch/`). Depends on
   `input_files`, `sha256`, `entry_path` and `files`.
-- [`input_files.h`](src/notch/input_files.h): the files that the `inputs` of a Target stand for.
-  Knows nothing of runs or Fingerprints.
+- [`input_files.h`](src/notch/input_files.h): the files that the `inputs` of a Target stand for, with the
+  Shared Inputs that they reach, and which entries match nothing. Knows nothing of runs or Fingerprints.
+- [`shared_inputs.h`](src/notch/shared_inputs.h): `reachedInputs`, the Projects whose Shared Inputs a list of
+  `inputs` reaches through its `@` entries, and the first one that is missing. Looks only at Projects in memory.
+  Used by `run_order.cc` and `outside_entries`; `input_files` follows the entries itself.
 - [`star_pattern.h`](src/notch/star_pattern.h): `matchesStars`, whether a name matches a pattern with `*`.
   Shared by `input_files` and `workspace_members`, which each decide themselves about hidden names. Pure.
 - [`entry_path.h`](src/notch/entry_path.h): what an entry of `inputs` or `outputs` means as a path, on
   the text alone. [`sha256.h`](src/notch/sha256.h): SHA-256 of bytes that come in pieces (ADR 0006). Both are pure.
 - [`outside_entries.h`](src/notch/outside_entries.h): the problems of `inputs` and `outputs` that lead
-  out of the Project. Finds the Workspace file without reading it. Used by `cli.cc`.
+  out of the Project, also in the Shared Inputs that the run reaches. Finds the Workspace file without reading it. Used by `cli.cc`.
 - [`processor_count.h`](src/notch/processor_count.h): the processors that notch may run on, for
   `-j auto`. Used by `cli.cc`, which limits it to 1024.
 - [`prefixed_output.h`](src/notch/prefixed_output.h): turns the bytes of one stream of a Step into
   whole lines with the Target's name in front. No processes, so it is tested on its own.
 - [`step_report.h`](src/notch/step_report.h): the echo, up-to-date, failure and stopping lines, the warnings
-  about Inputs and Fingerprints, those about Services and their last ready check, and the summary, for both ways to run.
+  about Inputs, Shared Inputs and Fingerprints, those about Services and their last ready check, and the summary, for both ways to run.
 - [`target_arguments.h`](src/notch/target_arguments.h): quotes Target arguments for `sh`
   or `cmd.exe` and appends them to a Step.
 - [`version_command.h`](src/notch/version_command.h): the two entries of `notch version`.
   `runVersion` (`version_command.cc`) versions one Project; `runWorkspaceVersion`
   (`workspace_version.cc`) versions several, checking all of them before the first write and
   releasing one repository at a time, one with a bundled Project before that of its bundler.
+  Neither gets a Private Project to version, and `workspace_version.cc` never asks git about private Members.
   Both are built on `chosen_versions` and `version_steps`, and fill a `version_report`.
 - [`version_report.h`](src/notch/version_report.h): the result of a run, with an entry for each
   Project that gets a new Version, and its JSON writer. `runWithReport` wraps the steps of both
@@ -116,7 +122,7 @@ in several `.cc` files.
   and Version arithmetic and comparison, Version tags and the release commit's message are in `versioning.cc`,
   Changelog text in `changelog.cc`.
 - [`git.h`](src/notch/git.h): every git call, made by running the `git` program (ADR 0003). It also
-  finds nested Projects, from the `notch.toml` files git tracks.
+  finds nested Projects, from the `notch.toml` files git tracks; `version_steps` leaves the private ones in.
 - [`process.h`](src/notch/process.h): starts processes (ADR 0002). `runStep` goes through the
   Shell with inherited stdio; `runCaptured` runs a program directly and captures its output;
   `ProcessGroup` runs several Steps at once, waits for what happens to them or until a moment, and stops them
@@ -174,13 +180,14 @@ Elsewhere:
 9. `UpToDateCheck::finish` stores the Fingerprint after a success.
 
 In [`up_to_date_check.cc`](src/notch/up_to_date_check.cc), `begin` gives a Target a Fingerprint only when it
-has `inputs` and each of its own Dependencies has one in this run. `fingerprintOf` finds the Inputs, reads
-them and hashes them with the rest. When that equals the stored one and every Output exists, the Target is up to date,
+has `inputs` and each of its own Dependencies has one in this run. `fingerprintOf` finds the Inputs, also those
+that `@<project>` brings in from the Projects of the run, reads them and hashes them with the rest. When that equals the stored one and every Output exists, the Target is up to date,
 unless there is `--force`. When it isn't, its stored Fingerprint is removed before the first Step, with those
 of Targets that share an Output. `finish` removes the latter again and stores what `begin` worked out. What
 depends on a Target whose Output another one overwrites in this run loses its Fingerprint, so it runs and stores nothing.
 A stored Fingerprint that can't be removed is emptied in its place, so that it doesn't count.
-[Spec 0013](docs/specs/0013-up-to-date-targets.md) has the exact rules.
+[Spec 0013](docs/specs/0013-up-to-date-targets.md) has the exact rules, and
+[spec 0016](docs/specs/0016-shared-inputs.md) those of Shared Inputs.
 
 A stage with listed Targets, as for `notch run dev` with `parallel = ["backend", "frontend"]`, and
 every run with `-j` or that needs a Service, take another way from step 7:
@@ -214,8 +221,10 @@ A run that needs the Workspace differs in `runRun` in `cli.cc`:
 
 - With `--all` or a qualified name, it loads the Workspace before step 5. With `--all`, or only
   qualified names, it skips steps 3 and 4, so there is no current Project.
-- With only plain names, `findOutsideDependency` looks after step 5 for an entry of `depends_on`
-  or `parallel` in another Project, and only then is the Workspace loaded.
+- With only plain names, `findOutsideDependency` looks after the names are checked for an entry of
+  `depends_on` or `parallel` in another Project, or `inputs` that reach another one through `@`, also through
+  the Project's own Shared Inputs. Only when there is one, the Workspace is loaded, before `outside_entries.cc`
+  looks at the paths. Only Targets in the Run order count.
 - The current Project must be a Member. The Workspace's copy of it replaces the one from step 4,
   and echo and failure lines get qualified names.
 
@@ -282,17 +291,21 @@ its turn. [Spec 0014](docs/specs/0014-services.md) has the rules.
 - **The Version line is read without a TOML parser** by `CMakeLists.txt`, `scripts/package.sh` and
   `release.yml`. It must stay `version = "<Version>"` at the start of a line, and no other line in
   `notch.toml` may look like that.
+- **`Project::version` can be `private`**, which is no SemVer Version, so ask `Project::isPrivate` before using it as one.
+  The functions of `versioning.h` must never get it. The printers print it as it is.
 - **The Workspace is read only when a command needs it.** `project`, a run within one
   Project, and plain `version` in a Project without `bundles` or `uses` must work below a broken
   Workspace file, so never search for one earlier.
-- **`loadProject` doesn't check entries of `depends_on` and `parallel` in other Projects**; only `loadWorkspace` does.
-  `runOrder` needs every Project it reaches, so call `findOutsideDependency` first when there is
-  no Workspace.
+- **`loadProject` doesn't check entries of `depends_on`, `parallel` and `inputs` that name other Projects**; only
+  `loadWorkspace` does. `runOrder` needs every Project it reaches, and `findOutsideEntries` and `runTargets` also those
+  that `inputs` reach, so call `findOutsideDependency` first when there is no Workspace.
+- **An `@` entry is no Dependency.** `runOrder` ignores `inputs`, so a Project can be in a run only for its files.
+  Shared Inputs are followed once for each list, not for each way to it, because the ways grow exponentially.
 - **The two searches differ.** Discovery stops at a git repository's root; the search for the
   Workspace file doesn't.
 - **Nested Projects come from git's index, not from the Workspace**, so that every kind of run gives
   the same Version. Any tracked `notch.toml` below a Project root, also a test fixture, takes its
-  folder out of that Project's commits.
+  folder out of that Project's commits, unless the file on disk says that its Project is private.
 - **Only a Workspace run notices a shared Tag pattern.** Plain `notch version` doesn't check
   for one, also when it reads the Workspace.
 - **A Workspace run points into its `Workspace`.** `ProjectSelection`, `ChosenVersions` and
@@ -313,7 +326,7 @@ its turn. [Spec 0014](docs/specs/0014-services.md) has the rules.
 - **Every `begin` that returns `kRun` needs one `finish`**, on every way out, also right before notch ends itself by a
   signal. Without it, a shared Output that was overwritten can still count as up to date.
 - **Text and disk differ for paths in `inputs` and `outputs`.** Whether Outputs overlap or hold an Input, and what an
-  entry with `!` leaves out, is decided on the text of the path, without following symlinks; an entry that includes does
+  entry with `!` leaves out, also of what another Project's list finds, is decided on the text of the path, without following symlinks; an entry that includes does
   follow one that it names.
 - **notch reads Inputs on the thread that handles events**, so with `-j` output and Ctrl-C wait meanwhile.
 - **Tests that use `**` as an Input** must keep notch's redirected output and other files that change out of the

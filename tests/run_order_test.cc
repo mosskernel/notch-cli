@@ -52,6 +52,28 @@ Project withParallel(Project project, const std::string &name, const Names &entr
     return project;
 }
 
+// The entries of inputs that texts, written as in the Project file, stand for.
+std::vector<PathEntry> inputEntries(const Names &texts) {
+    std::vector<PathEntry> entries;
+    for (const std::string &text : texts) {
+        entries.push_back(PathEntry{text});
+    }
+
+    return entries;
+}
+
+// Gives project the Shared Inputs in entries.
+Project withSharedInputs(Project project, const Names &entries) {
+    project.inputs = inputEntries(entries);
+    return project;
+}
+
+// Gives the Target called name of project the inputs in entries.
+Project withInputs(Project project, const std::string &name, const Names &entries) {
+    project.targets.at(name).inputs = inputEntries(entries);
+    return project;
+}
+
 // projectCalled, for tests with only one Project.
 Project projectWith(const std::map<std::string, Names> &dependencies) {
     return projectCalled("demo", dependencies);
@@ -98,10 +120,15 @@ Names runOrderAcross(const std::vector<Project> &projects, const Names &targets)
 
 // What findOutsideDependency finds for targets, which are qualified names, as
 // "<target> -> <dependency>" for an entry of depends_on, "<target> => <dependency>"
-// for one of parallel, or "none".
+// for one of parallel, "<target> @<project>" for one that inputs lead to, or "none".
 std::string outsideDependency(const std::vector<Project> &projects, const Names &targets) {
     const std::optional<OutsideDependency> outside = findOutsideDependency(projects, parsed(targets));
     if (!outside) return "none";
+
+    if (outside->kind == EntryKind::kInputs) {
+        EXPECT_EQ(outside->dependency.target, "");
+        return formatQualifiedName(outside->target) + " @" + outside->dependency.project;
+    }
 
     const std::string arrow = outside->kind == EntryKind::kParallel ? " => " : " -> ";
     return formatQualifiedName(outside->target) + arrow + formatQualifiedName(outside->dependency);
@@ -364,6 +391,22 @@ TEST(RunOrderTest, APlainEntryOfAListIsInTheProjectOfTheParallelTarget) {
     };
 
     EXPECT_EQ(runOrderAcross(projects, {"app/start"}), (Names{"web/dev [web/serve]", "app/start"}));
+}
+
+TEST(RunOrderTest, AProjectThatInputsNameAddsNothingAndMayBeMissing) {
+    const Project project = withInputs(projectWith({{"generate", {}}, {"build", {"generate"}}}), "build", {"@core", "src"});
+
+    EXPECT_EQ(runOrder(project, {"build"}), (Names{"generate", "build"}));
+    EXPECT_EQ(waitsFor(project, {"build"}, "build"), (Names{"generate"}));
+}
+
+TEST(RunOrderTest, NoTargetOfAProjectThatInputsNameRuns) {
+    const std::vector<Project> projects = {
+            withInputs(projectCalled("app", {{"build", {}}}), "build", {"@core"}),
+            withSharedInputs(projectCalled("core", {{"build", {}}}), {"src"}),
+    };
+
+    EXPECT_EQ(runOrderAcross(projects, {"app/build"}), (Names{"app/build"}));
 }
 
 TEST(WaitsForTest, ATargetWithoutDependenciesWaitsForNothing) {
@@ -644,6 +687,70 @@ TEST(OutsideDependencyTest, EachListedTargetIsFollowedBeforeTheNextEntry) {
 
     EXPECT_EQ(outsideDependency({withParallel(project, "dev", {"serve", "api/dev"})}, {"app/dev"}), "app/serve -> core/build");
     EXPECT_EQ(outsideDependency({withParallel(project, "dev", {"api/dev", "serve"})}, {"app/dev"}), "app/dev => api/dev");
+}
+
+TEST(OutsideDependencyTest, NoneWhenInputsReachOnlyPathsAndKnownProjects) {
+    const Project app = withSharedInputs(projectCalled("app", {{"build", {}}}), {"src"});
+    const Project core = withSharedInputs(projectCalled("core", {}), {"src"});
+
+    EXPECT_EQ(outsideDependency({withInputs(app, "build", {"src", "./@core", "!./@core"})}, {"app/build"}), "none");
+    EXPECT_EQ(outsideDependency({withInputs(app, "build", {"@app"})}, {"app/build"}), "none");
+    EXPECT_EQ(outsideDependency({withInputs(app, "build", {"@app", "@core"}), core}, {"app/build"}), "none");
+}
+
+TEST(OutsideDependencyTest, FindsAProjectThatInputsName) {
+    const Project app = withInputs(projectCalled("app", {{"build", {}}}), "build", {"src", "@core", "@net"});
+
+    EXPECT_EQ(outsideDependency({app}, {"app/build"}), "app/build @core");
+}
+
+TEST(OutsideDependencyTest, FindsAProjectThatInputsReachThroughSharedInputs) {
+    const Project app = withSharedInputs(withInputs(projectCalled("app", {{"build", {}}}), "build", {"@app"}), {"src", "@core"});
+    const Project core = withSharedInputs(projectCalled("core", {}), {"@net"});
+
+    EXPECT_EQ(outsideDependency({app}, {"app/build"}), "app/build @core");
+    EXPECT_EQ(outsideDependency({app, core}, {"app/build"}), "app/build @net");
+}
+
+TEST(OutsideDependencyTest, NoneWhenOnlyInputsThatAreNotReachedNameAProject) {
+    const Project project = projectCalled("app", {{"build", {}}, {"lint", {}}, {"serve", {}}});
+    const Project app = withSharedInputs(withInputs(withInputs(project, "build", {"@app"}), "lint", {"src"}), {"@core"});
+
+    EXPECT_EQ(outsideDependency({app}, {"app/lint", "app/serve"}), "none");
+}
+
+TEST(OutsideDependencyTest, TheTargetsOfAProjectThatInputsReachDoNotCount) {
+    const Project app = withInputs(projectCalled("app", {{"build", {}}}), "build", {"@core"});
+    const Project core = withInputs(projectCalled("core", {{"build", {"net/build"}}}), "build", {"@net"});
+
+    EXPECT_EQ(outsideDependency({app, withSharedInputs(core, {"src"})}, {"app/build"}), "none");
+}
+
+TEST(OutsideDependencyTest, FindsAProjectThatTheInputsOfADependencyName) {
+    const Project app = withInputs(projectCalled("app", {{"build", {}}, {"test", {"build"}}}), "build", {"@core"});
+
+    EXPECT_EQ(outsideDependency({app}, {"app/test"}), "app/build @core");
+}
+
+TEST(OutsideDependencyTest, FindsAProjectThatTheInputsOfAListedTargetName) {
+    const Project app = withInputs(projectCalled("app", {{"serve", {}}, {"dev", {}}}), "serve", {"@core"});
+
+    EXPECT_EQ(outsideDependency({withParallel(app, "dev", {"serve", "api/dev"})}, {"app/dev"}), "app/serve @core");
+    EXPECT_EQ(outsideDependency({withParallel(app, "dev", {"api/dev", "serve"})}, {"app/dev"}), "app/dev => api/dev");
+}
+
+TEST(OutsideDependencyTest, DependsOnAndWhatItLeadsToComeBeforeInputs) {
+    const Project direct = withInputs(projectCalled("app", {{"build", {"core/build"}}}), "build", {"@net"});
+    const Project project = projectCalled("app", {{"generate", {"core/build"}}, {"build", {"generate"}}});
+
+    EXPECT_EQ(outsideDependency({direct}, {"app/build"}), "app/build -> core/build");
+    EXPECT_EQ(outsideDependency({withInputs(project, "build", {"@net"})}, {"app/build"}), "app/generate -> core/build");
+}
+
+TEST(OutsideDependencyTest, InputsComeBeforeTheNextEntryThatLeadsElsewhere) {
+    const Project app = withInputs(projectCalled("app", {{"generate", {}}, {"build", {"generate", "core/build"}}}), "generate", {"@net"});
+
+    EXPECT_EQ(outsideDependency({app}, {"app/build"}), "app/generate @net");
 }
 
 // Gives the Target called name of project a ready check, which makes it a Service. It

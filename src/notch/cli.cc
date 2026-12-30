@@ -60,7 +60,7 @@ constexpr std::string_view kUsage =
         "  version [--all] [--dry-run] [--json] [--release] [<project>...]\n"
         "                      bump the Version from Conventional Commits;\n"
         "                      <project>... or --all versions those projects, or\n"
-        "                      every project, of the workspace;\n"
+        "                      every project that isn't private, of the workspace;\n"
         "                      --json prints the result as JSON;\n"
         "                      --release also commits and tags\n";
 
@@ -294,14 +294,20 @@ bool isParallelTarget(const QualifiedName &name, std::span<const Project> projec
     return !projectNamed(projects, name.project)->targets.at(name.target).parallel.empty();
 }
 
+// What the Target of dependency does with what it names, for an error message.
+std::string relationOf(const OutsideDependency &dependency) {
+    if (dependency.kind == EntryKind::kInputs) return "takes the inputs of project '" + dependency.dependency.project + "'";
+
+    const std::string entry = "'" + formatQualifiedName(dependency.dependency) + "'";
+    return dependency.kind == EntryKind::kParallel ? "runs " + entry + " in parallel" : "depends on " + entry;
+}
+
 // Loads the Workspace that dependency of project, the current one, needs. On
 // failure, prints why to err and returns std::nullopt.
 std::optional<Workspace> loadWorkspaceFor(const OutsideDependency &dependency, const Project &project, std::ostream &err) {
     const std::optional<std::filesystem::path> file = findWorkspaceFile(project.root);
     if (!file) {
-        const std::string entry = "'" + formatQualifiedName(dependency.dependency) + "'";
-        const std::string relation = dependency.kind == EntryKind::kParallel ? "runs " + entry + " in parallel" : "depends on " + entry;
-        err << "notch: target '" << dependency.target.target << "' " << relation << ", but no " << kWorkspaceFileName
+        err << "notch: target '" << dependency.target.target << "' " << relationOf(dependency) << ", but no " << kWorkspaceFileName
             << " was found in " << project.root.string() << " or its parents\n";
         return std::nullopt;
     }
@@ -449,11 +455,17 @@ std::optional<VersionRequest> parseVersionRequest(std::span<const std::string_vi
 
 // Runs `notch version` for the current Project: works out its next Version and
 // writes it with its Changelog section. With --release, also commits and tags
-// them. Only a Project that bundles or uses another one needs the Workspace.
+// them. Only a Project that bundles or uses another one needs the Workspace. A
+// private Project is an error, before anything else is looked for.
 int runProjectVersion(const std::optional<std::filesystem::path> &file, const VersionOptions &options,
                       std::ostream &out, std::ostream &err) {
     const std::optional<Project> project = loadProjectFor(file, err);
     if (!project) return kExitProject;
+
+    if (project->isPrivate()) {
+        err << "notch: " << privateProjectProblem(*project) << '\n';
+        return kExitProject;
+    }
 
     std::optional<Workspace> workspace;
     const Project *member = nullptr;
@@ -481,7 +493,7 @@ int runProjectVersion(const std::optional<std::filesystem::path> &file, const Ve
 
 // Runs `notch version` with --all or Project names: loads the Workspace, without
 // a current Project, checks the names against its Members, then versions those
-// or, without names, every Member.
+// or, without names, every Member that isn't private.
 int runChosenVersions(const std::optional<std::filesystem::path> &file, const VersionRequest &request,
                       std::ostream &out, std::ostream &err) {
     const std::optional<Workspace> workspace = loadWorkspaceFrom(workspaceSearchStart(file), err);

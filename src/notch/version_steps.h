@@ -62,8 +62,8 @@ struct PendingVersion {
 };
 
 // Works out project's next Version from two things: the commits since its Version
-// tag that change a path under its root, without those of nested Projects, and the
-// Projects it bundles. Every commit counts when the Version tag names no commit.
+// tag that change a path under its root, without those of nested Projects that aren't
+// private, and the Projects it bundles. Every commit counts when the Version tag names no commit.
 // date is the Changelog section's date, as YYYY-MM-DD. Writes no file.
 //
 // bundled holds every Project that project bundles, sorted by name, also those

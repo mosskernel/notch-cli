@@ -61,18 +61,27 @@ Selection selectFromAll(std::span<const std::string_view> names, std::span<const
     return selection;
 }
 
+std::string privateProjectProblem(const Project &project) {
+    return "project '" + project.name + "' is private and has no version";
+}
+
 ProjectSelection selectProjects(std::span<const std::string_view> names, std::span<const Project> projects) {
     ProjectSelection selection;
     for (const Project &project : projects) {
+        if (project.isPrivate()) continue;
         if (!names.empty() && std::ranges::find(names, project.name) == names.end()) continue;
 
         selection.projects.push_back(&project);
     }
 
     for (const std::string_view name : names) {
-        if (projectNamed(projects, name) != nullptr) continue;
+        const Project *project = projectNamed(projects, name);
 
-        addProblem(selection.problems, "unknown project '" + std::string(name) + "'");
+        if (project == nullptr) {
+            addProblem(selection.problems, "unknown project '" + std::string(name) + "'");
+        } else if (project->isPrivate()) {
+            addProblem(selection.problems, privateProjectProblem(*project));
+        }
     }
 
     return selection;

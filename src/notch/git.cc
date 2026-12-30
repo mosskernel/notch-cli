@@ -193,18 +193,11 @@ std::vector<std::filesystem::path> nestedProjectFolders(const std::filesystem::p
         }
     }
 
-    // Paths sort by component, so a folder comes right before everything in it.
+    // An unmerged file is listed once per version.
     std::sort(folders.begin(), folders.end());
+    folders.erase(std::unique(folders.begin(), folders.end()), folders.end());
 
-    // This drops duplicates too: an unmerged file is listed once per version.
-    std::vector<std::filesystem::path> outermost;
-    for (std::filesystem::path &folder : folders) {
-        if (!outermost.empty() && isInside(folder, outermost.back())) continue;
-
-        outermost.push_back(std::move(folder));
-    }
-
-    return outermost;
+    return folders;
 }
 
 bool tagNamesCommit(const std::filesystem::path &git, const std::filesystem::path &root, std::string_view tag) {

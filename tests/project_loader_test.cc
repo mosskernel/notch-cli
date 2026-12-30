@@ -20,6 +20,16 @@ constexpr std::string_view kProjectTable =
         "name = \"notch\"\n"
         "version = \"0.1.0\"\n";
 
+// The smallest valid [project] table of a private Project, on lines 1 to 3.
+constexpr std::string_view kPrivateProjectTable =
+        "[project]\n"
+        "name = \"contracts\"\n"
+        "version = \"private\"\n";
+
+// The problems that a private Project gets for a key that it can't have, without their position.
+constexpr std::string_view kPrivateTag = "tag cannot be used in a private project, which has no version tags";
+constexpr std::string_view kPrivateBundles = "bundles cannot be used in a private project, which has no version to raise";
+
 // Writes content as notch.toml in temp and loads it.
 Project loadContent(const TempDir &temp, std::string_view content) {
     return loadProject(temp.write("notch.toml", content));
@@ -605,13 +615,13 @@ TEST(ProjectLoaderTest, RejectsInvalidProjectNamesAtTheValue) {
 }
 
 TEST(ProjectLoaderTest, RejectsInvalidVersionsAtTheValue) {
-    for (const std::string version : {"v1.0.0", "1.0", "01.0.0", "1.0.0-"}) {
+    for (const std::string version : {"v1.0.0", "1.0", "01.0.0", "1.0.0-", "", "1.2", "Private", "private "}) {
         SCOPED_TRACE(version);
         const TempDir temp;
 
         const auto problems = problemsIn(temp, "[project]\nname = \"notch\"\nversion = \"" + version + "\"\n");
 
-        EXPECT_EQ(problems, std::vector<std::string>{"3:11: invalid version '" + version + "': expected a SemVer version such as 1.2.0"});
+        EXPECT_EQ(problems, std::vector<std::string>{"3:11: invalid version '" + version + "': expected a SemVer version such as 1.2.0, or 'private'"});
     }
 }
 
@@ -726,7 +736,7 @@ TEST(ProjectLoaderTest, AnInvalidNameInBothTablesIsOnlyReportedAsInvalid) {
 }
 
 TEST(ProjectLoaderTest, RejectsInvalidBundledVersionsAtTheValue) {
-    for (const std::string version : {"", "1", "1.2", "v1.2.0", "01.2.0"}) {
+    for (const std::string version : {"", "1", "1.2", "v1.2.0", "01.2.0", "private"}) {
         SCOPED_TRACE(version);
         const TempDir temp;
 
@@ -761,13 +771,116 @@ TEST(ProjectLoaderTest, ReportsEveryRelationshipProblemWithTheOthersInTheFile) {
                                      "command = \"\"\n");
 
     EXPECT_EQ(problems, (std::vector<std::string>{
-                                "3:11: invalid version '1': expected a SemVer version such as 1.2.0",
+                                "3:11: invalid version '1': expected a SemVer version such as 1.2.0, or 'private'",
                                 "4:13: invalid project name 'Types': use lowercase letters, digits, '-' and '_', starting with a letter or digit",
                                 "4:21: invalid version '1.2': expected a SemVer version such as 1.2.0",
                                 "5:6: project 'api' cannot use itself",
                                 "5:12: invalid major version '^1': expected a number such as 2",
                                 "6:6: project 'core' is in both bundles and uses",
                                 "6:13: core must be a string",
+                                "8:11: command must not be empty",
+                        }));
+}
+
+// Private Projects
+
+TEST(ProjectLoaderTest, LoadsAPrivateProject) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, kPrivateProjectTable);
+
+    EXPECT_EQ(project.version, "private");
+    EXPECT_TRUE(project.isPrivate());
+    EXPECT_FALSE(project.sets_tag_pattern);
+    EXPECT_EQ(project.tag_pattern, "v{version}");
+    EXPECT_TRUE(project.bundles.empty());
+}
+
+TEST(ProjectLoaderTest, AProjectWithASemVerVersionIsNotPrivate) {
+    const TempDir temp;
+
+    EXPECT_FALSE(loadContent(temp, kProjectTable).isPrivate());
+}
+
+TEST(ProjectLoaderTest, APrivateProjectCanHaveUsesInputsAndTargets) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, std::string(kPrivateProjectTable) +
+                                                      "uses.api = \"1\"\n"
+                                                      "inputs = [\"src\"]\n"
+                                                      "[targets.build]\n"
+                                                      "command = \"make\"\n"
+                                                      "inputs = [\"@contracts\"]\n");
+
+    EXPECT_TRUE(project.isPrivate());
+    EXPECT_EQ(relationshipLines(project.uses), std::vector<std::string>{"4:6: api 1"});
+    EXPECT_EQ(pathLines(project.inputs), std::vector<std::string>{"5:11: src"});
+    EXPECT_EQ(project.targets.at("build").steps, std::vector<std::string>{"make"});
+}
+
+TEST(ProjectLoaderTest, RejectsATagInAPrivateProjectAtTheKeyWhateverItsValue) {
+    for (const std::string value : {"\"core@{version}\"", "\"core\"", "1"}) {
+        SCOPED_TRACE(value);
+        const TempDir temp;
+
+        const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) + "tag = " + value + "\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"4:1: " + std::string(kPrivateTag)});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsBundlesInAPrivateProjectAtTheKeyWhateverTheirValue) {
+    for (const std::string value : {"{ types = \"1.2.0\" }", "{}", "1", "{ Types = \"1.2\", contracts = 1 }"}) {
+        SCOPED_TRACE(value);
+        const TempDir temp;
+
+        const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) + "bundles = " + value + "\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"4:1: " + std::string(kPrivateBundles)});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsBundlesInAPrivateProjectAlsoAsATableOrDottedKeys) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, std::string(kPrivateProjectTable) + "[project.bundles]\n"),
+              std::vector<std::string>{"4:10: " + std::string(kPrivateBundles)});
+    EXPECT_EQ(problemsIn(temp, std::string(kPrivateProjectTable) + "bundles.types = \"1.2.0\"\nbundles.core = \"1.0.0\"\n"),
+              std::vector<std::string>{"4:1: " + std::string(kPrivateBundles)});
+}
+
+TEST(ProjectLoaderTest, APrivateProjectIsRecognisedWhenItsVersionComesLast) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp,
+                                     "[project]\n"
+                                     "tag = \"v{version}\"\n"
+                                     "bundles = {}\n"
+                                     "name = \"contracts\"\n"
+                                     "version = \"private\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "2:1: " + std::string(kPrivateTag),
+                                "3:1: " + std::string(kPrivateBundles),
+                        }));
+}
+
+TEST(ProjectLoaderTest, ReportsTheProblemsOfAPrivateProjectWithTheOthersInTheFile) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) +
+                                                   "tag = \"core\"\n"
+                                                   "bundles = { api = \"1.2\" }\n"
+                                                   "uses = { api = \"^1\", contracts = \"1\" }\n"
+                                                   "[targets.build]\n"
+                                                   "command = \"\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "4:1: " + std::string(kPrivateTag),
+                                "5:1: " + std::string(kPrivateBundles),
+                                "6:10: project 'api' is in both bundles and uses",
+                                "6:16: invalid major version '^1': expected a number such as 2",
+                                "6:22: project 'contracts' cannot use itself",
                                 "8:11: command must not be empty",
                         }));
 }
@@ -1451,6 +1564,155 @@ TEST(ProjectLoaderTest, ChecksTheValuesOfInputsAndOutputsAlsoWithParallel) {
                       "8:1: 'outputs' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists",
                       "8:12: invalid output '.': it holds the whole project",
               }));
+}
+
+// Shared Inputs
+
+// kProjectTable with inputs, a TOML value that starts at 4:10, and a Target build whose
+// inputs, which start at 8:10, are target_inputs.
+std::string sharedInputsFile(std::string_view inputs, std::string_view target_inputs = "[\"src\"]") {
+    return std::string(kProjectTable) + "inputs = " + std::string(inputs) + "\n[targets.build]\ncommand = \"x\"\n\ninputs = " + std::string(target_inputs) + "\n";
+}
+
+TEST(ProjectLoaderTest, LoadsSharedInputsAsWrittenWithTheirPositions) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, sharedInputsFile("[\"**\", \"!node_modules\",\n  \"@contracts\"]"));
+
+    EXPECT_EQ(pathLines(project.inputs), (std::vector<std::string>{"4:11: **", "4:17: !node_modules", "5:3: @contracts"}));
+}
+
+TEST(ProjectLoaderTest, AProjectWithoutInputsHasNoSharedInputs) {
+    const TempDir temp;
+
+    EXPECT_TRUE(loadContent(temp, kProjectTable).inputs.empty());
+}
+
+TEST(ProjectLoaderTest, AcceptsSharedInputsThatOnlyNameProjects) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, sharedInputsFile("[\"@core\", \"@2_b-c\"]"));
+
+    EXPECT_EQ(pathLines(project.inputs), (std::vector<std::string>{"4:11: @core", "4:20: @2_b-c"}));
+}
+
+TEST(ProjectLoaderTest, ATargetCanNameItsOwnProjectAndOthersInInputs) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, sharedInputsFile("[\"src\"]", "[\"@notch\", \"@core\"]"));
+
+    EXPECT_EQ(pathLines(project.targets.at("build").inputs), (std::vector<std::string>{"8:11: @notch", "8:21: @core"}));
+}
+
+TEST(ProjectLoaderTest, ATargetCanNameAnotherProjectWhenItsOwnHasNoInputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(pathLines(loadBuild(temp, "inputs = [\"@core\"]\n").inputs), std::vector<std::string>{"7:11: @core"});
+}
+
+TEST(ProjectLoaderTest, AnEntryIsAPathWhenItsAtSignIsNotAtTheStart) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, sharedInputsFile("[\"./@x\", \"!./@x\", \"src/@Core/**\"]", "[\"./@x\", \"!./@x\", \"src/@Core/**\"]"));
+
+    EXPECT_EQ(project.inputs.size(), 3U);
+    EXPECT_EQ(project.targets.at("build").inputs.size(), 3U);
+}
+
+TEST(ProjectLoaderTest, AnAtSignHasNoMeaningInOutputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(pathLines(loadBuild(temp, "outputs = [\"@notch\", \"@Core/x\", \"!@a\"]\n").outputs),
+              (std::vector<std::string>{"7:12: @notch", "7:22: @Core/x", "7:33: !@a"}));
+}
+
+TEST(ProjectLoaderTest, SharedInputsHaveTheSameProblemsAsThoseOfATarget) {
+    const TempDir temp;
+    const std::string bad_path = "': expected a relative path or pattern, with '..' only at the start";
+
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("\"src\"")), std::vector<std::string>{"4:10: inputs must be an array of strings"});
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[]")), std::vector<std::string>{"4:10: inputs must not be empty"});
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"!a\"]")), std::vector<std::string>{"4:10: inputs needs an entry without '!'"});
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"a\", \"a\", \"/b\", \"c**\"]")),
+              (std::vector<std::string>{
+                      "4:16: inputs lists 'a' more than once",
+                      "4:21: invalid input '/b" + bad_path,
+                      "4:27: invalid input 'c**': '**' must be a whole folder name",
+              }));
+}
+
+TEST(ProjectLoaderTest, RejectsAnAtSignWithoutExactlyAProjectNameAfterIt) {
+    const TempDir temp;
+
+    for (const std::string entry : {"@", "@Core", "@core/src", "@angular/core/**", "@@core", "@-a", "@/..", "@a**"}) {
+        const std::string list = "[\"ok\", \"" + entry + "\"]";
+        const std::string problem = "invalid input '" + entry + "': expected @<project>, or './@...' for a path";
+
+        EXPECT_EQ(problemsIn(temp, sharedInputsFile(list)), std::vector<std::string>{"4:17: " + problem});
+        EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"src\"]", list)), std::vector<std::string>{"8:17: " + problem});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsExcludingAProject) {
+    const TempDir temp;
+
+    for (const std::string entry : {"!@", "!@core", "!@notch", "!@Core/**", "!@a/.."}) {
+        const std::string list = "[\"ok\", \"" + entry + "\"]";
+        const std::string problem = "invalid input '" + entry + "': '!' cannot exclude a project, write '!./@...' for a path";
+
+        EXPECT_EQ(problemsIn(temp, sharedInputsFile(list)), std::vector<std::string>{"4:17: " + problem});
+        EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"src\"]", list)), std::vector<std::string>{"8:17: " + problem});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsSharedInputsThatIncludeTheirOwnProject) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"src\", \"@notch\"]")), std::vector<std::string>{"4:18: project 'notch' cannot include its own inputs"});
+}
+
+TEST(ProjectLoaderTest, SharedInputsMayComeBeforeTheNameOfTheirProject) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, "[project]\ninputs = [\"@notch\"]\nname = \"notch\"\nversion = \"0.1.0\"\n"),
+              std::vector<std::string>{"2:11: project 'notch' cannot include its own inputs"});
+}
+
+TEST(ProjectLoaderTest, RejectsATargetThatNamesItsOwnProjectWithoutInputs) {
+    const TempDir temp;
+
+    EXPECT_EQ(buildProblems(temp, "inputs = [\"src\", \"@notch\"]\n"), std::vector<std::string>{"7:18: inputs names project 'notch', which has no inputs"});
+}
+
+TEST(ProjectLoaderTest, ATargetMayNameItsOwnProjectWhenThatHasAnInputsKeyWithAProblem) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[]", "[\"@notch\"]")), std::vector<std::string>{"4:10: inputs must not be empty"});
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("1", "[\"@notch\"]")), std::vector<std::string>{"4:10: inputs must be an array of strings"});
+}
+
+TEST(ProjectLoaderTest, ARepeatedEntryThatNamesAProjectIsOnlyReportedAsRepeated) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, sharedInputsFile("[\"@notch\", \"@notch\", \"@\", \"@\", \"!@a\", \"!@a\"]")),
+              (std::vector<std::string>{
+                      "4:11: project 'notch' cannot include its own inputs",
+                      "4:21: inputs lists '@notch' more than once",
+                      "4:31: invalid input '@': expected @<project>, or './@...' for a path",
+                      "4:36: inputs lists '@' more than once",
+                      "4:41: invalid input '!@a': '!' cannot exclude a project, write '!./@...' for a path",
+                      "4:48: inputs lists '!@a' more than once",
+              }));
+}
+
+TEST(ProjectLoaderTest, WithoutAValidProjectNameNoEntryNamesTheOwnProject) {
+    const TempDir temp;
+    const std::string inputs = "inputs = [\"@notch\"]\n";
+    const std::string target = "[targets.build]\ncommand = \"x\"\n" + inputs;
+
+    EXPECT_EQ(problemsIn(temp, "[project]\nversion = \"0.1.0\"\n" + inputs + target), std::vector<std::string>{"1:1: [project] is missing required key 'name'"});
+    EXPECT_EQ(problemsIn(temp, "[project]\nversion = \"0.1.0\"\n" + target), std::vector<std::string>{"1:1: [project] is missing required key 'name'"});
+    EXPECT_EQ(problemsIn(temp, target), std::vector<std::string>{"0:0: missing required table [project]"});
 }
 
 // Services

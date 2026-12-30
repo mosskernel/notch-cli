@@ -149,6 +149,23 @@ TEST(WorkspacePrinterTest, NamesAndVersionsArePaddedToTheLongestOfAnyMember) {
               "  mid        2.0.0       c\n");
 }
 
+TEST(WorkspacePrinterTest, APrivateProjectPrintsPrivateInTheVersionColumn) {
+    const Workspace mixed = workspace({
+            member("api", "1.4.0", "apps/api", {}),
+            member("contracts", "private", "libs/contracts", {}),
+    });
+
+    const std::string output = print(mixed);
+
+    EXPECT_EQ(output,
+              "root: /home/me/work\n"
+              "file: /home/me/work/notch-workspace.toml\n"
+              "\n"
+              "projects:\n"
+              "  api        1.4.0    apps/api\n"
+              "  contracts  private  libs/contracts\n");
+}
+
 TEST(WorkspacePrinterTest, TargetNamesArePaddedPerProject) {
     const Workspace uneven = workspace({
             member("app", "1.0.0", "app", {target("a", "First"), target("lint:format", "")}),

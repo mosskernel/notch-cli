@@ -39,6 +39,13 @@ void writeUpToDate(std::ostream &log, std::string_view shown_name);
 // in the Project file.
 void writeUnmatchedInput(std::ostream &log, std::string_view shown_name, std::string_view entry);
 
+// The warning for an entry of a Project's Shared Inputs without a match: "notch: warning:
+// input '<entry>' of project '<project>' matches no file, so targets that use it always
+// run". entry is as written in that Project's file, so it can be "@<other>", and project
+// is the plain name of the Project. Writes the line on every call: that it comes once in a
+// run is for the caller.
+void writeUnmatchedSharedInput(std::ostream &log, std::string_view project, std::string_view entry);
+
 // The warning for an Input, or a folder that may hold some, that can't be read: "notch:
 // warning: cannot read input '<path>' of target '<name>': <reason>". path is relative to
 // the Project root, with '/', as UnreadableInput in input_files.h has it.

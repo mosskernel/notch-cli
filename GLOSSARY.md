@@ -18,6 +18,7 @@ release.
 A relationship between two Projects: one, the bundler, ships the other's code as
 part of itself. A new Version of the bundled Project raises the bundler at least
 as much. The bundler's Project file records the Version it last shipped.
+A [Private Project](#private-project) can't be part of one.
 
 - **Avoid:** hard dependency, include, embed
 - **In code:** the `[project.bundles]` table of `notch.toml`; `Relationship`, `Project::bundles` in
@@ -79,11 +80,11 @@ success. A Target without Inputs, or with a Dependency that has no Fingerprint, 
 ## Input
 
 A file that a Target reads and that can change its result. A Target declares its Inputs
-with paths and patterns in `inputs`.
+with paths and patterns in `inputs`, and can include [Shared Inputs](#shared-inputs) there.
 
 - **Avoid:** source, a Dependency (that is a Target), what a Step reads from the terminal (stdin)
 - **In code:** `Target::inputs` in `src/notch/project.h`; `InputFile`, `findInputFiles` in `src/notch/input_files.h`
-- **See also:** [Fingerprint](#fingerprint), [Output](#output)
+- **See also:** [Fingerprint](#fingerprint), [Output](#output), [Shared Inputs](#shared-inputs)
 
 ## Job
 
@@ -130,10 +131,20 @@ can run at the same time too, but only a Parallel Target runs several in one Job
   `src/notch/process.h`
 - **See also:** [Dependency](#dependency), [Job](#job), [Run order](#run-order), [Target](#target)
 
+## Private Project
+
+A Project that is never released, such as an internal package that others ship, or
+end-to-end tests. It has no Version, Version tags or Changelog. Its changes count
+for the closest Project with a Version whose folder it is in, and for no other Project.
+
+- **Avoid:** internal project, unversioned project, unreleased (a Project with a Version that has no Release yet)
+- **In code:** `version = "private"` in `notch.toml`; `Project::isPrivate` in `src/notch/project.h`
+- **See also:** [Bundle](#bundle), [Project](#project), [Version](#version)
+
 ## Project
 
-A codebase that notch manages. It has a name, a Version, and a set of Targets,
-all declared in its Project file.
+A codebase that notch manages. It has a name, a Version unless it is a
+[Private Project](#private-project), and a set of Targets, all declared in its Project file.
 
 - **Avoid:** workspace (a [Workspace](#workspace) is a group of Projects), repo (a git
   repository can hold a Project but is not one)
@@ -203,6 +214,17 @@ at the end of the run. In a run where nothing depends on it, it is an ordinary T
 - **Avoid:** daemon, server (one kind of Service), background target, continuous target
 - **In code:** the `ready` key of `notch.toml`; `Target::ready` in `src/notch/project.h`
 - **See also:** [Dependency](#dependency), [Job](#job), [Parallel Target](#parallel-target), [Target](#target)
+
+## Shared Inputs
+
+The Inputs that a Project declares once, in `inputs` of its `[project]` table. The entry
+`@<project>` includes them in the `inputs` of a Target or of another Project. They do nothing
+for a Target that doesn't include them.
+
+- **Avoid:** default inputs, input set, project inputs
+- **In code:** `Project::inputs`, `namedProject` in `src/notch/project.h`; `ReachedInputs`,
+  `reachedInputs` in `src/notch/shared_inputs.h`
+- **See also:** [Input](#input), [Project](#project)
 
 ## Shell
 

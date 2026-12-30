@@ -49,6 +49,11 @@ void writeUnmatchedInput(std::ostream &log, std::string_view shown_name, std::st
         << std::flush;
 }
 
+void writeUnmatchedSharedInput(std::ostream &log, std::string_view project, std::string_view entry) {
+    log << "notch: warning: input '" << entry << "' of project '" << project << "' matches no file, so targets that use it always run\n"
+        << std::flush;
+}
+
 void writeUnreadableInput(std::ostream &log, std::string_view shown_name, std::string_view path, std::string_view reason) {
     log << "notch: warning: cannot read input '" << path << "' of target '" << shown_name << "': " << reason << '\n'
         << std::flush;
