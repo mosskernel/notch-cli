@@ -74,7 +74,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
   - Another Project's name is not checked: that is for `loadWorkspace`. Only `@` entries is a valid list. `@` in
     `outputs` has no meaning.
 - **Verify:** `notch run test -- -R ProjectLoaderTest`
-- [ ] Done
+- [x] Done
 
 ### B. The Workspace gives every problem between Projects
 
@@ -88,7 +88,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
     can't be in a cycle. Test cycles of two and of three Projects, each reported once, and a diamond, which is no cycle.
   - The core's loader already loads `@` entries, so this doesn't wait for A. Don't test what A reports.
 - **Verify:** `notch run test -- -R WorkspaceLoaderTest`
-- [ ] Done
+- [x] Done
 
 ### C. A run loads the Workspace when its Inputs need it
 
@@ -103,7 +103,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
   - Test: directly and through the Project's own Shared Inputs, no Workspace file, not a Member, and a Target that reaches
     no other Project while another Target in the file does, also below a broken Workspace file.
 - **Verify:** `notch run test -- -R 'RunOrder|OutsideDependency|RunCommand'`
-- [ ] Done
+- [x] Done
 
 ### D. Entries with ".." in Shared Inputs are checked
 
@@ -114,7 +114,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
   Project, and the Workspace file is searched from there. A Project can now be reached only through `@`. The
   problems come in the order of the Decisions. A list that no Target in the run reaches gives nothing.
 - **Verify:** `notch run test -- -R OutsideEntriesTest`
-- [ ] Done
+- [x] Done
 
 ### E. The files of a list with Shared Inputs are found
 
@@ -144,7 +144,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
     Target, and by one of two ways, which does read it), an excluded folder without a match in it and one that doesn't exist, and about 20 stacked diamonds, which must finish at once. All
     existing tests keep passing: without `@`, nothing changes.
 - **Verify:** `notch run test -- -R InputFilesTest`
-- [ ] Done
+- [x] Done
 
 ### F. Warnings come once, and Fingerprints don't depend on where entries are
 
@@ -170,7 +170,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
   `!**/*.spec.ts` against `!../../libs/**/*.spec.ts`; that a Target can add a file back; and that `outputs` of other Targets
   need excluding when the list has `**`. Add `@<project>` and `./@<path>` to the table of entries, and link spec 0016.
 - **Verify:** read against the spec; every TOML example is valid by its rules.
-- [ ] Done
+- [x] Done
 
 ## Integration
 
