@@ -529,7 +529,7 @@ TEST_F(WorkspaceVersionTest, ANewVersionOfADependencyGivesNoBump) {
     build.name = "build";
     build.steps = {"true"};
     workspace_.projects[0].targets["build"] = build;
-    build.depends_on = {Dependency{.project = "core", .target = "build"}};
+    build.depends_on = {TargetReference{.project = "core", .target = "build"}};
     workspace_.projects[1].targets["build"] = build;
     repository_.commit("feat: a", "core/file.txt");
 

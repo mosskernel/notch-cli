@@ -3,8 +3,6 @@
 
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -33,12 +31,6 @@ Result runNotch(const std::vector<std::string_view> &args) {
     return {exit_code, out.str(), err.str()};
 }
 
-// The whole content of file, or empty when it can't be read.
-std::string readFile(const std::filesystem::path &file) {
-    std::ifstream stream(file, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
-}
-
 // A notch.toml for the demo Project with the given [targets.*] tables.
 std::string projectFile(std::string_view targets) {
     return "[project]\nname = \"demo\"\nversion = \"1.0.0\"\n" + std::string(targets);
@@ -54,7 +46,7 @@ std::string recordStep(std::string_view file) {
 // The arguments that a recordStep wrote to file. Empty when it got none, and
 // also when file doesn't exist.
 std::vector<std::string> recordedArguments(const std::filesystem::path &file) {
-    const std::string content = readFile(file);
+    const std::string content = contentOf(file);
 
     std::vector<std::string> arguments;
     std::size_t start = 0;
@@ -94,10 +86,10 @@ protected:
         return result.code;
     }
 
-    std::string out() const { return readFile(dir_.path() / "out.txt"); }
+    std::string out() const { return contentOf(dir_.path() / "out.txt"); }
     // notch writes stderr in text mode, which ends lines with \r\n on Windows.
     std::string err() const {
-        std::string text = readFile(dir_.path() / "err.txt");
+        std::string text = contentOf(dir_.path() / "err.txt");
         std::erase(text, '\r');
         return text;
     }
@@ -153,8 +145,8 @@ TEST_F(RunEndToEndTest, StepsRunInTheRootOrTheTargetsCwdWhenStartedInASubfolder)
     EXPECT_TRUE(std::filesystem::exists(dir_.path() / "sub" / "here.txt"));
     EXPECT_FALSE(std::filesystem::exists(src / "here.txt"));
 #ifndef _WIN32
-    EXPECT_EQ(readFile(dir_.path() / "here.txt"), dir_.path().string() + "\n");
-    EXPECT_EQ(readFile(dir_.path() / "sub" / "here.txt"), (dir_.path() / "sub").string() + "\n");
+    EXPECT_EQ(contentOf(dir_.path() / "here.txt"), dir_.path().string() + "\n");
+    EXPECT_EQ(contentOf(dir_.path() / "sub" / "here.txt"), (dir_.path() / "sub").string() + "\n");
 #endif
 }
 

@@ -8,6 +8,7 @@
 // After windows.h, which it needs.
 #include <shellapi.h>
 
+#include <atomic>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -82,10 +83,10 @@ std::string readTrimmed(const std::filesystem::path &file) {
     return text;
 }
 
-// The programs runCaptured starts in these tests are this test executable
-// itself. With kChildVariable set it acts as the named program and exits
-// before GoogleTest starts. That gives exact bytes and arguments, which
-// cmd.exe, with its own quoting rules, can't.
+// The programs runCaptured starts in these tests, and the Steps that press a key,
+// are this test executable itself. With kChildVariable set it acts as the named
+// program and exits before GoogleTest starts. That gives exact bytes and
+// arguments, which cmd.exe, with its own quoting rules, can't.
 constexpr const wchar_t *kChildVariable = L"NOTCH_TEST_CHILD";
 
 // More than any pipe holds.
@@ -113,16 +114,26 @@ struct ArgumentsDeleter {
     void operator()(wchar_t **arguments) const { LocalFree(arguments); }
 };
 
-// Writes each argument to stdout, followed by a NUL byte.
-void printArguments() {
+// The arguments of this process, without the program name.
+std::vector<std::string> ownArguments() {
     int count = 0;
     const std::unique_ptr<wchar_t *[], ArgumentsDeleter> arguments(CommandLineToArgvW(GetCommandLineW(), &count));
     if (arguments == nullptr) {
         ExitProcess(91);
     }
 
+    std::vector<std::string> own;
     for (int i = 1; i < count; ++i) {
-        writeAll(STD_OUTPUT_HANDLE, toUtf8(arguments[static_cast<std::size_t>(i)]) + '\0');
+        own.push_back(toUtf8(arguments[static_cast<std::size_t>(i)]));
+    }
+
+    return own;
+}
+
+// Writes each argument to stdout, followed by a NUL byte.
+void printArguments() {
+    for (const std::string &argument : ownArguments()) {
+        writeAll(STD_OUTPUT_HANDLE, argument + '\0');
     }
 }
 
@@ -147,6 +158,67 @@ void flood() {
     writeAll(STD_ERROR_HANDLE, std::string(kFloodSize, 'e'));
 }
 
+std::filesystem::path testExecutable() {
+    std::wstring file(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, file.data(), static_cast<DWORD>(file.size()));
+    file.resize(length);
+
+    return std::filesystem::path(file);
+}
+
+// Whether this process, as a Step, got the key press that it generated.
+constinit std::atomic<bool> step_got_key{false};
+
+BOOL WINAPI catchKey(DWORD /*type*/) {
+    step_got_key = true;
+    return TRUE;
+}
+
+// Acts as a Step that presses a key on its console, which reaches notch too, catches
+// it and exits with a code of its own. The Step is "<key> <exit code>", where the key
+// is ctrl-c, ctrl-break or none.
+void pressKey() {
+    const std::string step = ownArguments().back();
+    const std::string key = step.substr(0, step.find(' '));
+
+    if (key != "none") {
+        SetConsoleCtrlHandler(catchKey, TRUE);
+        if (GenerateConsoleCtrlEvent(key == "ctrl-c" ? CTRL_C_EVENT : CTRL_BREAK_EVENT, 0) == FALSE) {
+            ExitProcess(94);
+        }
+
+        for (int i = 0; i < 1000 && !step_got_key; ++i) {
+            Sleep(10);
+        }
+        if (!step_got_key) {
+            ExitProcess(95);
+        }
+
+        // notch gets it in another process, which may be later.
+        Sleep(1000);
+    }
+
+    ExitProcess(step.ends_with('1') ? 1 : 0);
+}
+
+// Where driveSteps leaves the results, since it has no streams of its own.
+constexpr const char *kResultsFile = "results.txt";
+
+// Acts as notch: runs each argument as a pressKey Step, and writes a line with the
+// exit code and whether notch was interrupted for each.
+void driveSteps() {
+    // A process group of its own, as some test runners use, starts without Ctrl-C.
+    SetConsoleCtrlHandler(nullptr, FALSE);
+
+    const Shell shell{ShellKind::kSh, testExecutable()};
+    std::ofstream results(kResultsFile, std::ios::binary);
+    for (const std::string &step : ownArguments()) {
+        const StepResult result = runStep(shell, step, {}, {{"NOTCH_TEST_CHILD", "press-key"}});
+        results << (result.end == StepResult::End::kExited ? "exited " : "interrupted ") << result.code
+                << (result.notch_interrupted ? " notch interrupted\n" : "\n");
+    }
+}
+
 // Acts as the program named by kChildVariable and exits, or returns false
 // when it isn't set.
 bool runAsChild() {
@@ -163,6 +235,10 @@ bool runAsChild() {
         flood();
     } else if (program == L"cwd") {
         writeAll(STD_OUTPUT_HANDLE, toUtf8(std::filesystem::current_path().native()));
+    } else if (program == L"press-key") {
+        pressKey();
+    } else if (program == L"drive-steps") {
+        driveSteps();
     } else if (program == L"fail") {
         writeAll(STD_OUTPUT_HANDLE, "some output");
         writeAll(STD_ERROR_HANDLE, "a reason");
@@ -177,19 +253,47 @@ bool runAsChild() {
 // Initialized before main, so a child never reaches GoogleTest.
 [[maybe_unused]] const bool kIsChild = runAsChild();
 
-std::filesystem::path testExecutable() {
-    std::wstring file(32768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, file.data(), static_cast<DWORD>(file.size()));
-    file.resize(length);
-
-    return std::filesystem::path(file);
-}
-
 // Runs this executable as the child program with args in cwd.
 CapturedResult runChild(const wchar_t *program, const std::vector<std::string> &args, const std::filesystem::path &cwd) {
     const ScopedVariable child(kChildVariable, program);
 
     return runCaptured(testExecutable(), args, cwd);
+}
+
+// Runs steps, each for pressKey, with driveSteps in a console of its own, so that the
+// keys reach nothing else. Returns the lines that it wrote, or what went wrong.
+std::string resultsOfSteps(const std::vector<std::string> &steps) {
+    const TempDir dir;
+    const ScopedVariable child(kChildVariable, L"drive-steps");
+
+    std::wstring command_line = L"\"" + testExecutable().native() + L"\"";
+    for (const std::string &step : steps) {
+        command_line += L" \"" + std::wstring(step.begin(), step.end()) + L"\"";
+    }
+
+    STARTUPINFOW startup{};
+    startup.cb = static_cast<DWORD>(sizeof(startup));
+    PROCESS_INFORMATION process{};
+    if (CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.path().c_str(),
+                       &startup, &process) == FALSE) {
+        return "the driver didn't start";
+    }
+
+    CloseHandle(process.hThread);
+    DWORD exit_code = 0;
+    const bool ended = WaitForSingleObject(process.hProcess, 60 * 1000) == WAIT_OBJECT_0;
+    if (ended) {
+        GetExitCodeProcess(process.hProcess, &exit_code);
+    } else {
+        TerminateProcess(process.hProcess, 97);
+        WaitForSingleObject(process.hProcess, INFINITE);
+    }
+    CloseHandle(process.hProcess);
+
+    if (!ended) return "the driver hangs";
+    if (exit_code != 0) return "the driver exited with " + std::to_string(exit_code);
+
+    return readTrimmed(dir.path() / kResultsFile);
 }
 
 TEST(ProcessWindowsTest, FindShellFallsBackToCmdWithoutShOnPath) {
@@ -228,6 +332,22 @@ TEST(ProcessWindowsTest, ControlCExitIsAnInterrupt) {
 
     EXPECT_EQ(result.end, StepResult::End::kInterrupted);
     EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessWindowsTest, ACtrlCThatNotchGotIsReportedHoweverTheStepExits) {
+    EXPECT_EQ(resultsOfSteps({"ctrl-c 0", "ctrl-c 1"}), "exited 0 notch interrupted\nexited 1 notch interrupted");
+}
+
+TEST(ProcessWindowsTest, ACtrlBreakThatNotchGotIsReported) {
+    EXPECT_EQ(resultsOfSteps({"ctrl-break 0"}), "exited 0 notch interrupted");
+}
+
+TEST(ProcessWindowsTest, AStepWithoutACtrlCDoesNotReportOne) {
+    EXPECT_EQ(resultsOfSteps({"none 0"}), "exited 0");
+}
+
+TEST(ProcessWindowsTest, ACtrlCDuringAnEarlierStepIsNotReportedAgain) {
+    EXPECT_EQ(resultsOfSteps({"ctrl-c 0", "none 1"}), "exited 0 notch interrupted\nexited 1");
 }
 
 TEST(ProcessWindowsTest, CmdStepRunsInCwd) {

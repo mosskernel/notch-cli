@@ -37,9 +37,9 @@ void throwIfAny(std::vector<Diagnostic> problems) {
     if (!problems.empty()) throw WorkspaceError(std::move(problems));
 }
 
-// The problem of dependency, an entry in project's file.
-Diagnostic atDependency(const Project &project, const Dependency &dependency, std::string message) {
-    return Diagnostic{project.file, dependency.line, dependency.column, std::move(message)};
+// The problem of reference, an entry in project's file.
+Diagnostic atReference(const Project &project, const TargetReference &reference, std::string message) {
+    return Diagnostic{project.file, reference.line, reference.column, std::move(message)};
 }
 
 // The problem of relationship, an entry in project's file.
@@ -163,23 +163,31 @@ void addUnknownProjects(const std::vector<Project> &projects, const Project &pro
     }
 }
 
-// Stage 4: checks that every Dependency in another Project exists, and every
-// Project that another one bundles or uses.
+// Adds a problem for each entry of references, the list called key of a Target in
+// project's file, that names a Project or a Target in another one that doesn't
+// exist.
+void addUnknownTargets(const std::vector<Project> &projects, const Project &project, const std::string &key, const std::vector<TargetReference> &references, std::vector<Diagnostic> &problems) {
+    for (const TargetReference &reference : references) {
+        if (reference.project.empty()) continue;
+
+        const Project *other = projectNamed(projects, reference.project);
+        if (other == nullptr) {
+            problems.push_back(atReference(project, reference, key + " names unknown project '" + reference.project + "'"));
+        } else if (!other->targets.contains(reference.target)) {
+            problems.push_back(atReference(project, reference, key + " names unknown target '" + formatQualifiedName({reference.project, reference.target}) + "'"));
+        }
+    }
+}
+
+// Stage 4: checks that every Target in another Project that depends_on or
+// parallel names exists, and every Project that another one bundles or uses.
 void checkReferences(const std::vector<Project> &projects) {
     std::vector<Diagnostic> problems;
     for (const Project &project : projects) {
         std::vector<Diagnostic> in_project;
         for (const auto &[name, target] : project.targets) {
-            for (const Dependency &dependency : target.depends_on) {
-                if (dependency.project.empty()) continue;
-
-                const Project *other = projectNamed(projects, dependency.project);
-                if (other == nullptr) {
-                    in_project.push_back(atDependency(project, dependency, "depends_on names unknown project '" + dependency.project + "'"));
-                } else if (!other->targets.contains(dependency.target)) {
-                    in_project.push_back(atDependency(project, dependency, "depends_on names unknown target '" + formatQualifiedName({dependency.project, dependency.target}) + "'"));
-                }
-            }
+            addUnknownTargets(projects, project, "depends_on", target.depends_on, in_project);
+            addUnknownTargets(projects, project, "parallel", target.parallel, in_project);
         }
         addUnknownProjects(projects, project, "bundles", project.bundles, in_project);
         addUnknownProjects(projects, project, "uses", project.uses, in_project);
@@ -190,10 +198,63 @@ void checkReferences(const std::vector<Project> &projects) {
     throwIfAny(std::move(problems));
 }
 
-// The qualified name, as text, of the Target that dependency, an entry in
+// The qualified name, as text, of the Target that reference, an entry in
 // project's file, names.
-std::string dependencyName(const Project &project, const Dependency &dependency) {
-    return formatQualifiedName({dependency.project.empty() ? project.name : dependency.project, dependency.target});
+std::string referencedName(const Project &project, const TargetReference &reference) {
+    return formatQualifiedName({reference.project.empty() ? project.name : reference.project, reference.target});
+}
+
+// The qualified names, as text, of the Targets that references, a list in
+// project's file, names.
+std::vector<std::string> referencedNames(const Project &project, const std::vector<TargetReference> &references) {
+    std::vector<std::string> names;
+    for (const TargetReference &reference : references) {
+        names.push_back(referencedName(project, reference));
+    }
+
+    return names;
+}
+
+// reference as the Project file writes it: plain for a Target of the same Project.
+std::string asWritten(const TargetReference &reference) {
+    return reference.project.empty() ? reference.target : formatQualifiedName({reference.project, reference.target});
+}
+
+// What every Target of projects leads to, by qualified name as text.
+std::map<std::string, TargetEdges> targetGraph(const std::vector<Project> &projects) {
+    std::map<std::string, TargetEdges> graph;
+    for (const Project &project : projects) {
+        for (const auto &[name, target] : project.targets) {
+            graph[formatQualifiedName({project.name, name})] = TargetEdges{referencedNames(project, target.depends_on), referencedNames(project, target.parallel), !target.ready.empty()};
+        }
+    }
+
+    return graph;
+}
+
+// Adds a problem for each entry of a parallel list in project's file that is a
+// Parallel Target itself or that has to finish before the list starts. graph is
+// what targetGraph gives.
+void addUnrunnableEntries(const Project &project, const std::map<std::string, TargetEdges> &graph, std::vector<Diagnostic> &problems) {
+    for (const auto &[name, target] : project.targets) {
+        if (target.parallel.empty()) continue;
+
+        std::map<std::size_t, std::string> dependents;
+        for (const BlockedEntry &blocked : findBlockedEntries(graph, formatQualifiedName({project.name, name}))) {
+            dependents[blocked.entry] = blocked.dependent ? asWritten(target.parallel[*blocked.dependent]) : name;
+        }
+
+        for (std::size_t index = 0; index < target.parallel.size(); ++index) {
+            const TargetReference &entry = target.parallel[index];
+            const auto dependent = dependents.find(index);
+
+            if (!graph.at(referencedName(project, entry)).parallel.empty()) {
+                problems.push_back(atReference(project, entry, "parallel lists '" + asWritten(entry) + "', which has a 'parallel' list itself"));
+            } else if (dependent != dependents.end()) {
+                problems.push_back(atReference(project, entry, "parallel lists '" + asWritten(entry) + "', but '" + dependent->second + "' depends on it"));
+            }
+        }
+    }
 }
 
 // The part of a cycle that its problem needs, besides the name it starts with.
@@ -217,21 +278,18 @@ std::map<std::string, Cycle> cyclesByFirstName(const std::map<std::string, std::
     return cycles;
 }
 
-// The cycles of Dependencies, by the qualified name of their first Target. The
-// names are compared as text, because that decides which Target a cycle starts
-// with.
-std::map<std::string, Cycle> dependencyCycles(const std::vector<Project> &projects) {
-    std::map<std::string, std::vector<std::string>> graph;
-    for (const Project &project : projects) {
-        for (const auto &[name, target] : project.targets) {
-            std::vector<std::string> &edges = graph[formatQualifiedName({project.name, name})];
-            for (const Dependency &dependency : target.depends_on) {
-                edges.push_back(dependencyName(project, dependency));
-            }
-        }
+// The cycles of Targets in graph, which is what targetGraph gives, by the
+// qualified name of their first Target. The names are compared as text, because
+// that decides which Target a cycle starts with.
+std::map<std::string, Cycle> dependencyCycles(const std::map<std::string, TargetEdges> &graph) {
+    std::map<std::string, std::vector<std::string>> all_edges;
+    for (const auto &[name, edges] : graph) {
+        std::vector<std::string> &names = all_edges[name];
+        names = edges.depends_on;
+        names.insert(names.end(), edges.parallel.begin(), edges.parallel.end());
     }
 
-    return cyclesByFirstName(graph);
+    return cyclesByFirstName(all_edges);
 }
 
 // The cycles of Projects that bundle each other, by the name of their first
@@ -248,15 +306,20 @@ std::map<std::string, Cycle> bundleCycles(const std::vector<Project> &projects) 
     return cyclesByFirstName(graph);
 }
 
-// Adds a problem for each of cycles that starts with a Target of project.
+// Adds a problem for each of cycles that starts with a Target of project, at the
+// entry that leads to its second Target: the one in depends_on when both lists
+// have it.
 void addDependencyCycles(const Project &project, const std::map<std::string, Cycle> &cycles, std::vector<Diagnostic> &problems) {
     for (const auto &[name, target] : project.targets) {
         const auto cycle = cycles.find(formatQualifiedName({project.name, name}));
         if (cycle == cycles.end()) continue;
 
-        for (const Dependency &dependency : target.depends_on) {
-            if (dependencyName(project, dependency) == cycle->second.second) {
-                problems.push_back(atDependency(project, dependency, "dependency cycle: " + cycle->second.path));
+        std::vector<TargetReference> entries = target.depends_on;
+        entries.insert(entries.end(), target.parallel.begin(), target.parallel.end());
+
+        for (const TargetReference &entry : entries) {
+            if (referencedName(project, entry) == cycle->second.second) {
+                problems.push_back(atReference(project, entry, "dependency cycle: " + cycle->second.path));
                 break;
             }
         }
@@ -275,15 +338,18 @@ void addBundleCycle(const Project &project, const std::map<std::string, Cycle> &
     }
 }
 
-// Stage 5: checks that no Dependencies form a cycle, and no Projects bundle each
-// other. Every Dependency and every bundled Project must exist.
-void checkCycles(const std::vector<Project> &projects) {
-    const std::map<std::string, Cycle> dependency_cycles = dependencyCycles(projects);
+// Stage 5: checks that every parallel list can run, that no Targets form a cycle
+// through depends_on and parallel, and that no Projects bundle each other. Every
+// Target and every bundled Project that is named must exist.
+void checkListsAndCycles(const std::vector<Project> &projects) {
+    const std::map<std::string, TargetEdges> graph = targetGraph(projects);
+    const std::map<std::string, Cycle> dependency_cycles = dependencyCycles(graph);
     const std::map<std::string, Cycle> bundle_cycles = bundleCycles(projects);
 
     std::vector<Diagnostic> problems;
     for (const Project &project : projects) {
         std::vector<Diagnostic> in_project;
+        addUnrunnableEntries(project, graph, in_project);
         addDependencyCycles(project, dependency_cycles, in_project);
         addBundleCycle(project, bundle_cycles, in_project);
 
@@ -302,7 +368,7 @@ Workspace loadWorkspace(const std::filesystem::path &file) {
 
     checkNames(workspace.projects);
     checkReferences(workspace.projects);
-    checkCycles(workspace.projects);
+    checkListsAndCycles(workspace.projects);
 
     return workspace;
 }

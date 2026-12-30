@@ -7,7 +7,7 @@ whatever its language, and versions releases automatically from
 
 ## Getting started
 
-You need CMake 3.25 or later, Ninja, a C++20 compiler, and clang-format 23.
+You need CMake 3.29 or later, Ninja, a C++20 compiler, and clang-format 23.
 
 ```sh
 make dev-setup
@@ -22,9 +22,9 @@ you can run.
 `notch run dev -- <arg>...` builds notch and runs it with those arguments. This
 needs notch 0.1.0 or later; `make dev-setup` updates an older one.
 
-Any target takes arguments this way: everything after `--` is added, unchanged, to
-the last step of the target. For example, `notch run test -- -R Version` runs only
-the tests whose name matches `Version`.
+Any target with a `command` takes arguments this way: everything after `--` is added,
+unchanged, to the last step of the target. For example, `notch run test -- -R Version`
+runs only the tests whose name matches `Version`.
 
 Building doesn't need notch itself. Plain CMake works too:
 
@@ -32,6 +32,211 @@ Building doesn't need notch itself. Plain CMake works too:
 cmake -S . -B build/plain
 cmake --build build/plain
 ```
+
+## Running targets at the same time
+
+A target with `parallel` instead of `command` runs the targets it lists at the same
+time, such as the servers you need while developing:
+
+```toml
+[targets.backend]
+command = "./build/server --port 8080"
+depends_on = ["build"]
+
+[targets.frontend]
+command = "npm run dev"
+cwd = "web"
+
+[targets.dev]
+parallel = ["backend", "frontend"]
+```
+
+`notch run dev` first runs `build`, then starts both. Each line of output gets the name
+of its target in front:
+
+```
+backend  | listening on :8080
+frontend | ready on http://localhost:5173
+```
+
+Ctrl-C stops everything, and so does a failure of one of them. A target with `parallel`
+takes no arguments after `--`. [Spec 0011](docs/specs/0011-parallel-targets.md) has the
+exact rules.
+
+### Using more cores
+
+With `-j <n>`, any run can have up to `<n>` targets running at once, and `-j auto` allows
+one per processor core. A target with `parallel` counts as one, however many it lists.
+
+A run normally stops at the first failure. With `--keep-going`, it skips only the targets
+that depend on the failed one, and ends with a summary. Here `test` depends on `build`:
+
+```
+$ notch run -j 2 --keep-going lint test
+> lint: npm run lint
+> build: make
+build | error: expected ';'
+notch: target 'build' failed: step 1 exited with 2
+lint  | no problems found
+notch: failed: 'build'
+notch: skipped: 'test'
+```
+
+You can use each option without the other. With `-j`, every line a target prints gets
+its name in front, and targets can't read from the terminal.
+
+With `-j`, only `depends_on` gives an order: `notch run -j 4 clean build` may run both at
+once. When the order matters, use `notch run clean && notch run -j 4 build`.
+[Spec 0012](docs/specs/0012-parallel-runs.md) has the exact rules.
+
+### Waiting for a server
+
+A target can depend on one that keeps running, such as a server. Give the server a `ready`
+command that succeeds once it can be used, which makes it a service:
+
+```toml
+[targets.mail]
+command = "node dist/main.js"
+ready = "curl -fsS http://127.0.0.1:3001/health"
+
+[targets.seed]
+command = "tsx src/dev/seed.ts"
+depends_on = ["mail"]
+```
+
+`notch run seed` starts `mail`, repeats its `ready` command until that succeeds, and then
+runs `seed`. At the end of the run, notch stops `mail`:
+
+```
+$ notch run seed
+> mail: node dist/main.js
+mail | listening on :3001
+> seed: tsx src/dev/seed.ts
+seed | 40 rows added
+```
+
+In a run that waits for a service, every line a target prints gets its name in front, and no
+target can read from the terminal. `notch run mail` just runs the server, connected to the
+terminal and without the `ready` command, because nothing waits for it.
+
+A target in a `parallel` list may depend on another one in that list when that is a service.
+Here `server` starts once the bundle is there, and Ctrl-C stops both:
+
+```toml
+[targets.bundler]
+command = ["rm -rf dist", "node esbuild.config.cjs --watch"]
+ready = "test -f dist/server.js"
+
+[targets.server]
+command = "node --watch-path=dist dist/server.js"
+depends_on = ["bundler"]
+
+[targets.dev]
+parallel = ["bundler", "server"]
+```
+
+**`ready` can succeed too soon**, because it can't tell who made the file or who answers:
+
+- An old file from an earlier run counts too. Remove it in an earlier step, as `bundler` does:
+  notch starts checking only when the last step starts.
+- So does an old server that still uses the port. Stop it before you start the run.
+
+A service has 60 seconds to get ready, counted from the start of its last step. Set
+`ready_timeout`, in seconds, next to `ready` to change that. When the time is up, the run
+fails and shows what the last check printed:
+
+```
+notch: target 'mail' failed: not ready after 60 seconds
+notch: the last ready check of 'mail' exited with 7
+mail | curl: (7) Failed to connect to 127.0.0.1 port 3001
+```
+
+A service that ends while another target still needs it has failed too, even with exit code 0.
+
+Without `-j`, notch refuses a run in which a service that nothing depends on would keep the
+next target waiting forever. With a `test` that doesn't depend on `mail`:
+
+```
+$ notch run mail test
+notch: service 'mail' keeps running, so 'test' would never start: use -j, or list both in 'parallel'
+```
+
+Both ways out run them at the same time: `notch run -j 2 mail test`, or a target with
+`parallel = ["mail", "test"]`. Neither waits until `mail` is ready. If `test` needs that, add
+`mail` to its `depends_on` instead. [Spec 0014](docs/specs/0014-services.md) has the exact rules.
+
+## Running only what changed
+
+A target that declares what it reads doesn't run again while none of that has changed:
+
+```toml
+[targets.build]
+command = "node esbuild.config.cjs"
+inputs = ["src/**", "!src/**/*.test.ts", "esbuild.config.cjs", "package-lock.json"]
+inputs_env = ["NODE_ENV"]
+outputs = ["dist"]
+
+[targets.test]
+command = "npx jest"
+depends_on = ["build"]
+inputs = ["src/**", "jest.config.js"]
+```
+
+After a successful `notch run test`, a second one has nothing to do:
+
+```
+$ notch run test
+> build: up to date
+> test: up to date
+```
+
+When you then change only a test file, `build` is still up to date and `test` runs. A
+change to any input of `build` makes both run.
+
+- **`inputs`** are the files the target reads. A target without them always runs.
+- **`inputs_env`** names the environment variables that change what it does.
+- **`outputs`** are the files and folders it makes. When one is missing, the target runs.
+  They are plain paths, without `*`.
+
+notch also runs a target again when its command, `cwd`, `env` or the arguments after `--`
+change.
+
+Paths are relative to the folder of `notch.toml`:
+
+| Entry in `inputs`     | Stands for                                                          |
+|-----------------------|---------------------------------------------------------------------|
+| `src` or `src/**`     | every file in `src`, at any depth                                   |
+| `src/*`               | only the files directly in `src`                                    |
+| `src/**/*.ts`         | every `.ts` file in `src`, at any depth                             |
+| `!src/generated`      | leaves these files out, wherever it is in the list                  |
+| `../../tsconfig.json` | a file outside the project, but inside its [workspace](#workspaces) |
+
+An entry that matches no file gives a warning, and the target then always runs.
+
+### Declaring enough inputs
+
+**When you forget an input, notch says "up to date" when it isn't**, such as for tests of
+code that was never tested. So:
+
+- List lock files and shared configuration too, not only sources.
+- With a pattern such as `**` in a folder that holds `node_modules`, add `"!node_modules"`.
+  Patterns also match hidden files and files that git ignores.
+- Use `notch run --force <target>` where the result must be certain, as in CI. It runs every
+  target of the run, also those that are up to date. Use it too after a change that notch
+  can't see, such as a new compiler.
+
+Two things make a target run although its own inputs are the same:
+
+- It depends on a target without `inputs`, directly or through another one. notch can't tell
+  what that one changed, so everything that depends on it always runs.
+- Another target in the project with the same output, or one inside it, ran since. If `build`
+  and `build:prod` both have `dist` in `outputs`, each makes the other run again. In
+  `notch run build build:prod test`, a `test` that depends on `build` used the `dist` of
+  `build:prod`, so it runs again the next time too.
+
+notch keeps what it needs to compare in `.notch/`, next to `notch.toml`. Git ignores that
+folder without any setup, and you can always delete it: every target then runs once.
+[Spec 0013](docs/specs/0013-up-to-date-targets.md) has the exact rules.
 
 ## Workspaces
 

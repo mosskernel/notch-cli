@@ -15,10 +15,13 @@ namespace notch {
 constexpr std::string_view kWorkspaceFileName = "notch-workspace.toml";
 
 // A group of Projects, its Members, as declared in its Workspace file. In one
-// that loadWorkspace returned, every Dependency names an existing Target, and
-// no Dependencies form a cycle, also across Projects. Every entry of a Member's
-// bundles and uses names another Member, and no Members bundle each other,
-// directly or through a chain. Members may use each other.
+// that loadWorkspace returned, every entry of a Target's depends_on and parallel
+// names an existing Target, and together they form no cycle, also across
+// Projects. No entry of parallel names a Parallel Target, or a Target other than a
+// Service that the Parallel Target or another entry of the list depends on, directly
+// or through other Targets. Every entry of a Member's bundles and uses names another
+// Member, and no Members bundle each other, directly or through a chain. Members may
+// use each other.
 struct Workspace {
     std::filesystem::path file;     // absolute, normalized path of the Workspace file
     std::filesystem::path root;     // file.parent_path()
@@ -74,20 +77,31 @@ std::optional<std::filesystem::path> findWorkspaceFile(const std::filesystem::pa
 //    notch.toml>", without a position, in the later Member's file.
 // 4. Names of other Projects and their Targets, by Member order, then position:
 //    "depends_on names unknown project '<project>'" or "depends_on names
-//    unknown target '<project>/<target>'", at the entry; and "bundles names
-//    unknown project '<name>'" or "uses names unknown project '<name>'", at the
-//    entry's key.
-// 5. Cycles across Projects: "dependency cycle: app/build -> core/build ->
-//    app/build", each starting with its first qualified name, compared as text,
-//    byte by byte (which is not QualifiedName's own order), and at most one per
-//    first Target, as findDependencyCycles gives them. Each is at the entry in
-//    its first Target that leads to the second.
+//    unknown target '<project>/<target>'", at the entry; the same two with
+//    "parallel names" for an entry of parallel; and "bundles names unknown
+//    project '<name>'" or "uses names unknown project '<name>'", at the entry's
+//    key.
+// 5. Lists that can't run, at the entry of parallel, which gets the first of
+//    these that applies: "parallel lists '<entry>', which has a 'parallel' list
+//    itself", for an entry in another Project; and "parallel lists '<entry>', but
+//    '<other>' depends on it", as findBlockedEntries finds them over the
+//    qualified names of all Members, so also for a plain entry that is only
+//    blocked by way of another Project, but never for a Service. <entry>
+//    and <other> are written as the list writes them, and <other> is the plain name
+//    of the Parallel Target when that is what depends on the entry.
+//    Also cycles across Projects, over depends_on and parallel: "dependency
+//    cycle: app/build -> core/build -> app/build", each starting with its first
+//    qualified name, compared as text, byte by byte (which is not QualifiedName's
+//    own order), and at most one per first Target, as findDependencyCycles gives
+//    them when a Target leads to its depends_on and then to its parallel. Each is
+//    at the entry in its first Target that leads to the second, the one in
+//    depends_on when both lists have it.
 //    Also cycles of Projects that bundle each other: "bundle cycle: api -> types
 //    -> api", each starting with its alphabetically first Project, and at most
 //    one per first Project, as findDependencyCycles gives them. Each is at the
 //    key in its first Project's bundles that leads to the second.
-//    Both kinds come together in the Member order of the Project they start in,
-//    then by position.
+//    All of these come together in the Member order of the Project whose file
+//    they are in, then by position.
 Workspace loadWorkspace(const std::filesystem::path &file);
 
 }  // namespace notch

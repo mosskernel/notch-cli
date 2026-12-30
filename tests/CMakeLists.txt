@@ -16,8 +16,17 @@ add_executable(notch_tests
     cli_test.cc
     dependency_graph_test.cc
     discovery_test.cc
+    entry_path_test.cc
     files_test.cc
+    fingerprint_store_test.cc
+    fingerprint_test.cc
     git_test.cc
+    input_files_test.cc
+    outside_entries_test.cc
+    parallel_end_to_end_test.cc
+    parallel_run_services_test.cc
+    parallel_run_test.cc
+    prefixed_output_test.cc
     project_command_test.cc
     project_loader_test.cc
     project_printer_test.cc
@@ -25,15 +34,23 @@ add_executable(notch_tests
     project_test.cc
     project_version_test.cc
     process_support_test.cc
+    processor_count_test.cc
     qualified_name_test.cc
+    ready_check_test.cc
     relationships_end_to_end_test.cc
     release_end_to_end_test.cc
     run_command_test.cc
     run_end_to_end_test.cc
     run_order_test.cc
     runner_test.cc
+    service_end_to_end_test.cc
+    sha256_test.cc
+    star_pattern_test.cc
+    step_report_test.cc
     target_arguments_test.cc
     target_selection_test.cc
+    up_to_date_check_test.cc
+    up_to_date_end_to_end_test.cc
     version_command_test.cc
     version_end_to_end_test.cc
     version_json_end_to_end_test.cc
@@ -50,9 +67,9 @@ add_executable(notch_tests
     workspace_version_test.cc
 )
 if(WIN32)
-    target_sources(notch_tests PRIVATE process_windows_test.cc)
+    target_sources(notch_tests PRIVATE process_group_windows_test.cc process_windows_test.cc)
 else()
-    target_sources(notch_tests PRIVATE process_test.cc)
+    target_sources(notch_tests PRIVATE process_group_test.cc process_test.cc)
 endif()
 target_link_libraries(notch_tests PRIVATE notch_core notch_warnings GTest::gtest_main)
 # The end-to-end tests run the notch binary itself.
@@ -66,7 +83,9 @@ target_compile_definitions(notch_tests PRIVATE PRINT_ARGUMENTS_BINARY="$<TARGET_
 add_dependencies(notch_tests print_arguments)
 
 include(GoogleTest)
-gtest_discover_tests(notch_tests)
+# After the build, the test program gets this many seconds to list its tests. The default
+# of 5 was once too short on a slow CI machine.
+gtest_discover_tests(notch_tests DISCOVERY_TIMEOUT 60)
 
 # Not on Windows, where bash may be WSL's; the CI jobs run the script there.
 if(NOT WIN32)

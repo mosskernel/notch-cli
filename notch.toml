@@ -1,6 +1,6 @@
 [project]
 name = "notch"
-version = "0.2.0"
+version = "0.3.0"
 description = "Project-agnostic project manager: run targets and version automatically from Conventional Commits"
 
 [targets.build]
@@ -17,7 +17,7 @@ depends_on = ["build"]
 
 [targets.test]
 description = "Run every test"
-command = "ctest --test-dir build/debug --build-config Debug --output-on-failure"
+command = "ctest --parallel --test-dir build/debug --build-config Debug --output-on-failure"
 depends_on = ["build"]
 
 [targets.lint]

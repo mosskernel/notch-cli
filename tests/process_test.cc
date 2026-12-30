@@ -9,8 +9,6 @@
 
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
@@ -25,12 +23,6 @@ namespace {
 
 using Env = std::map<std::string, std::string>;
 using End = StepResult::End;
-
-// The whole content of file, or empty when it can't be read.
-std::string readFile(const std::filesystem::path &file) {
-    std::ifstream stream(file, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
-}
 
 // Sets an environment variable of the test process for as long as it lives,
 // then restores its old value or unsets it.
@@ -61,10 +53,10 @@ private:
     std::optional<std::string> previous_;
 };
 
-// The handler SIGINT has in the test process right now.
-void (*currentSigintHandler())(int) {
+// The handler signal has in the test process right now.
+void (*currentHandler(int signal))(int) {
     struct sigaction action{};
-    sigaction(SIGINT, nullptr, &action);
+    sigaction(signal, nullptr, &action);
     return action.sa_handler;
 }
 
@@ -121,7 +113,7 @@ TEST(ProcessTest, ASucceedingStepExitsWithZeroAndRunsOnce) {
 
     EXPECT_EQ(result.end, End::kExited);
     EXPECT_EQ(result.code, 0);
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "ok\n");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "ok\n");
 }
 
 TEST(ProcessTest, AFailingStepReportsItsExitCode) {
@@ -138,7 +130,7 @@ TEST(ProcessTest, TheStepGoesToTheShellUnchanged) {
 
     runStep(findShell(), R"(test -n "a" && echo 'it''s "ok"' > out.txt)", dir.path(), {});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "its \"ok\"\n");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "its \"ok\"\n");
 }
 
 TEST(ProcessTest, TheStepRunsInCwd) {
@@ -147,7 +139,7 @@ TEST(ProcessTest, TheStepRunsInCwd) {
 
     runStep(findShell(), "pwd -P > ../out.txt", sub, {});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), sub.string() + "\n");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), sub.string() + "\n");
 }
 
 TEST(ProcessTest, EnvAddsAVariable) {
@@ -156,7 +148,7 @@ TEST(ProcessTest, EnvAddsAVariable) {
     runStep(findShell(), R"(printf %s "$NOTCH_PROCESS_TEST_NEW" > out.txt)", dir.path(),
             Env{{"NOTCH_PROCESS_TEST_NEW", "x"}});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "x");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "x");
 }
 
 TEST(ProcessTest, EnvReplacesAnInheritedVariable) {
@@ -166,7 +158,7 @@ TEST(ProcessTest, EnvReplacesAnInheritedVariable) {
     runStep(findShell(), R"(printf %s "$NOTCH_PROCESS_TEST_T" > out.txt)", dir.path(),
             Env{{"NOTCH_PROCESS_TEST_T", "x"}});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "x");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "x");
 }
 
 TEST(ProcessTest, AnInheritedVariableNotInEnvPassesThrough) {
@@ -176,7 +168,7 @@ TEST(ProcessTest, AnInheritedVariableNotInEnvPassesThrough) {
     runStep(findShell(), R"(printf %s "$NOTCH_PROCESS_TEST_KEEP" > out.txt)", dir.path(),
             Env{{"NOTCH_PROCESS_TEST_OTHER", "x"}});
 
-    EXPECT_EQ(readFile(dir.path() / "out.txt"), "kept value");
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "kept value");
 }
 
 TEST(ProcessTest, AStepKilledBySigtermIsSignaled) {
@@ -195,6 +187,113 @@ TEST(ProcessTest, AStepKilledBySigintIsInterruptedAndNotchSurvives) {
 
     EXPECT_EQ(result.end, End::kInterrupted);
     EXPECT_EQ(result.code, 0);
+    EXPECT_FALSE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchGotIsReportedWhenTheStepSucceeds) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; exit 0", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchGotIsReportedWhenTheStepFails) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; exit 1", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 1);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchAndTheStepGotIsReportedAsBoth) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; kill -INT $$", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kInterrupted);
+    EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessTest, ACtrlCDuringAnEarlierStepIsNotReportedAgain) {
+    const TempDir dir;
+    runStep(findShell(), "kill -INT $PPID", dir.path(), {});
+
+    const StepResult result = runStep(findShell(), "exit 0", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, NotchWaitsForTheStepAfterACtrlC) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; sleep 0.2; echo done > out.txt; exit 3", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_interrupted);
+    EXPECT_EQ(result.code, 3);
+    EXPECT_EQ(contentOf(dir.path() / "out.txt"), "done\n");
+}
+
+TEST(ProcessTest, ASigquitThatNotchGotIsNotACtrlC) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -QUIT $PPID", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_interrupted);
+    EXPECT_EQ(result.end, End::kExited);
+    EXPECT_EQ(result.code, 0);
+}
+
+TEST(ProcessTest, ASigquitThatNotchGotIsReportedHoweverTheStepExits) {
+    const TempDir dir;
+
+    for (const int code : {0, 1}) {
+        const StepResult result = runStep(findShell(), "kill -QUIT $PPID; exit " + std::to_string(code), dir.path(), {});
+
+        EXPECT_TRUE(result.notch_quit) << code;
+        EXPECT_EQ(result.end, End::kExited) << code;
+        EXPECT_EQ(result.code, code);
+    }
+}
+
+TEST(ProcessTest, WithoutASigquitNoneIsReported) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "exit 0", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_quit);
+}
+
+TEST(ProcessTest, ACtrlCThatNotchGotIsNotASigquit) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_quit);
+    EXPECT_TRUE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, ACtrlCAndASigquitAreBothReported) {
+    const TempDir dir;
+
+    const StepResult result = runStep(findShell(), "kill -INT $PPID; kill -QUIT $PPID", dir.path(), {});
+
+    EXPECT_TRUE(result.notch_quit);
+    EXPECT_TRUE(result.notch_interrupted);
+}
+
+TEST(ProcessTest, ASigquitDuringAnEarlierStepIsNotReportedAgain) {
+    const TempDir dir;
+    runStep(findShell(), "kill -QUIT $PPID", dir.path(), {});
+
+    const StepResult result = runStep(findShell(), "exit 0", dir.path(), {});
+
+    EXPECT_FALSE(result.notch_quit);
 }
 
 TEST(ProcessTest, AStepThatExits130ByItselfIsAnOrdinaryExit) {
@@ -208,11 +307,13 @@ TEST(ProcessTest, AStepThatExits130ByItselfIsAnOrdinaryExit) {
 
 TEST(ProcessTest, NotchsSignalHandlersAreRestoredAfterTheStep) {
     const TempDir dir;
-    const auto before = currentSigintHandler();
+    const auto before = currentHandler(SIGINT);
+    const auto before_quit = currentHandler(SIGQUIT);
 
-    runStep(findShell(), "exit 0", dir.path(), {});
+    runStep(findShell(), "kill -QUIT $PPID", dir.path(), {});
 
-    EXPECT_EQ(currentSigintHandler(), before);
+    EXPECT_EQ(currentHandler(SIGINT), before);
+    EXPECT_EQ(currentHandler(SIGQUIT), before_quit);
 }
 
 TEST(ProcessTest, AMissingCwdThrowsNamingTheFolder) {

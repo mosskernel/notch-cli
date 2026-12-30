@@ -1,6 +1,7 @@
 #ifndef NOTCH_PROJECT_H_
 #define NOTCH_PROJECT_H_
 
+#include <chrono>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -18,24 +19,47 @@ constexpr std::string_view kProjectFileName = "notch.toml";
 // The Tag pattern of a Project whose Project file doesn't set one.
 constexpr std::string_view kDefaultTagPattern = "v{version}";
 
-// A Target that must run before the Target that lists it: one entry of
-// depends_on. line and column are the entry's position in the Project file,
-// counted as in Diagnostic; both are 0 when it wasn't loaded from a file.
-struct Dependency {
+// A Target as another Target names it: one entry of depends_on or parallel.
+// line and column are the entry's position in the Project file, counted as in
+// Diagnostic; both are 0 when it wasn't loaded from a file.
+struct TargetReference {
     std::string project;  // empty for the same Project, otherwise the name of another one
     std::string target;   // the Target's name in that Project
     int line = 0;
     int column = 0;
 };
 
-// A named task that a Project defines.
+// One entry of a Target's inputs or outputs. line and column are its position in the
+// Project file, counted as in Diagnostic; both are 0 when it wasn't loaded from a file.
+struct PathEntry {
+    std::string text;  // as written, in UTF-8, with the '!' of an entry of inputs that excludes
+    int line = 0;
+    int column = 0;
+};
+
+// A named task that a Project defines. In one that loadProject returned, exactly
+// one of steps and parallel has entries. One with parallel is a Parallel Target:
+// it runs the Targets listed there at the same time, once its own Dependencies
+// and theirs have finished, and its cwd, env, inputs, inputs_env and outputs are empty.
+//
+// A Target with inputs can be up to date, and then doesn't run (spec 0013). One without
+// always runs.
+//
+// A Target with ready is a Service (spec 0014): others can depend on it while it keeps
+// running. It has steps, and its parallel and inputs are empty.
 struct Target {
     std::string name;
-    std::string description;                 // empty when absent
-    std::vector<std::string> steps;          // at least one; `command` as a string becomes one Step
-    std::filesystem::path cwd;               // relative to the Project root, normalized; empty means the root
-    std::map<std::string, std::string> env;  // empty when absent
-    std::vector<Dependency> depends_on;      // in file order; see loadProject for what is checked
+    std::string description;                     // empty when absent
+    std::vector<std::string> steps;              // `command`, which as a string is one Step; empty for a Parallel Target
+    std::filesystem::path cwd;                   // relative to the Project root, normalized; empty means the root
+    std::map<std::string, std::string> env;      // empty when absent
+    std::vector<TargetReference> depends_on;     // in file order; see loadProject for what is checked
+    std::vector<TargetReference> parallel = {};  // the same; empty for a Target with Steps
+    std::vector<PathEntry> inputs = {};          // the files it reads, as paths and patterns, in file order; empty when absent
+    std::vector<std::string> inputs_env = {};    // names of variables in notch's environment, in file order; empty when absent
+    std::vector<PathEntry> outputs = {};         // the files and folders it makes, as paths, in file order; empty when absent
+    std::string ready = {};                      // the ready check, one Shell command, not blank; empty when it isn't a Service
+    std::chrono::seconds ready_timeout{60};      // how long the last Step gets to become ready, 1 to 86400; means nothing without ready
 };
 
 // A relationship of one Project with another one: one entry of project.bundles or
@@ -121,7 +145,7 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
 // breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007,
-// 0008 or 0009.
+// 0008, 0009, 0011, 0013 or 0014.
 //
 // The problems with project.bundles and project.uses, which may be regular
 // tables, inline tables or dotted keys, are:
@@ -139,11 +163,90 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // An entry's key and value are checked separately, so one entry can have a
 // problem with each.
 //
-// In the result, a Dependency with an empty project names a Target of this
-// Project, and those Dependencies form no cycle. One with a project is only
-// known to hold two valid names and not to name this Project itself: whether
-// the other Project and its Target exist is for loadWorkspace to check. No two
-// entries of one depends_on are the same.
+// The problems with a Target that has the parallel key are:
+// - "[targets.<name>] has both 'command' and 'parallel': use one of them", at the
+//   parallel key; the entries of parallel are still checked;
+// - "'<key>' cannot be used with 'parallel' in [targets.<name>]: set it on the
+//   targets it lists", at that key, for cwd and for env;
+// - "parallel must be an array of strings" or "parallel must not be empty", at the
+//   value;
+// - at an entry, the first of these that applies: "target '<name>' cannot run
+//   itself in parallel"; "parallel lists '<entry>' more than once"; "invalid
+//   parallel target '<entry>': expected <target> or <project>/<target>"; "parallel
+//   names this project's own target '<entry>': write '<target>'"; "parallel names
+//   unknown target '<entry>'", for a plain name; "parallel lists '<entry>', which
+//   has a 'parallel' list itself", for a Target with the parallel key, whatever
+//   its value; and "parallel lists '<entry>', but '<other>' depends on it", as
+//   findBlockedEntries finds them among this Project's own Targets. That is never for
+//   an entry with the ready key.
+// "[targets.<name>] is missing required key 'command'" is only for a Target with
+// neither key. A Dependency may be a Parallel Target.
+//
+// The problems with the inputs, inputs_env and outputs of a Target are:
+// - "<key> must be an array of strings", at the value;
+// - "inputs must not be empty", at the value; the other two may be empty;
+// - "inputs needs an entry without '!'", at the value, when inputs has entries and all
+//   of them start with '!'; this comes on top of the problems of the entries;
+// - at an entry of inputs, the first of these that applies: "inputs lists '<entry>'
+//   more than once"; "invalid input '<entry>': expected a relative path or pattern,
+//   with '..' only at the start", when what follows its '!', if any, is empty, is
+//   absolute, or has ".." after another part than "." or ".."; and "invalid input
+//   '<entry>': '**' must be a whole folder name", when a part holds "**" and more;
+// - at an entry of outputs, the first of these that applies: "outputs lists '<entry>'
+//   more than once"; "invalid output '<entry>': expected a relative path without '*',
+//   with '..' only at the start", when it is empty, is absolute, holds '*', or has ".."
+//   as above; and "invalid output '<entry>': it holds the whole project", when the
+//   Project root is the same as or inside what resolveEntry gives for it;
+// - at an entry of inputs_env, the first of these that applies: "inputs_env lists
+//   '<name>' more than once"; and "invalid environment variable name '<name>'";
+// - "'inputs_env' needs 'inputs' in [targets.<name>]", at the key, when the Target has
+//   no inputs key, whatever the value of inputs_env;
+// - "'<key>' cannot be used with 'parallel' in [targets.<name>]: set it on the targets
+//   it lists", at the key, for each of the three. Their values are still checked, but
+//   the problem that inputs_env needs inputs isn't given then.
+//
+// The problems with the ready and ready_timeout of a Target are:
+// - "ready must be a string", at the value;
+// - "ready must not be empty", at the value, when it is empty or only whitespace;
+// - "ready_timeout must be a whole number of seconds from 1 to 86400", at the value,
+//   when it isn't a TOML integer, so also for 60.0 and "60", or is out of range;
+// - "'ready_timeout' needs 'ready' in [targets.<name>]", at the key, when the Target has
+//   no ready key, whatever the value of ready_timeout;
+// - "'inputs' cannot be used with 'ready' in [targets.<name>]: a service is never up to
+//   date", at the inputs key, when the Target has both keys, whatever their values; the
+//   value of inputs is still checked;
+// - "'<key>' cannot be used with 'parallel' in [targets.<name>]: set it on the targets
+//   it lists", at the key, for each of the two. Their values are still checked, but the
+//   two problems before this one aren't given then.
+// A Target counts as a Service in every check here when it has the ready key, whatever
+// its value, so that one mistake doesn't give a second problem.
+//
+// For inputs, inputs_env and outputs, two entries are the same when their texts are, so
+// "src" and "src/" may both be there. "Absolute" and the separators are as for cwd. A '!'
+// in outputs is part of the name.
+//
+// A cycle, "dependency cycle: a -> b -> a", runs over the entries of depends_on
+// and parallel that name another, existing Target of this Project. It is at the
+// value of the key through which it leaves its first Target: depends_on when both
+// lead to the second one, otherwise parallel.
+//
+// In the result, a TargetReference with an empty project names a Target of this
+// Project, and those in depends_on and parallel together form no cycle. One with
+// a project is only known to hold two valid names and not to name this Project
+// itself. No two entries of one depends_on, or of one parallel, are the same. No
+// plain entry of parallel names a Parallel Target, or a Target other than a Service
+// that has to finish before the list starts as far as this Project's own Targets show.
+// For loadWorkspace to check are: whether the other Project and its Target exist,
+// whether that Target is a Parallel Target, and entries that have to finish
+// first, and cycles, by way of another Project.
+//
+// Every entry of a Target's inputs and outputs is valid as above, and at least one
+// entry of a non-empty inputs doesn't exclude. A Target with a non-empty inputs_env has
+// inputs. Whether an entry that starts with ".." stays inside the Workspace is not
+// checked here, but by findOutsideEntries before a run.
+//
+// A Target with a non-empty ready has steps, no inputs, and a ready_timeout from 1 to
+// 86400 seconds, which is 60 when the key is absent.
 //
 // Every entry of bundles and uses holds a valid Project name other than this
 // Project's, in only one of the two, and a valid Version or major Version. Whether

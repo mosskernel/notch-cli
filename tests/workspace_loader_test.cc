@@ -153,7 +153,7 @@ TEST(WorkspaceLoaderTest, DependenciesAcrossProjectsLoad) {
     const Workspace workspace = loadWorkspace(file);
 
     ASSERT_EQ(memberNames(workspace), (Strings{"app", "core", "net"}));
-    const std::vector<Dependency> &depends_on = workspace.projects.front().targets.at("build").depends_on;
+    const std::vector<TargetReference> &depends_on = workspace.projects.front().targets.at("build").depends_on;
     ASSERT_EQ(depends_on.size(), 3U);
     EXPECT_EQ(depends_on[0].project, "");
     EXPECT_EQ(depends_on[0].target, "generate");
@@ -161,6 +161,40 @@ TEST(WorkspaceLoaderTest, DependenciesAcrossProjectsLoad) {
     EXPECT_EQ(depends_on[1].target, "build");
     EXPECT_EQ(depends_on[2].project, "core");
     EXPECT_EQ(depends_on[2].target, "build");
+}
+
+TEST(WorkspaceLoaderTest, ParallelTargetsAcrossProjectsLoad) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"api\", \"web\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "depends_on = [\"api/build\"]\n"
+                 "parallel = [\"api/dev\", \"logs\", \"web/dev\"]\n"
+                 "[targets.logs]\n"
+                 "command = \"make\"\n");
+    writeProject(temp, "api", "api",
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "[targets.dev]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"build\"]\n");
+    writeProject(temp, "web", "web",
+                 "[targets.dev]\n"
+                 "command = \"make\"\n"
+                 "[targets.test]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/dev\"]\n");
+
+    const Workspace workspace = loadWorkspace(file);
+
+    const std::vector<TargetReference> &parallel = workspace.projects.front().targets.at("dev").parallel;
+    ASSERT_EQ(parallel.size(), 3U);
+    EXPECT_EQ(parallel[0].project, "api");
+    EXPECT_EQ(parallel[0].target, "dev");
+    EXPECT_EQ(parallel[1].project, "");
+    EXPECT_EQ(parallel[1].target, "logs");
+    EXPECT_EQ(parallel[2].project, "web");
+    EXPECT_EQ(parallel[2].target, "dev");
 }
 
 // Stage 1: the Workspace file
@@ -411,7 +445,46 @@ TEST(WorkspaceLoaderTest, ARelationshipNamesAProjectAndNotItsFolder) {
     EXPECT_EQ(problemsIn(temp), (Strings{"api/notch.toml:8:1: uses names unknown project 'folder'"}));
 }
 
-// Stage 5: cycles across Projects
+TEST(WorkspaceLoaderTest, UnknownParallelTargetsAreReportedByMemberThenPosition) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"core/build\", \"core/nope\"]\n");
+    writeProject(temp, "web", "web",
+                 "[targets.serve]\n"
+                 "parallel = [\"nope/dev\", \"core/build\", \"core/dev\"]\n"
+                 "depends_on = [\"gone/build\"]\n"
+                 "[targets.all]\n"
+                 "parallel = [\"app/typo\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.build]\n"
+                 "command = \"make\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:6:13: parallel names unknown project 'nope'",
+                                        "web/notch.toml:6:39: parallel names unknown target 'core/dev'",
+                                        "web/notch.toml:7:15: depends_on names unknown project 'gone'",
+                                        "web/notch.toml:9:13: parallel names unknown target 'app/typo'",
+                                        "app/notch.toml:6:27: parallel names unknown target 'core/nope'",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, AnUnknownParallelTargetHidesListsThatCannotRun) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "depends_on = [\"core/build\"]\n"
+                 "parallel = [\"core/build\", \"core/nope\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.build]\n"
+                 "command = \"make\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:7:27: parallel names unknown target 'core/nope'"}));
+}
+
+// Stage 5: cycles across Projects, and lists that cannot run
 
 TEST(WorkspaceLoaderTest, ACycleIsReportedOnceAtTheEntryThatLeadsToItsSecondTarget) {
     const TempDir temp;
@@ -480,6 +553,251 @@ TEST(WorkspaceLoaderTest, CyclesAreReportedInTheMemberOrderOfTheirFirstTargetThe
                                         "net/notch.toml:7:15: dependency cycle: net/build -> zulu/build -> net/build",
                                         "app/notch.toml:7:15: dependency cycle: app/test -> core/test -> app/test",
                                         "app/notch.toml:10:15: dependency cycle: app/build -> core/build -> app/build",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, AParallelTargetOfAnotherProjectCannotBeListed) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"logs\", \"core/dev\"]\n"
+                 "[targets.logs]\n"
+                 "command = \"make\"\n");
+    writeProject(temp, "core", "core",
+                 "[targets.dev]\n"
+                 "parallel = [\"build\"]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:6:21: parallel lists 'core/dev', which has a 'parallel' list itself"}));
+}
+
+TEST(WorkspaceLoaderTest, AnEntryInAnotherProjectThatTheParallelTargetDependsOnIsReported) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "depends_on = [\"core/test\"]\n"
+                 "parallel = [\"core/run\", \"core/build\", \"core/test\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.run]\n"
+                 "command = \"make\"\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "[targets.test]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"build\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "app/notch.toml:7:25: parallel lists 'core/build', but 'dev' depends on it",
+                                        "app/notch.toml:7:39: parallel lists 'core/test', but 'dev' depends on it",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, AnEntryThatAnotherEntryDependsOnThroughAThirdProjectIsReported) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"api\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"core/build\", \"api/dev\"]\n");
+    writeProject(temp, "api", "api",
+                 "[targets.dev]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"core/all\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.all]\n"
+                 "parallel = [\"build\"]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:6:13: parallel lists 'core/build', but 'api/dev' depends on it"}));
+}
+
+TEST(WorkspaceLoaderTest, AnOwnEntryThatIsBlockedOnlyByWayOfAnotherProjectIsReported) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "depends_on = [\"core/generate\"]\n"
+                 "parallel = [\"logs\", \"server\"]\n"
+                 "[targets.all]\n"
+                 "parallel = [\"server\", \"client\"]\n"
+                 "[targets.client]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"core/generate\"]\n"
+                 "[targets.logs]\n"
+                 "command = \"make\"\n"
+                 "[targets.server]\n"
+                 "command = \"make\"\n");
+    writeProject(temp, "core", "core",
+                 "[targets.generate]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/server\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "app/notch.toml:7:21: parallel lists 'server', but 'dev' depends on it",
+                                        "app/notch.toml:9:13: parallel lists 'server', but 'client' depends on it",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, AnEntryThatIsDependedOnAcrossProjectsMayBeAService) {
+    const TempDir temp;
+    const auto file = writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "depends_on = [\"core/mail\"]\n"
+                 "parallel = [\"core/mail\", \"bundler\", \"core/server\"]\n"
+                 "[targets.bundler]\n"
+                 "command = \"make\"\n"
+                 "ready = \"true\"\n");
+    writeProject(temp, "core", "core",
+                 "[targets.mail]\n"
+                 "command = \"make\"\n"
+                 "ready = \"true\"\n"
+                 "[targets.server]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/bundler\"]\n");
+
+    const Workspace workspace = loadWorkspace(file);
+
+    EXPECT_EQ(memberNames(workspace), (Strings{"app", "core"}));
+}
+
+TEST(WorkspaceLoaderTest, AnEntryThatAServiceInAnotherProjectDependsOnIsReported) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"build\", \"core/mail\"]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n");
+    writeProject(temp, "core", "core",
+                 "[targets.mail]\n"
+                 "command = \"make\"\n"
+                 "ready = \"true\"\n"
+                 "depends_on = [\"app/build\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:6:13: parallel lists 'build', but 'core/mail' depends on it"}));
+}
+
+TEST(WorkspaceLoaderTest, ACycleThroughAServiceIsReported) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.seed]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"core/mail\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.mail]\n"
+                 "command = \"make\"\n"
+                 "ready = \"true\"\n"
+                 "depends_on = [\"app/seed\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:7:15: dependency cycle: app/seed -> core/mail -> app/seed"}));
+}
+
+TEST(WorkspaceLoaderTest, AnEntryThatIsAParallelTargetAndMustFinishFirstGetsOneProblem) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "depends_on = [\"core/dev\"]\n"
+                 "parallel = [\"core/dev\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.dev]\n"
+                 "parallel = [\"build\"]\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:7:13: parallel lists 'core/dev', which has a 'parallel' list itself"}));
+}
+
+TEST(WorkspaceLoaderTest, ACycleThroughParallelIsReportedAtTheEntryThatLeadsToItsSecondTarget) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"core\", \"app\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/dev\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"logs\", \"core/build\"]\n"
+                 "[targets.logs]\n"
+                 "command = \"make\"\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:6:21: dependency cycle: app/dev -> core/build -> app/dev"}));
+}
+
+TEST(WorkspaceLoaderTest, ACycleThatBothListsLeadToIsReportedAtTheDependency) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"core/build\"]\n"
+                 "depends_on = [\"core/build\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/dev\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "app/notch.toml:6:13: parallel lists 'core/build', but 'dev' depends on it",
+                                        "app/notch.toml:7:15: dependency cycle: app/dev -> core/build -> app/dev",
+                                }));
+}
+
+TEST(WorkspaceLoaderTest, ACycleFollowsDependenciesBeforeParallel) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"app\", \"core\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"core/a\"]\n"
+                 "depends_on = [\"core/b\"]\n");
+    writeProject(temp, "core", "core",
+                 "[targets.a]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/dev\"]\n"
+                 "[targets.b]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/dev\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{"app/notch.toml:7:15: dependency cycle: app/dev -> core/b -> app/dev"}));
+}
+
+TEST(WorkspaceLoaderTest, ListsThatCannotRunAndCyclesAreReportedByMemberThenPosition) {
+    const TempDir temp;
+    writeWorkspace(temp, "[workspace]\nmembers = [\"web\", \"app\"]\n");
+    writeProject(temp, "app", "app",
+                 "[targets.dev]\n"
+                 "parallel = [\"web/all\"]\n"
+                 "[project.bundles]\n"
+                 "web = \"1.0.0\"\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"web/build\"]\n"
+                 "[targets.check]\n"
+                 "depends_on = [\"web/lint\"]\n"
+                 "parallel = [\"web/lint\"]\n");
+    writeProject(temp, "web", "web",
+                 "[project.bundles]\n"
+                 "app = \"1.0.0\"\n"
+                 "[targets.all]\n"
+                 "parallel = [\"lint\"]\n"
+                 "[targets.lint]\n"
+                 "command = \"make\"\n"
+                 "[targets.build]\n"
+                 "command = \"make\"\n"
+                 "depends_on = [\"app/build\"]\n"
+                 "[targets.zip]\n"
+                 "parallel = [\"app/dev\"]\n");
+
+    EXPECT_EQ(problemsIn(temp), (Strings{
+                                        "web/notch.toml:15:13: parallel lists 'app/dev', which has a 'parallel' list itself",
+                                        "app/notch.toml:6:13: parallel lists 'web/all', which has a 'parallel' list itself",
+                                        "app/notch.toml:8:1: bundle cycle: app -> web -> app",
+                                        "app/notch.toml:11:15: dependency cycle: app/build -> web/build -> app/build",
+                                        "app/notch.toml:14:13: parallel lists 'web/lint', but 'check' depends on it",
                                 }));
 }
 

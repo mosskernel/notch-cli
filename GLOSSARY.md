@@ -46,12 +46,12 @@ doesn't follow it are skipped when versioning.
 
 ## Dependency
 
-A Target that must run before another Target. A Target lists its Dependencies in
+A Target that must finish, or for a [Service](#service) be ready, before another Target starts. A Target lists its Dependencies in
 `depends_on`, by name, or by qualified name when they are in another Project of
 the Workspace.
 
-- **Avoid:** prerequisite, requirement, a relationship between Projects (that is a [Bundle](#bundle) or a [Use](#use))
-- **In code:** `Dependency`, `Target::depends_on` in `src/notch/project.h`
+- **Avoid:** prerequisite, requirement, an entry of `parallel` (see [Parallel Target](#parallel-target)), a relationship between Projects (that is a [Bundle](#bundle) or a [Use](#use))
+- **In code:** `TargetReference`, `Target::depends_on` in `src/notch/project.h`
 - **See also:** [Qualified name](#qualified-name), [Target](#target)
 
 ## Discovery
@@ -65,6 +65,39 @@ holds `.git`), or at the filesystem root.
 - **In code:** `findProjectFile` in `src/notch/project.h`
 - **See also:** [Project file](#project-file), [Project root](#project-root)
 
+## Fingerprint
+
+A short value that stands for everything a Target declared: its Inputs, its Steps and their
+settings, and the Fingerprints of its Dependencies. notch stores the one of a Target's last
+success. A Target without Inputs, or with a Dependency that has no Fingerprint, has none.
+
+- **Avoid:** hash, checksum, cache key
+- **In code:** `Fingerprint`, `fingerprintOf`, `storeFingerprint` in `src/notch/fingerprint.h`; stored in `.notch/` in the
+  Project root
+- **See also:** [Input](#input), [Up to date](#up-to-date)
+
+## Input
+
+A file that a Target reads and that can change its result. A Target declares its Inputs
+with paths and patterns in `inputs`.
+
+- **Avoid:** source, a Dependency (that is a Target), what a Step reads from the terminal (stdin)
+- **In code:** `Target::inputs` in `src/notch/project.h`; `InputFile`, `findInputFiles` in `src/notch/input_files.h`
+- **See also:** [Fingerprint](#fingerprint), [Output](#output)
+
+## Job
+
+One of the places in a run with `-j` where a Target can run. `-j 4` gives four. A run
+that needs a [Service](#service) has one when `-j` isn't given. A Target, or a whole
+Parallel Target, takes a free Job when it starts and gives it back when it ends. A Service
+that the run needs gives it back once it is ready.
+
+- **Avoid:** worker, slot, thread, a Target itself (a Target runs in a Job)
+- **In code:** `RunOptions::jobs` in `src/notch/runner.h`, `ParallelOptions::jobs` in
+  `src/notch/parallel_run.h`. The "job" in `src/notch/process_group_windows.cc` is a Windows job
+  object, not this
+- **See also:** [Parallel Target](#parallel-target), [Run order](#run-order), [Target](#target)
+
 ## Member
 
 A Project that belongs to a Workspace, because the Workspace file lists its folder
@@ -73,6 +106,29 @@ or a pattern that matches it. Member order is the order the file gives them.
 - **Avoid:** package, subproject, child
 - **In code:** `Workspace::projects` in `src/notch/workspace.h`, `memberFolders` in `src/notch/workspace_members.h`
 - **See also:** [Project](#project), [Workspace](#workspace)
+
+## Output
+
+A file or folder that a Target makes, declared in `outputs`. In lower case, output is the
+text that a Step prints.
+
+- **Avoid:** artifact, result
+- **In code:** `Target::outputs` in `src/notch/project.h`
+- **See also:** [Input](#input), [Up to date](#up-to-date)
+
+## Parallel Target
+
+A Target that starts other Targets together, such as a backend and a frontend. It
+lists them in `parallel` and has no Steps of its own. The Targets it lists are not
+its Dependencies: they don't have to finish before it starts. One of them may depend on
+another only when that is a Service. With `-j`, other Targets
+can run at the same time too, but only a Parallel Target runs several in one Job.
+
+- **Avoid:** group, composite target, concurrent target
+- **In code:** the `parallel` key of `notch.toml`; `Target::parallel` in `src/notch/project.h`; `runParallel` in
+  `src/notch/parallel_run.h`, which also runs every Target of a run with `-j`; `ProcessGroup` in
+  `src/notch/process.h`
+- **See also:** [Dependency](#dependency), [Job](#job), [Run order](#run-order), [Target](#target)
 
 ## Project
 
@@ -125,14 +181,28 @@ git host, is not part of a Release.
 
 ## Run order
 
-The sequence of Targets that one `notch run` runs. Each named Target comes
+The sequence in which one `notch run` places its Targets. Each named Target comes
 after its Dependencies, which come depth-first in `depends_on` order. The named
 Targets come in the order given on the command line, and every Target appears
-at most once.
+at most once. The Targets that a Parallel Target lists share its place in the order,
+except those that already have an earlier one. Each place waits for the
+one before it. With `-j`, or when the run needs a [Service](#service), a place waits only
+for its Dependencies and a free Job instead, and the Run order decides which of those that
+can start goes first.
 
 - **Avoid:** schedule, plan (a plan is a build document), pipeline
-- **In code:** `runOrder` in `src/notch/runner.h`
-- **See also:** [Dependency](#dependency), [Target](#target)
+- **In code:** `runOrder`, `RunStage` in `src/notch/runner.h`
+- **See also:** [Dependency](#dependency), [Job](#job), [Parallel Target](#parallel-target), [Target](#target)
+
+## Service
+
+A Target that keeps running while others depend on it, such as a server or a bundler in watch
+mode. Its ready check, the command in `ready`, tells when they can start. notch stops it
+at the end of the run. In a run where nothing depends on it, it is an ordinary Target.
+
+- **Avoid:** daemon, server (one kind of Service), background target, continuous target
+- **In code:** the `ready` key of `notch.toml`; `Target::ready` in `src/notch/project.h`
+- **See also:** [Dependency](#dependency), [Job](#job), [Parallel Target](#parallel-target), [Target](#target)
 
 ## Shell
 
@@ -176,11 +246,12 @@ the default is `v{version}`.
 
 A named task that a Project defines, such as `build`, `test` or `test:unit`.
 It runs one or more Steps, and it can have a description, a working folder,
-environment variables and Dependencies.
+environment variables and Dependencies. A Parallel Target runs other Targets instead, and a
+Service keeps running while others use it.
 
-- **Avoid:** task, script, job
+- **Avoid:** task, script, job (a [Job](#job) is a place where a Target runs)
 - **In code:** `Target` in `src/notch/project.h`
-- **See also:** [Dependency](#dependency), [Step](#step)
+- **See also:** [Dependency](#dependency), [Parallel Target](#parallel-target), [Step](#step)
 
 ## Target arguments
 
@@ -191,6 +262,16 @@ don't get them.
 - **Avoid:** extra args, passthrough, parameters
 - **In code:** `appendArguments` in `src/notch/target_arguments.h`
 - **See also:** [Step](#step), [Target](#target)
+
+## Up to date
+
+What a Target is when it doesn't have to run: its Fingerprint equals the one of its last
+success and all its Outputs exist. It counts as succeeded.
+
+- **Avoid:** skipped (a skipped Target couldn't run, because a Dependency failed), cached, fresh
+- **In code:** `isUpToDate` in `src/notch/fingerprint.h`; `TargetTurn::kUpToDate` in `src/notch/target_check.h`;
+  `UpToDateCheck` in `src/notch/up_to_date_check.h`
+- **See also:** [Fingerprint](#fingerprint), [Output](#output)
 
 ## Use
 

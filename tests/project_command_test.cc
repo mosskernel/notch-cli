@@ -395,6 +395,42 @@ TEST(ProjectCommandTest, TargetsAreListedInNameOrderWithoutTrailingSpaces) {
     }
 }
 
+TEST(ProjectCommandTest, AParallelTargetIsListedLikeAnyOther) {
+    const TempDir dir;
+    dir.write("notch.toml", std::string(kMinimalFile) +
+                                    "[targets.dev]\ndescription = \"Run both\"\nparallel = [\"backend\", \"web/dev\"]\n"
+                                    "[targets.backend]\ncommand = \"x\"\n"
+                                    "[targets.all]\nparallel = [\"backend\"]\n");
+
+    const Result result = runProjectIn(dir.path());
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(result.out.ends_with(
+            "targets:\n"
+            "  all\n"
+            "  backend\n"
+            "  dev      Run both\n"))
+            << result.out;
+    EXPECT_EQ(result.err, "");
+}
+
+TEST(ProjectCommandTest, AServiceIsListedLikeAnyOther) {
+    const TempDir dir;
+    dir.write("notch.toml", std::string(kMinimalFile) +
+                                    "[targets.mail]\ndescription = \"Mail server\"\ncommand = \"x\"\nready = \"true\"\nready_timeout = 5\n"
+                                    "[targets.seed]\ncommand = \"x\"\ndepends_on = [\"mail\"]\n");
+
+    const Result result = runProjectIn(dir.path());
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_TRUE(result.out.ends_with(
+            "targets:\n"
+            "  mail  Mail server\n"
+            "  seed\n"))
+            << result.out;
+    EXPECT_EQ(result.err, "");
+}
+
 // Invalid files
 
 TEST(ProjectCommandTest, ASyntaxErrorPrintsOneDiagnosticWithItsPosition) {
@@ -453,6 +489,28 @@ TEST(ProjectCommandTest, ADependencyCycleIsReportedOnceAtTheFirstTarget) {
     const std::vector<std::string> lines = linesOf(err);
     ASSERT_EQ(lines.size(), 1u) << err;
     EXPECT_TRUE(lines[0].ends_with(":6:14: dependency cycle: a -> b -> a")) << err;
+}
+
+TEST(ProjectCommandTest, ProblemsWithAParallelTargetAreAllReported) {
+    const std::string err = projectErrorFor(std::string(kMinimalFile) + "[targets.dev]\ncwd = \"web\"\nparallel = [\"nope\"]\n");
+
+    const std::vector<std::string> lines = linesOf(err);
+    ASSERT_EQ(lines.size(), 2u) << err;
+    EXPECT_TRUE(lines[0].ends_with(":5:1: 'cwd' cannot be used with 'parallel' in [targets.dev]: set it on the targets it lists")) << err;
+    EXPECT_TRUE(lines[1].ends_with(":6:13: parallel names unknown target 'nope'")) << err;
+}
+
+TEST(ProjectCommandTest, ProblemsWithServicesAreAllReported) {
+    const std::string err = projectErrorFor(std::string(kMinimalFile) +
+                                            "[targets.mail]\ncommand = \"x\"\nready = \" \"\nready_timeout = 0\ninputs = [\"src\"]\n"
+                                            "[targets.web]\ncommand = \"x\"\nready_timeout = 5\n");
+
+    const std::vector<std::string> lines = linesOf(err);
+    ASSERT_EQ(lines.size(), 4u) << err;
+    EXPECT_TRUE(lines[0].ends_with(":6:9: ready must not be empty")) << err;
+    EXPECT_TRUE(lines[1].ends_with(":7:17: ready_timeout must be a whole number of seconds from 1 to 86400")) << err;
+    EXPECT_TRUE(lines[2].ends_with(":8:1: 'inputs' cannot be used with 'ready' in [targets.mail]: a service is never up to date")) << err;
+    EXPECT_TRUE(lines[3].ends_with(":11:1: 'ready_timeout' needs 'ready' in [targets.web]")) << err;
 }
 
 TEST(ProjectCommandTest, TheSpecBrokenFileReportsEveryProblemInLineOrder) {
