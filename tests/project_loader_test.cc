@@ -20,6 +20,16 @@ constexpr std::string_view kProjectTable =
         "name = \"notch\"\n"
         "version = \"0.1.0\"\n";
 
+// The smallest valid [project] table of a private Project, on lines 1 to 3.
+constexpr std::string_view kPrivateProjectTable =
+        "[project]\n"
+        "name = \"contracts\"\n"
+        "version = \"private\"\n";
+
+// The problems that a private Project gets for a key that it can't have, without their position.
+constexpr std::string_view kPrivateTag = "tag cannot be used in a private project, which has no version tags";
+constexpr std::string_view kPrivateBundles = "bundles cannot be used in a private project, which has no version to raise";
+
 // Writes content as notch.toml in temp and loads it.
 Project loadContent(const TempDir &temp, std::string_view content) {
     return loadProject(temp.write("notch.toml", content));
@@ -605,13 +615,13 @@ TEST(ProjectLoaderTest, RejectsInvalidProjectNamesAtTheValue) {
 }
 
 TEST(ProjectLoaderTest, RejectsInvalidVersionsAtTheValue) {
-    for (const std::string version : {"v1.0.0", "1.0", "01.0.0", "1.0.0-"}) {
+    for (const std::string version : {"v1.0.0", "1.0", "01.0.0", "1.0.0-", "", "1.2", "Private", "private "}) {
         SCOPED_TRACE(version);
         const TempDir temp;
 
         const auto problems = problemsIn(temp, "[project]\nname = \"notch\"\nversion = \"" + version + "\"\n");
 
-        EXPECT_EQ(problems, std::vector<std::string>{"3:11: invalid version '" + version + "': expected a SemVer version such as 1.2.0"});
+        EXPECT_EQ(problems, std::vector<std::string>{"3:11: invalid version '" + version + "': expected a SemVer version such as 1.2.0, or 'private'"});
     }
 }
 
@@ -726,7 +736,7 @@ TEST(ProjectLoaderTest, AnInvalidNameInBothTablesIsOnlyReportedAsInvalid) {
 }
 
 TEST(ProjectLoaderTest, RejectsInvalidBundledVersionsAtTheValue) {
-    for (const std::string version : {"", "1", "1.2", "v1.2.0", "01.2.0"}) {
+    for (const std::string version : {"", "1", "1.2", "v1.2.0", "01.2.0", "private"}) {
         SCOPED_TRACE(version);
         const TempDir temp;
 
@@ -761,13 +771,116 @@ TEST(ProjectLoaderTest, ReportsEveryRelationshipProblemWithTheOthersInTheFile) {
                                      "command = \"\"\n");
 
     EXPECT_EQ(problems, (std::vector<std::string>{
-                                "3:11: invalid version '1': expected a SemVer version such as 1.2.0",
+                                "3:11: invalid version '1': expected a SemVer version such as 1.2.0, or 'private'",
                                 "4:13: invalid project name 'Types': use lowercase letters, digits, '-' and '_', starting with a letter or digit",
                                 "4:21: invalid version '1.2': expected a SemVer version such as 1.2.0",
                                 "5:6: project 'api' cannot use itself",
                                 "5:12: invalid major version '^1': expected a number such as 2",
                                 "6:6: project 'core' is in both bundles and uses",
                                 "6:13: core must be a string",
+                                "8:11: command must not be empty",
+                        }));
+}
+
+// Private Projects
+
+TEST(ProjectLoaderTest, LoadsAPrivateProject) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, kPrivateProjectTable);
+
+    EXPECT_EQ(project.version, "private");
+    EXPECT_TRUE(project.isPrivate());
+    EXPECT_FALSE(project.sets_tag_pattern);
+    EXPECT_EQ(project.tag_pattern, "v{version}");
+    EXPECT_TRUE(project.bundles.empty());
+}
+
+TEST(ProjectLoaderTest, AProjectWithASemVerVersionIsNotPrivate) {
+    const TempDir temp;
+
+    EXPECT_FALSE(loadContent(temp, kProjectTable).isPrivate());
+}
+
+TEST(ProjectLoaderTest, APrivateProjectCanHaveUsesInputsAndTargets) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, std::string(kPrivateProjectTable) +
+                                                      "uses.api = \"1\"\n"
+                                                      "inputs = [\"src\"]\n"
+                                                      "[targets.build]\n"
+                                                      "command = \"make\"\n"
+                                                      "inputs = [\"@contracts\"]\n");
+
+    EXPECT_TRUE(project.isPrivate());
+    EXPECT_EQ(relationshipLines(project.uses), std::vector<std::string>{"4:6: api 1"});
+    EXPECT_EQ(pathLines(project.inputs), std::vector<std::string>{"5:11: src"});
+    EXPECT_EQ(project.targets.at("build").steps, std::vector<std::string>{"make"});
+}
+
+TEST(ProjectLoaderTest, RejectsATagInAPrivateProjectAtTheKeyWhateverItsValue) {
+    for (const std::string value : {"\"core@{version}\"", "\"core\"", "1"}) {
+        SCOPED_TRACE(value);
+        const TempDir temp;
+
+        const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) + "tag = " + value + "\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"4:1: " + std::string(kPrivateTag)});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsBundlesInAPrivateProjectAtTheKeyWhateverTheirValue) {
+    for (const std::string value : {"{ types = \"1.2.0\" }", "{}", "1", "{ Types = \"1.2\", contracts = 1 }"}) {
+        SCOPED_TRACE(value);
+        const TempDir temp;
+
+        const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) + "bundles = " + value + "\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"4:1: " + std::string(kPrivateBundles)});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsBundlesInAPrivateProjectAlsoAsATableOrDottedKeys) {
+    const TempDir temp;
+
+    EXPECT_EQ(problemsIn(temp, std::string(kPrivateProjectTable) + "[project.bundles]\n"),
+              std::vector<std::string>{"4:10: " + std::string(kPrivateBundles)});
+    EXPECT_EQ(problemsIn(temp, std::string(kPrivateProjectTable) + "bundles.types = \"1.2.0\"\nbundles.core = \"1.0.0\"\n"),
+              std::vector<std::string>{"4:1: " + std::string(kPrivateBundles)});
+}
+
+TEST(ProjectLoaderTest, APrivateProjectIsRecognisedWhenItsVersionComesLast) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp,
+                                     "[project]\n"
+                                     "tag = \"v{version}\"\n"
+                                     "bundles = {}\n"
+                                     "name = \"contracts\"\n"
+                                     "version = \"private\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "2:1: " + std::string(kPrivateTag),
+                                "3:1: " + std::string(kPrivateBundles),
+                        }));
+}
+
+TEST(ProjectLoaderTest, ReportsTheProblemsOfAPrivateProjectWithTheOthersInTheFile) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) +
+                                                   "tag = \"core\"\n"
+                                                   "bundles = { api = \"1.2\" }\n"
+                                                   "uses = { api = \"^1\", contracts = \"1\" }\n"
+                                                   "[targets.build]\n"
+                                                   "command = \"\"\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "4:1: " + std::string(kPrivateTag),
+                                "5:1: " + std::string(kPrivateBundles),
+                                "6:10: project 'api' is in both bundles and uses",
+                                "6:16: invalid major version '^1': expected a number such as 2",
+                                "6:22: project 'contracts' cannot use itself",
                                 "8:11: command must not be empty",
                         }));
 }

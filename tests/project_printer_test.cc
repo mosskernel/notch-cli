@@ -79,6 +79,21 @@ TEST(ProjectPrinterTest, WithoutADescriptionLeavesOutTheDescriptionLine) {
               "  build  Build it\n");
 }
 
+TEST(ProjectPrinterTest, PrintsPrivateAsTheVersionOfAPrivateProject) {
+    Project contracts = project("");
+    contracts.version = "private";
+
+    const std::string output = print(contracts);
+
+    EXPECT_EQ(output,
+              "name: notch\n"
+              "version: private\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
 TEST(ProjectPrinterTest, PrintsATagPatternThatIsSetAfterTheVersion) {
     for (const std::string pattern : {"core@{version}", "v{version}"}) {
         SCOPED_TRACE(pattern);

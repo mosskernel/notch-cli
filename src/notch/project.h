@@ -19,6 +19,9 @@ constexpr std::string_view kProjectFileName = "notch.toml";
 // The Tag pattern of a Project whose Project file doesn't set one.
 constexpr std::string_view kDefaultTagPattern = "v{version}";
 
+// What project.version holds in a private Project, in place of a Version.
+constexpr std::string_view kPrivateVersion = "private";
+
 // A Target as another Target names it: one entry of depends_on or parallel.
 // line and column are the entry's position in the Project file, counted as in
 // Diagnostic; both are 0 when it wasn't loaded from a file.
@@ -80,21 +83,24 @@ struct Project {
     std::filesystem::path file;  // absolute, normalized path of the Project file
     std::filesystem::path root;  // file.parent_path()
     std::string name;
-    std::string version;                    // validated SemVer string, as written
+    std::string version;                    // validated SemVer string, or kPrivateVersion, as written; ask isPrivate before using it as a Version
     std::string description;                // empty when absent
     std::map<std::string, Target> targets;  // keyed and sorted by name
 
     // The Tag pattern, which gives the Version tags their names: a git tag name
     // with {version} exactly once, where the Version goes. Holds project.tag as
-    // written, or kDefaultTagPattern when the key is absent.
+    // written, or kDefaultTagPattern when the key is absent. Means nothing in a private
+    // Project, which has no Version tags.
     std::string tag_pattern{kDefaultTagPattern};
 
     // Whether the Project file has project.tag, also when that is the default.
+    // Always false in a private Project that loadProject returned.
     bool sets_tag_pattern = false;
 
     // The Projects whose code this one ships as part of itself, each with the
     // Version it last shipped. Sorted by name, names unique; empty when
-    // project.bundles is absent or empty. See loadProject for what is checked.
+    // project.bundles is absent or empty, and always in a private Project that
+    // loadProject returned. See loadProject for what is checked.
     std::vector<Relationship> bundles;
 
     // The Projects this one works with but doesn't ship, each with the major
@@ -107,6 +113,10 @@ struct Project {
     // nothing for a Target that doesn't reach them through an "@<project>" entry. Empty
     // exactly when project.inputs is absent, in a Project that loadProject returned.
     std::vector<PathEntry> inputs;
+
+    // Whether this is a private Project (spec 0017), which is never released: version is
+    // exactly kPrivateVersion. Code that needs a SemVer Version asks this first.
+    bool isPrivate() const { return version == kPrivateVersion; }
 };
 
 // Returns the name of the Project whose Shared Inputs input stands for, which is what
@@ -164,14 +174,25 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
 // breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007,
-// 0008, 0009, 0011, 0013, 0014 or 0016.
+// 0008, 0009, 0011, 0013, 0014, 0016 or 0017.
+//
+// project.version is a SemVer Version or exactly kPrivateVersion, which makes the
+// Project private. The problems about that are:
+// - "invalid version '<value>': expected a SemVer version such as 1.2.0, or
+//   'private'", at the value of project.version, when it is a string but neither;
+// - "tag cannot be used in a private project, which has no version tags", at the tag
+//   key of a private Project;
+// - "bundles cannot be used in a private project, which has no version to raise", at
+//   the bundles key of a private Project, also when it is empty.
+// The last two replace every other problem with the value of that key. The value of
+// uses is checked as in any Project, also against the names in the forbidden bundles.
 //
 // The problems with project.bundles and project.uses, which may be regular
 // tables, inline tables or dotted keys, are:
 // - "bundles must be a table" or "uses must be a table", at the value;
 // - "<name> must be a string", at an entry's value;
 // - "invalid version '<value>': expected a SemVer version such as 1.2.0", at an
-//   entry's value in bundles;
+//   entry's value in bundles, also for "private";
 // - "invalid major version '<value>': expected a number such as 2", at an entry's
 //   value in uses that isn't "0" or digits without a leading zero;
 // - at an entry's key, the first of these that applies: "invalid project name
@@ -283,7 +304,10 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 // Every entry of bundles and uses holds a valid Project name other than this
 // Project's, in only one of the two, and a valid Version or major Version. Whether
 // that Project exists, and whether Projects bundle each other, is for
-// loadWorkspace to check.
+// loadWorkspace to check, as is whether it is private.
+//
+// A private Project has no bundles, its sets_tag_pattern is false and its
+// tag_pattern is the default. Its uses, inputs and Targets are as in any other.
 Project loadProject(const std::filesystem::path &file);
 
 // Returns the Project called name, or nullptr when projects has none. The
