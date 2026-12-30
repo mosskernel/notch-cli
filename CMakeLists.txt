@@ -82,6 +82,7 @@ add_library(notch_core STATIC
     src/notch/run_order.cc
     src/notch/runner.cc
     src/notch/sha256.cc
+    src/notch/shared_inputs.cc
     src/notch/star_pattern.cc
     src/notch/step_report.cc
     src/notch/target_arguments.cc
