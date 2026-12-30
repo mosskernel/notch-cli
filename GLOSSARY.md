@@ -138,7 +138,7 @@ end-to-end tests. It has no Version, Version tags or Changelog, and its changes 
 raise the Version of any other Project.
 
 - **Avoid:** internal project, unversioned project, unreleased (a Project with a Version that has no Release yet)
-- **In code:** `version = "private"` in `notch.toml`
+- **In code:** `version = "private"` in `notch.toml`; `Project::isPrivate` in `src/notch/project.h`
 - **See also:** [Bundle](#bundle), [Project](#project), [Version](#version)
 
 ## Project

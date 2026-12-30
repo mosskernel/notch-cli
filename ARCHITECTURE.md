@@ -1,6 +1,6 @@
 # Architecture
 
-Verified against 776e29e on 2026-12-30.
+Verified against e5a801e on 2026-12-30.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, one by one or at the same time and without
@@ -36,8 +36,8 @@ in several `.cc` files.
 - [`cli.h`](src/notch/cli.h) / `cli.cc`: parses the command line, dispatches the
   Subcommands and defines every exit code. Depends on all the modules below.
 - [`project.h`](src/notch/project.h): the `Project`, `Target`, `TargetReference`
-  (an entry of `depends_on` or `parallel`), `PathEntry` (one of `inputs` or `outputs`), `Relationship` and `Diagnostic` types and `ProjectError`. `Project::inputs` are the Shared Inputs, and
-  `namedProject` tells whether an entry of `inputs` names a Project. Implemented by `project.cc` (errors, lookups), `discovery.cc`
+  (an entry of `depends_on` or `parallel`), `PathEntry` (one of `inputs` or `outputs`), `Relationship` and `Diagnostic` types and `ProjectError`. `Project::inputs` are the Shared Inputs,
+  `Project::isPrivate` tells whether it is a Private Project, and `namedProject` whether an entry of `inputs` names a Project. Implemented by `project.cc` (errors, lookups), `discovery.cc`
   (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate) and
   `project_version.cc` (`withVersion`: replaces only the bytes of the Version and of recorded Versions).
 - [`workspace.h`](src/notch/workspace.h): the `Workspace` type and `WorkspaceError`.
@@ -57,8 +57,8 @@ in several `.cc` files.
 - [`project_printer.h`](src/notch/project_printer.h): the `notch project` report.
   [`workspace_printer.h`](src/notch/workspace_printer.h) is the `notch workspace` one.
 - [`target_selection.h`](src/notch/target_selection.h): turns the names on the command line,
-  plain, qualified or with `--all`, into Targets, and Project names into Projects, or into
-  problems to print.
+  plain, qualified or with `--all`, into Targets, and Project names into Projects to version, or into
+  problems to print. Projects to version never include a Private Project; it gives `privateProjectProblem` for one that was named.
 - [`runner.h`](src/notch/runner.h): `runOrder`, which gives stages and what each waits for,
   `ownDependencies` and `findOutsideDependency`, which Services a run needs (`neededServices`) and which one would
   keep it from going on (`findEndlessService`), all in `run_order.cc`, and `runTargets` (`runner.cc`), over a set of Projects;
@@ -105,6 +105,7 @@ in several `.cc` files.
   `runVersion` (`version_command.cc`) versions one Project; `runWorkspaceVersion`
   (`workspace_version.cc`) versions several, checking all of them before the first write and
   releasing one repository at a time, one with a bundled Project before that of its bundler.
+  Neither gets a Private Project to version, and `workspace_version.cc` never asks git about private Members.
   Both are built on `chosen_versions` and `version_steps`, and fill a `version_report`.
 - [`version_report.h`](src/notch/version_report.h): the result of a run, with an entry for each
   Project that gets a new Version, and its JSON writer. `runWithReport` wraps the steps of both
@@ -290,6 +291,8 @@ its turn. [Spec 0014](docs/specs/0014-services.md) has the rules.
 - **The Version line is read without a TOML parser** by `CMakeLists.txt`, `scripts/package.sh` and
   `release.yml`. It must stay `version = "<Version>"` at the start of a line, and no other line in
   `notch.toml` may look like that.
+- **`Project::version` can be `private`**, which is no SemVer Version, so ask `Project::isPrivate` before using it as one.
+  The functions of `versioning.h` must never get it. The printers print it as it is.
 - **The Workspace is read only when a command needs it.** `project`, a run within one
   Project, and plain `version` in a Project without `bundles` or `uses` must work below a broken
   Workspace file, so never search for one earlier.
