@@ -130,6 +130,16 @@ the outer one.
   ignores them.
 - **Known limitation:** an older notch reports `private` as an invalid Version.
 
+Readings made while planning, where the text above leaves room:
+
+- **A name in both `uses` and the forbidden `bundles`** still gets the problem of spec 0009, at the entry in `uses`,
+  next to the one about `bundles`. Only problems inside `bundles` itself are replaced.
+- **Naming a private Project needs a valid Workspace.** notch can only tell that `contracts` is private once the
+  Workspace is loaded, so a missing or broken one is reported instead, with exit 3, as for every name.
+- **The warning about a new major Version** appears when spec 0009 has notch read the Workspace: with `--all`, with
+  names, and in plain `notch version` when the current Project itself has `bundles` or `uses`. That `e2e` uses `api` doesn't make
+  plain `notch version` in `api` look for a Workspace.
+
 ## Acceptance criteria
 
 Project file:
