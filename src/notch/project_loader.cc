@@ -116,51 +116,6 @@ std::vector<Relationship> readRelationships(const toml::table &table, Relationsh
     return relationships;
 }
 
-// Reads the [project] table into project.
-void readProjectTable(const toml::table &document, Project &project, Problems &problems) {
-    const toml::node *node = document.get("project");
-    if (node == nullptr) {
-        problems.addWithoutPosition("missing required table [project]");
-        return;
-    }
-
-    const toml::table *table = node->as_table();
-    if (table == nullptr) {
-        problems.add(node->source().begin, "project must be a table");
-        return;
-    }
-
-    checkKnownKeys(*table, {"name", "version", "tag", "description", "bundles", "uses"}, "[project]", problems);
-    requireKey(*table, "name", "[project]", problems);
-    requireKey(*table, "version", "[project]", problems);
-
-    if (const std::optional<std::string> name = readString(*table, "name", problems)) {
-        if (!isValidProjectName(*name)) {
-            problems.add(table->get("name")->source().begin, invalidProjectName(*name));
-        }
-        project.name = *name;
-    }
-
-    if (const std::optional<std::string> version = readString(*table, "version", problems)) {
-        if (!isValidVersion(*version)) {
-            problems.add(table->get("version")->source().begin, invalidVersion(*version));
-        }
-        project.version = *version;
-    }
-
-    if (const std::optional<std::string> tag = readString(*table, "tag", problems)) {
-        if (!isValidTagPattern(*tag)) {
-            problems.add(table->get("tag")->source().begin, "invalid tag '" + *tag + "': expected a git tag name with {version} in it, such as core@{version}");
-        }
-        project.tag_pattern = *tag;
-        project.sets_tag_pattern = true;
-    }
-
-    project.description = readString(*table, "description", problems).value_or("");
-    project.bundles = readRelationships(*table, RelationshipKind::kBundles, project.name, problems);
-    project.uses = readRelationships(*table, RelationshipKind::kUses, project.name, problems);
-}
-
 // Reads command into Steps. Reports a wrong type, an empty array and every
 // blank Step.
 std::vector<std::string> readSteps(const toml::node &command, Problems &problems) {
@@ -237,8 +192,8 @@ std::map<std::string, std::string> readEnv(const toml::node &env, Problems &prob
     return variables;
 }
 
-// Returns the first problem with entry, one of a Target's inputs, or std::nullopt when
-// there is none.
+// Returns the first problem with entry, one of the inputs of a Target or a Project, or
+// std::nullopt when there is none.
 std::optional<std::string> inputProblem(const std::string &entry) {
     const std::string_view pattern = std::string_view(entry).substr(entry.starts_with('!') ? 1 : 0);
     if (!isValidEntryPath(pattern)) return "invalid input '" + entry + "': expected a relative path or pattern, with '..' only at the start";
@@ -293,8 +248,8 @@ std::vector<PathEntry> readEntries(const toml::node &list, const std::string &ke
     return entries;
 }
 
-// Reads a Target's inputs. Reports what readEntries does, and a list that is empty or
-// only excludes.
+// Reads the inputs of a Target or a Project. Reports what readEntries does, and a list
+// that is empty or only excludes.
 std::vector<PathEntry> readInputs(const toml::node &inputs, Problems &problems) {
     std::vector<PathEntry> entries = readEntries(inputs, "inputs", inputProblem, problems);
     if (!isArrayOfStrings(inputs)) return entries;
@@ -306,6 +261,54 @@ std::vector<PathEntry> readInputs(const toml::node &inputs, Problems &problems) 
     }
 
     return entries;
+}
+
+// Reads the [project] table into project.
+void readProjectTable(const toml::table &document, Project &project, Problems &problems) {
+    const toml::node *node = document.get("project");
+    if (node == nullptr) {
+        problems.addWithoutPosition("missing required table [project]");
+        return;
+    }
+
+    const toml::table *table = node->as_table();
+    if (table == nullptr) {
+        problems.add(node->source().begin, "project must be a table");
+        return;
+    }
+
+    checkKnownKeys(*table, {"name", "version", "tag", "description", "bundles", "uses", "inputs"}, "[project]", problems);
+    requireKey(*table, "name", "[project]", problems);
+    requireKey(*table, "version", "[project]", problems);
+
+    if (const std::optional<std::string> name = readString(*table, "name", problems)) {
+        if (!isValidProjectName(*name)) {
+            problems.add(table->get("name")->source().begin, invalidProjectName(*name));
+        }
+        project.name = *name;
+    }
+
+    if (const std::optional<std::string> version = readString(*table, "version", problems)) {
+        if (!isValidVersion(*version)) {
+            problems.add(table->get("version")->source().begin, invalidVersion(*version));
+        }
+        project.version = *version;
+    }
+
+    if (const std::optional<std::string> tag = readString(*table, "tag", problems)) {
+        if (!isValidTagPattern(*tag)) {
+            problems.add(table->get("tag")->source().begin, "invalid tag '" + *tag + "': expected a git tag name with {version} in it, such as core@{version}");
+        }
+        project.tag_pattern = *tag;
+        project.sets_tag_pattern = true;
+    }
+
+    project.description = readString(*table, "description", problems).value_or("");
+    project.bundles = readRelationships(*table, RelationshipKind::kBundles, project.name, problems);
+    project.uses = readRelationships(*table, RelationshipKind::kUses, project.name, problems);
+    if (const toml::node *inputs = table->get("inputs")) {
+        project.inputs = readInputs(*inputs, problems);
+    }
 }
 
 // Reads the inputs, inputs_env and outputs in table into target, a Target of the
