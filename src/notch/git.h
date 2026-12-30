@@ -72,9 +72,9 @@ std::filesystem::path workTreeTop(const std::filesystem::path &git, const std::f
 // Files in a submodule or another repository below root are not tracked by this
 // one.
 //
-// The folders are relative to root and sorted, each once. root itself is never
-// among them, and neither is a folder inside another one in the result. root
-// must be in a work tree.
+// The folders are relative to root and sorted, each once, also those inside
+// another one in the result. root itself is never among them. The files aren't
+// read, so private Projects are included. root must be in a work tree.
 std::vector<std::filesystem::path> nestedProjectFolders(const std::filesystem::path &git, const std::filesystem::path &root);
 
 // Whether refs/tags/<tag> exists and names a commit, directly or through an
@@ -89,7 +89,7 @@ bool tagNamesCommit(const std::filesystem::path &git, const std::filesystem::pat
 // branches are included even when the other side already had their changes.
 // Empty when no commit qualifies. HEAD must resolve to a commit.
 //
-// excluded are folders relative to root, as nestedProjectFolders returns them,
+// excluded are folders relative to root, such as nestedProjectFolders returns,
 // taken literally, not as patterns. Paths in them don't count: a commit that
 // changes nothing else under root is left out, and one that also changes another
 // path under root stays. May be empty.

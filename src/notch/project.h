@@ -171,6 +171,11 @@ std::string formatDiagnostic(const Diagnostic &diagnostic);
 // std::nullopt when there isn't one.
 std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path &start);
 
+// Whether the Project file at file declares a private Project: its project.version is
+// exactly kPrivateVersion. Nothing else in it is checked. Returns false when the file
+// can't be read or parsed. Never throws for a problem with the file.
+bool declaresPrivateProject(const std::filesystem::path &file);
+
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
 // breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007,

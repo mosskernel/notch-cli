@@ -119,7 +119,8 @@ Member order, and a name given twice counts once.
 
 As in spec 0003, now without the paths under each **nested Project**: a
 subfolder of the Project root in which git tracks a `notch.toml`. A commit that
-changes files in both counts for both.
+changes files in both counts for both. [Spec 0017](0017-private-projects.md) makes
+an exception for private nested Projects, whose files do count.
 
 ### One Project: `notch version`
 

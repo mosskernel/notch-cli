@@ -200,40 +200,93 @@ TEST_F(PrivateProjectsEndToEndTest, APrivateProjectInNoRepositoryDoesNotStopAll)
     EXPECT_EQ(result.err, "");
 }
 
-TEST_F(PrivateProjectsEndToEndTest, OnlyCommitsThatChangeAVersionedProjectItselfGiveItABump) {
-    for (const std::string repository : {"beside", "inside"}) {
-        SCOPED_TRACE(repository);
-        const std::string api = repository + "/api";
-        const std::string contracts = repository == "beside" ? repository + "/contracts" : api + "/contracts";
-        writeWorkspace("\"" + api + "\", \"" + contracts + "\"");
-        addRepository(repository);
-        addPrivate(contracts, "contracts");
-        addApi(api);
-        commit("feat: only contracts", contracts);
-        const std::string before = snapshot();
+TEST_F(PrivateProjectsEndToEndTest, APrivateProjectOutsideAVersionedOneGivesItNoBump) {
+    writeWorkspace(R"("api", "contracts")");
+    addRepository("");
+    addPrivate("contracts", "contracts");
+    addApi("api");
+    commit("feat: only contracts", "contracts");
+    const std::string before = snapshot();
 
-        const Result nothing = notch({"version", "--all"});
+    const Result nothing = notch({"version", "--all"});
 
-        EXPECT_EQ(nothing.exit_code, kExitNothingToRelease);
-        EXPECT_EQ(nothing.out, "");
-        EXPECT_EQ(nothing.err, "notch: api: no releasable commits since v1.4.0\n");
-        EXPECT_EQ(snapshot(), before);
+    EXPECT_EQ(nothing.exit_code, kExitNothingToRelease);
+    EXPECT_EQ(nothing.out, "");
+    EXPECT_EQ(nothing.err, "notch: api: no releasable commits since v1.4.0\n");
+    EXPECT_EQ(snapshot(), before);
 
-        const std::string shared = work_.write(contracts + "/shared.txt", "1").string();
-        git(repository, {"add", "--", shared});
-        const std::string both = commit("feat: both", api);
+    const std::string shared = work_.write("contracts/shared.txt", "1").string();
+    git("", {"add", "--", shared});
+    const std::string both = commit("feat: both", "api");
 
-        const Result raised = notch({"version", "--all"});
+    const Result raised = notch({"version", "--all"});
 
-        EXPECT_EQ(raised.exit_code, kExitOk);
-        EXPECT_EQ(raised.out, "api: 1.4.0 -> 1.5.0\n");
-        EXPECT_EQ(raised.err, "");
-        EXPECT_EQ(versionIn(api), "1.5.0");
-        const std::string changelog = changelogIn(api);
-        EXPECT_NE(changelog.find("both (" + hash7(both) + ")"), std::string::npos) << changelog;
-        EXPECT_EQ(changelog.find("only contracts"), std::string::npos) << changelog;
-        EXPECT_FALSE(hasChangelog(contracts));
-    }
+    EXPECT_EQ(raised.exit_code, kExitOk);
+    EXPECT_EQ(raised.out, "api: 1.4.0 -> 1.5.0\n");
+    EXPECT_EQ(raised.err, "");
+    const std::string changelog = changelogIn("api");
+    EXPECT_NE(changelog.find("both (" + hash7(both) + ")"), std::string::npos) << changelog;
+    EXPECT_EQ(changelog.find("only contracts"), std::string::npos) << changelog;
+}
+
+TEST_F(PrivateProjectsEndToEndTest, ACommitInANestedPrivateProjectCountsForTheOuterOne) {
+    writeWorkspace(R"("api", "api/contracts")");
+    addRepository("");
+    addPrivate("api/contracts", "contracts");
+    addApi("api");
+    const std::string hash = commit("feat: only contracts", "api/contracts");
+
+    const Result plain = runIn(root() / "api", {"version", "--dry-run"});
+    const Result all = notch({"version", "--all"});
+
+    EXPECT_EQ(plain.exit_code, kExitOk) << plain.err;
+    EXPECT_TRUE(plain.out.starts_with("1.4.0 -> 1.5.0\n")) << plain.out;
+    EXPECT_EQ(all.exit_code, kExitOk);
+    EXPECT_EQ(all.out, "api: 1.4.0 -> 1.5.0\n");
+    EXPECT_EQ(all.err, "");
+    const std::string changelog = changelogIn("api");
+    EXPECT_NE(changelog.find("only contracts (" + hash7(hash) + ")"), std::string::npos) << changelog;
+    EXPECT_FALSE(hasChangelog("api/contracts"));
+}
+
+TEST_F(PrivateProjectsEndToEndTest, AVersionedProjectBetweenOrBelowPrivateOnesKeepsItsOwnCommits) {
+    addRepository("");
+    // api > libs (private) > core (versioned) > fixtures (private)
+    addPrivate("api/libs", "libs");
+    commitProjectFile("api/libs/core", projectTable("core", "1.0.0") + "tag = \"core@{version}\"\n");
+    git("", {"tag", "core@1.0.0"});
+    addPrivate("api/libs/core/fixtures", "fixtures");
+    addApi("api");
+    commit("feat: only core", "api/libs/core");
+    commit("feat: only fixtures", "api/libs/core/fixtures");
+
+    const Result api = runIn(root() / "api", {"version", "--dry-run"});
+    const Result core = runIn(root() / "api/libs/core", {"version", "--dry-run"});
+
+    EXPECT_EQ(api.exit_code, kExitNothingToRelease) << api.out;
+    EXPECT_EQ(core.exit_code, kExitOk) << core.err;
+    EXPECT_NE(core.out.find("only core"), std::string::npos) << core.out;
+    EXPECT_NE(core.out.find("only fixtures"), std::string::npos) << core.out;
+
+    commit("fix: only libs", "api/libs");
+    const Result raised = runIn(root() / "api", {"version", "--dry-run"});
+
+    EXPECT_EQ(raised.exit_code, kExitOk) << raised.err;
+    EXPECT_TRUE(raised.out.starts_with("1.4.0 -> 1.4.1\n")) << raised.out;
+    EXPECT_EQ(raised.out.find("only core"), std::string::npos) << raised.out;
+    EXPECT_EQ(raised.out.find("only fixtures"), std::string::npos) << raised.out;
+}
+
+TEST_F(PrivateProjectsEndToEndTest, ANestedProjectFileThatDoesNotParseIsNotPrivate) {
+    addRepository("");
+    addApi("api");
+    commitProjectFile("api/fixture", "version = \"private\"\n[project\n");
+    commit("feat: only the fixture", "api/fixture");
+
+    const Result result = runIn(root() / "api", {"version"});
+
+    EXPECT_EQ(result.exit_code, kExitNothingToRelease) << result.out;
+    EXPECT_EQ(result.err, "notch: no releasable commits since v1.4.0\n");
 }
 
 TEST_F(PrivateProjectsEndToEndTest, OnlyPrivateProjectsHaveNothingToRelease) {

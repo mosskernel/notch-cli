@@ -633,6 +633,11 @@ void readTargets(const toml::table &document, Project &project, Problems &proble
 
 }  // namespace
 
+bool declaresPrivateProject(const std::filesystem::path &file) {
+    const ParsedFile parsed = parseTomlFile(file);
+    return parsed.document["project"]["version"].value<std::string_view>() == kPrivateVersion;
+}
+
 Project loadProject(const std::filesystem::path &file) {
     ParsedFile parsed = parseTomlFile(file);
     if (!parsed.problems.empty()) throw ProjectError(std::move(parsed.problems));

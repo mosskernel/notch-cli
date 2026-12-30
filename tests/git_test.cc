@@ -436,13 +436,13 @@ TEST(GitTest, NestedProjectFoldersAreFoundAtAnyDepthAndSorted) {
     EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), (Folders{"libs/core", "libs/core2", "tools"}));
 }
 
-TEST(GitTest, AFolderInsideANestedProjectIsNotListed) {
+TEST(GitTest, AFolderInsideANestedProjectIsListedToo) {
     const TestRepository repository;
     repository.commit("feat: deep", "libs/core/deep/er/notch.toml");
     repository.commit("feat: sibling", "libs/core-x/notch.toml");
     repository.commit("feat: core", "libs/core/notch.toml");
 
-    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), (Folders{"libs/core", "libs/core-x"}));
+    EXPECT_EQ(nestedProjectFolders(findGit(), repository.dir().path()), (Folders{"libs/core", "libs/core/deep/er", "libs/core-x"}));
 }
 
 TEST(GitTest, NestedProjectFoldersAreRelativeToAProjectRootInASubfolder) {

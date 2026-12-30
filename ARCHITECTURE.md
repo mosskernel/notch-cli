@@ -38,7 +38,7 @@ in several `.cc` files.
 - [`project.h`](src/notch/project.h): the `Project`, `Target`, `TargetReference`
   (an entry of `depends_on` or `parallel`), `PathEntry` (one of `inputs` or `outputs`), `Relationship` and `Diagnostic` types and `ProjectError`. `Project::inputs` are the Shared Inputs,
   `Project::isPrivate` tells whether it is a Private Project, and `namedProject` whether an entry of `inputs` names a Project. Implemented by `project.cc` (errors, lookups), `discovery.cc`
-  (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate) and
+  (`findProjectFile`), `project_loader.cc` (`loadProject`: parse and validate; `declaresPrivateProject`: only that) and
   `project_version.cc` (`withVersion`: replaces only the bytes of the Version and of recorded Versions).
 - [`workspace.h`](src/notch/workspace.h): the `Workspace` type and `WorkspaceError`.
   Implemented by `workspace.cc` (errors), `discovery.cc` (`findWorkspaceFile`) and
@@ -122,7 +122,7 @@ in several `.cc` files.
   and Version arithmetic and comparison, Version tags and the release commit's message are in `versioning.cc`,
   Changelog text in `changelog.cc`.
 - [`git.h`](src/notch/git.h): every git call, made by running the `git` program (ADR 0003). It also
-  finds nested Projects, from the `notch.toml` files git tracks.
+  finds nested Projects, from the `notch.toml` files git tracks; `version_steps` leaves the private ones in.
 - [`process.h`](src/notch/process.h): starts processes (ADR 0002). `runStep` goes through the
   Shell with inherited stdio; `runCaptured` runs a program directly and captures its output;
   `ProcessGroup` runs several Steps at once, waits for what happens to them or until a moment, and stops them
@@ -305,7 +305,7 @@ its turn. [Spec 0014](docs/specs/0014-services.md) has the rules.
   Workspace file doesn't.
 - **Nested Projects come from git's index, not from the Workspace**, so that every kind of run gives
   the same Version. Any tracked `notch.toml` below a Project root, also a test fixture, takes its
-  folder out of that Project's commits.
+  folder out of that Project's commits, unless the file on disk says that its Project is private.
 - **Only a Workspace run notices a shared Tag pattern.** Plain `notch version` doesn't check
   for one, also when it reads the Workspace.
 - **A Workspace run points into its `Workspace`.** `ProjectSelection`, `ChosenVersions` and

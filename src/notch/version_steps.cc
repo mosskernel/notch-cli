@@ -30,6 +30,18 @@ struct History {
     std::vector<Commit> commits;       // newest first
 };
 
+// The folders under project's root whose changes don't count for project: those of the
+// nested Projects that have a Version of their own. A private one counts, but not the
+// versioned ones inside it. Throws GitError.
+std::vector<std::filesystem::path> versionedFolders(const std::filesystem::path &git, const Project &project) {
+    std::vector<std::filesystem::path> folders = nestedProjectFolders(git, project.root);
+    std::erase_if(folders, [&project](const std::filesystem::path &folder) {
+        return declaresPrivateProject(project.root / folder / kProjectFileName);
+    });
+
+    return folders;
+}
+
 // Reads the commits since project's Version tag. Throws GitError.
 History readHistory(const std::filesystem::path &git, const Project &project) {
     History history;
@@ -38,7 +50,7 @@ History readHistory(const std::filesystem::path &git, const Project &project) {
         history.since = tag;
     }
 
-    history.commits = commitsSince(git, project.root, history.since, nestedProjectFolders(git, project.root));
+    history.commits = commitsSince(git, project.root, history.since, versionedFolders(git, project));
     return history;
 }
 

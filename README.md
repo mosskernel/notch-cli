@@ -402,9 +402,14 @@ $ notch version contracts
 notch: project 'contracts' is private and has no version
 ```
 
-**Changes in a private project don't release the projects that ship it.** After a fix in
-`contracts` only, `api` gets no new version, even if it ships that code. If such a fix must
-release `api`, give `contracts` a version and list it in the `bundles` of `api`.
+**Changes in a private project count for the project whose folder it is in.** With `contracts`
+in `api/contracts`, a fix in `contracts` gives `api` a new version and is in its changelog. If a
+project with a version of its own sits between the two, the fix counts for that one instead.
+
+A private project anywhere else releases nothing: with `contracts` next to `api`, a fix in
+`contracts` only gives `api` no new version, even if it ships that code. If such a fix must
+release `api`, move `contracts` into the folder of `api`, or give it a version and list it in
+the `bundles` of `api`.
 
 A private project can have `uses`, to be warned about a new major version of another
 project, but no `tag` or `bundles`. No project can name a private one in its own `bundles`

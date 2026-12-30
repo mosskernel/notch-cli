@@ -36,14 +36,14 @@ $ notch version contracts
 notch: project 'contracts' is private and has no version
 ```
 
-**Its changes release nothing.** A commit that only changes `contracts` gives no Project a Bump and is in no
-Changelog, also when `api` ships that code. `api` gets a new Version once a releasable commit changes a file
-of `api` itself. A package whose changes must raise its bundlers needs a Version and an entry in their
-`bundles`, as in spec 0009.
+**Its changes count only for the Project it is in.** When `contracts` is in the folder of `api`, a commit that
+only changes `contracts` counts for `api`, like any other file of `api`. Anywhere else, such a commit gives no
+Project a Bump and is in no Changelog, also when `api` ships that code. A package outside `api` whose changes must
+raise it needs a Version and an entry in the `bundles` of `api`, as in spec 0009.
 
 ## Out of scope
 
-- Raising the Projects that ship a private one, or telling that it changed.
+- Raising the Projects that ship a private one from outside their folder, or telling that it changed.
 - Leaving out `version` to mean private. The key stays required.
 - Changes to `notch run`.
 
@@ -90,8 +90,10 @@ No new options or exit codes.
   Member. In step 2, nothing asks for a git repository for them.
 - When a private Project uses one that is versioned, it gets the warning of spec 0009 about a new major Version.
 
-A private Project in the folder of another one is a nested Project as in spec 0008, so its files don't count for
-the outer one.
+A private Project in the folder of another one is an exception to spec 0008: its files count for the closest
+enclosing Project that isn't private. Those of a versioned Project inside a private one still count only for that
+versioned one. This also holds for plain `notch version`. Whether a nested Project is private follows from its
+Project file on disk, as it is now, for the whole history. One that can't be read or parsed isn't private.
 
 `notch project` and `notch workspace` print `private` where they print a Version:
 
@@ -112,10 +114,13 @@ the outer one.
 
 ## Decisions
 
-- **Changes in a private Project don't affect any other Project's Version.** Counting its commits for the Projects
+- **Changes in a private Project outside a Project's folder don't affect its Version.** Counting its commits for the Projects
   that bundle it was considered. Through a chain of private Projects, a Changelog would then hold commits from far
   away, and one commit would be in several Changelogs. The cost is that a fix made only in `contracts` doesn't
-  release `api`.
+  release `api`, unless `contracts` is in its folder.
+- **A nested private Project counts for the outer one.** At first it didn't, as for every nested Project. But
+  its files have no Version of their own, so their changes were in no Release at all. Counting them keeps each
+  commit in the folder where it was made, without the chains above.
 - **So `bundles` can't name a private Project.** Its only purpose is raising the bundler, and an entry that does
   nothing would suggest that it does. The error also shows up when a bundled Project is made private.
 - **`version = "private"`, not a missing key or a separate one.** A forgotten Version stays an error, and there
@@ -167,8 +172,12 @@ Versioning:
 - [x] `notch version --all` with two private Projects and one versioned one with the default Tag pattern, in one
       repository, versions that one and says nothing about the others. No file of a private Project changes.
 - [x] `notch version --all` works when a private Member is in no git repository.
-- [x] A `feat` that only changes private `contracts` gives no Project a Bump, also when `contracts` is in the folder of
-      `api`, and `--all` exits 4. A `feat` that changes both raises `api`.
+- [x] A `feat` that only changes private `contracts` outside the folder of `api` gives no Project a Bump, and
+      `--all` exits 4. A `feat` that changes both raises `api`.
+- [x] A `feat` that only changes private `contracts` in the folder of `api` raises `api`, with `--all` and with plain
+      `notch version`. One in a versioned Project inside `contracts` doesn't, nor one in a private Project inside
+      that versioned one.
+- [x] A nested Project file that doesn't parse isn't private, so its folder doesn't count.
 - [x] `--all` with only private Members gives its message and exits 4, and `{"projects":[]}` with `--json`.
 - [x] `e2e`, private, with `uses.api = "1"`, gives the warning of spec 0009 when `api` goes to 2.0.0.
 
@@ -176,4 +185,4 @@ Existing behaviour and documentation:
 
 - [x] Without `private` in any Project file, every acceptance criterion of specs 0008, 0009 and 0010 still holds,
       apart from the longer message for an invalid `project.version`.
-- [x] The README explains private Projects, and that their changes don't release the Projects that ship them.
+- [x] The README explains private Projects, and which Projects their changes count for.

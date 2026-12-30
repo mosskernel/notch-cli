@@ -134,8 +134,8 @@ can run at the same time too, but only a Parallel Target runs several in one Job
 ## Private Project
 
 A Project that is never released, such as an internal package that others ship, or
-end-to-end tests. It has no Version, Version tags or Changelog, and its changes don't
-raise the Version of any other Project.
+end-to-end tests. It has no Version, Version tags or Changelog. Its changes count
+for the closest Project with a Version whose folder it is in, and for no other Project.
 
 - **Avoid:** internal project, unversioned project, unreleased (a Project with a Version that has no Release yet)
 - **In code:** `version = "private"` in `notch.toml`; `Project::isPrivate` in `src/notch/project.h`

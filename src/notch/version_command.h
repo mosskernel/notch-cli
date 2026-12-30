@@ -65,7 +65,8 @@ struct VersionOptions {
 //       changes, "notch: cannot release: tracked files have uncommitted
 //       changes".
 //  3. Reads the commits that change a path under project.root, without those
-//     that change only nested Projects, as nestedProjectFolders finds them. When
+//     that change only nested Projects that aren't private. A nested Project is one
+//     that nestedProjectFolders finds; one whose file can't be parsed isn't private. When
 //     <tag> names no commit, every commit counts; if the Tag pattern isn't
 //     v{version} and v<Version> does name one, first prints two lines to err:
 //     "notch: warning: no tag <tag>, but v<Version> exists; counting every
