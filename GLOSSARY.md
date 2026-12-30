@@ -79,11 +79,11 @@ success. A Target without Inputs, or with a Dependency that has no Fingerprint, 
 ## Input
 
 A file that a Target reads and that can change its result. A Target declares its Inputs
-with paths and patterns in `inputs`.
+with paths and patterns in `inputs`, and can include [Shared Inputs](#shared-inputs) there.
 
 - **Avoid:** source, a Dependency (that is a Target), what a Step reads from the terminal (stdin)
 - **In code:** `Target::inputs` in `src/notch/project.h`; `InputFile`, `findInputFiles` in `src/notch/input_files.h`
-- **See also:** [Fingerprint](#fingerprint), [Output](#output)
+- **See also:** [Fingerprint](#fingerprint), [Output](#output), [Shared Inputs](#shared-inputs)
 
 ## Job
 
@@ -203,6 +203,16 @@ at the end of the run. In a run where nothing depends on it, it is an ordinary T
 - **Avoid:** daemon, server (one kind of Service), background target, continuous target
 - **In code:** the `ready` key of `notch.toml`; `Target::ready` in `src/notch/project.h`
 - **See also:** [Dependency](#dependency), [Job](#job), [Parallel Target](#parallel-target), [Target](#target)
+
+## Shared Inputs
+
+The Inputs that a Project declares once, in `inputs` of its `[project]` table. The entry
+`@<project>` includes them in the `inputs` of a Target or of another Project. They do nothing
+for a Target that doesn't include them.
+
+- **Avoid:** default inputs, input set, project inputs
+- **In code:** `Project::inputs` in `src/notch/project.h`
+- **See also:** [Input](#input), [Project](#project)
 
 ## Shell
 
