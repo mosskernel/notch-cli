@@ -29,10 +29,11 @@
 namespace notch {
 namespace {
 
-// The top folder of each Member's work tree.
+// The top folder of each Member's work tree, for the Members that have one.
 using TopFolders = std::map<const Project *, std::filesystem::path>;
 
-// What git says about where each Member is. Every Member is in one of the two.
+// What git says about where each Member is. Every Member is in one of the two,
+// except private ones, which are in neither.
 struct WorkTrees {
     TopFolders tops;
     std::map<const Project *, std::string> failures;  // why git finds no work tree
@@ -96,6 +97,8 @@ std::string commaSeparated(std::span<const std::string> items) {
 WorkTrees findWorkTrees(const std::filesystem::path &git, const Workspace &workspace) {
     WorkTrees trees;
     for (const Project &project : workspace.projects) {
+        if (project.isPrivate()) continue;
+
         try {
             trees.tops.emplace(&project, workTreeTop(git, project.root));
         } catch (const GitError &error) {
@@ -120,7 +123,8 @@ std::vector<std::filesystem::path> repositoriesOf(std::span<const Project *const
     return repositories;
 }
 
-// Step 1: no two Members in one of repositories share a Tag pattern.
+// Step 1: no two Members in one of repositories share a Tag pattern. Passes over
+// Members without a top folder, such as private ones.
 int checkTagPatterns(const Workspace &workspace, const TopFolders &tops,
                      std::span<const std::filesystem::path> repositories, std::ostream &err) {
     ProblemReport problems(err);
@@ -429,7 +433,8 @@ int runSteps(const Workspace &workspace, std::span<const Project *const> chosen,
              std::string_view date, const FileWriter &write_file, VersionReport &report, std::ostream &out,
              std::ostream &err) {
     if (chosen.empty()) {
-        err << "notch: the workspace has no projects\n";
+        err << (workspace.projects.empty() ? "notch: the workspace has no projects\n"
+                                           : "notch: every project of the workspace is private\n");
         return kExitNothingToRelease;
     }
 
