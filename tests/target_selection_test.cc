@@ -1,4 +1,5 @@
-// Tests of selectTargets, selectFromAll and selectProjects, on Projects built by hand.
+// Tests of selectTargets, selectFromAll, selectProjects and privateProjectProblem, on
+// Projects built by hand.
 
 #include "notch/target_selection.h"
 
@@ -39,6 +40,14 @@ Projects workspaceProjects() {
             projectWith("app", {"build", "generate", "test"}),
             projectWith("core", {"build", "test"}),
     };
+}
+
+// A private Project called name, without Targets.
+Project privateProject(const std::string &name) {
+    Project project = projectWith(name, {});
+    project.version = kPrivateVersion;
+
+    return project;
 }
 
 // The selected Targets as "<project>/<target>".
@@ -254,6 +263,59 @@ TEST(TargetSelectionProjectsTest, WithoutProjectsOnlyNamesAreProblems) {
     EXPECT_EQ(all.problems, Strings{});
     EXPECT_EQ(selected(named), Strings{});
     EXPECT_EQ(named.problems, (Strings{"unknown project 'core'"}));
+}
+
+TEST(TargetSelectionProjectsTest, PrivateProjectProblemNamesTheProject) {
+    EXPECT_EQ(privateProjectProblem(privateProject("contracts")), "project 'contracts' is private and has no version");
+}
+
+TEST(TargetSelectionProjectsTest, WithoutNamesPrivateProjectsAreLeftOutSilently) {
+    const Projects projects = {privateProject("contracts"), projectWith("api", {}), privateProject("e2e"), projectWith("web", {})};
+
+    const ProjectSelection selection = selectProjects(Names{}, projects);
+
+    EXPECT_EQ(selected(selection), (Strings{"api", "web"}));
+    EXPECT_EQ(selection.problems, Strings{});
+}
+
+TEST(TargetSelectionProjectsTest, WithoutNamesOnlyPrivateProjectsSelectNothingWithoutAProblem) {
+    const Projects projects = {privateProject("contracts"), privateProject("e2e")};
+
+    const ProjectSelection selection = selectProjects(Names{}, projects);
+
+    EXPECT_EQ(selected(selection), Strings{});
+    EXPECT_EQ(selection.problems, Strings{});
+}
+
+TEST(TargetSelectionProjectsTest, ANamedPrivateProjectIsAProblemAndNotSelected) {
+    const Projects projects = {privateProject("contracts"), projectWith("api", {})};
+
+    const ProjectSelection selection = selectProjects(Names{"api", "contracts"}, projects);
+
+    EXPECT_EQ(selected(selection), (Strings{"api"}));
+    EXPECT_EQ(selection.problems, (Strings{"project 'contracts' is private and has no version"}));
+}
+
+TEST(TargetSelectionProjectsTest, PrivateProjectsThatAreNotNamedGiveNoProblem) {
+    const Projects projects = {privateProject("contracts"), projectWith("api", {})};
+
+    const ProjectSelection selection = selectProjects(Names{"api"}, projects);
+
+    EXPECT_EQ(selected(selection), (Strings{"api"}));
+    EXPECT_EQ(selection.problems, Strings{});
+}
+
+TEST(TargetSelectionProjectsTest, PrivateAndUnknownNamesAreReportedOnceInTheGivenOrder) {
+    const Projects projects = {privateProject("contracts"), projectWith("api", {}), privateProject("e2e")};
+
+    const ProjectSelection selection = selectProjects(Names{"e2e", "zip", "contracts", "e2e", "api", "nope", "zip"}, projects);
+
+    EXPECT_EQ(selection.problems, (Strings{
+                                          "project 'e2e' is private and has no version",
+                                          "unknown project 'zip'",
+                                          "project 'contracts' is private and has no version",
+                                          "unknown project 'nope'",
+                                  }));
 }
 
 }  // namespace

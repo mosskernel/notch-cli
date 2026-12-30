@@ -455,11 +455,17 @@ std::optional<VersionRequest> parseVersionRequest(std::span<const std::string_vi
 
 // Runs `notch version` for the current Project: works out its next Version and
 // writes it with its Changelog section. With --release, also commits and tags
-// them. Only a Project that bundles or uses another one needs the Workspace.
+// them. Only a Project that bundles or uses another one needs the Workspace. A
+// private Project is an error, before anything else is looked for.
 int runProjectVersion(const std::optional<std::filesystem::path> &file, const VersionOptions &options,
                       std::ostream &out, std::ostream &err) {
     const std::optional<Project> project = loadProjectFor(file, err);
     if (!project) return kExitProject;
+
+    if (project->isPrivate()) {
+        err << "notch: " << privateProjectProblem(*project) << '\n';
+        return kExitProject;
+    }
 
     std::optional<Workspace> workspace;
     const Project *member = nullptr;
@@ -487,7 +493,7 @@ int runProjectVersion(const std::optional<std::filesystem::path> &file, const Ve
 
 // Runs `notch version` with --all or Project names: loads the Workspace, without
 // a current Project, checks the names against its Members, then versions those
-// or, without names, every Member.
+// or, without names, every Member that isn't private.
 int runChosenVersions(const std::optional<std::filesystem::path> &file, const VersionRequest &request,
                       std::ostream &out, std::ostream &err) {
     const std::optional<Workspace> workspace = loadWorkspaceFrom(workspaceSearchStart(file), err);
