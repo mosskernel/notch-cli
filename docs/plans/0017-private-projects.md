@@ -48,7 +48,7 @@ Tests, finished here:
 **Verify:** `notch run test lint`: no warnings, and everything passes. Outside the new tests, only the expected message for an
 invalid `project.version` changed, in `project_loader_test.cc` and `project_command_test.cc`.
 
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
