@@ -45,6 +45,7 @@ add_executable(notch_tests
     runner_test.cc
     service_end_to_end_test.cc
     sha256_test.cc
+    shared_inputs_end_to_end_test.cc
     shared_inputs_test.cc
     star_pattern_test.cc
     step_report_test.cc
