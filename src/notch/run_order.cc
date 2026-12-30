@@ -10,11 +10,13 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "notch/project.h"
 #include "notch/qualified_name.h"
+#include "notch/shared_inputs.h"
 
 namespace notch {
 namespace {
@@ -33,21 +35,28 @@ bool isService(std::span<const Project> projects, const QualifiedName &name) {
     return !targetNamed(projects, name).ready.empty();
 }
 
+// Whether a RunOrderWalk stops at inputs that reach a Project it doesn't know.
+enum class InputsCheck {
+    kSkip,
+    kStopAtMissing,
+};
+
 // The walk behind both functions, from one named Target to the next. The loaders
 // have rejected cycles and unknown Targets, so the recursion ends. Each method
 // stops at the first entry whose Project isn't in projects and returns it, which
-// leaves the order incomplete. It leaves every waits_for empty.
+// leaves the order incomplete. Entries of inputs count only with kStopAtMissing, and
+// never change the order. It leaves every waits_for empty.
 class RunOrderWalk {
 public:
-    explicit RunOrderWalk(std::span<const Project> projects)
-        : projects_(projects) {}
+    RunOrderWalk(std::span<const Project> projects, InputsCheck inputs_check)
+        : projects_(projects), inputs_check_(inputs_check) {}
 
     // Appends the stages that name leads to, depth-first, and then its own.
     // Does nothing when name already has a place in the order.
     std::optional<OutsideDependency> visit(const QualifiedName &name) {
         if (!visited_.insert(name).second) return std::nullopt;
 
-        std::optional<OutsideDependency> outside = visitDependencies(name);
+        std::optional<OutsideDependency> outside = visitNeeds(name);
         if (outside) return outside;
 
         const std::vector<TargetReference> &parallel = targetNamed(projects_, name).parallel;
@@ -56,7 +65,7 @@ public:
             if (!isKnown(listed)) return OutsideDependency{name, listed, EntryKind::kParallel};
             if (visited_.contains(listed)) continue;
 
-            outside = visitDependencies(listed);
+            outside = visitNeeds(listed);
             if (outside) return outside;
         }
 
@@ -75,8 +84,9 @@ public:
     const std::vector<RunStage> &order() const { return order_; }
 
 private:
-    // Visits each entry of name's depends_on, but not name itself.
-    std::optional<OutsideDependency> visitDependencies(const QualifiedName &name) {
+    // Visits each entry of name's depends_on and then checks its inputs, but doesn't
+    // visit name itself.
+    std::optional<OutsideDependency> visitNeeds(const QualifiedName &name) {
         for (const TargetReference &entry : targetNamed(projects_, name).depends_on) {
             const QualifiedName dependency = resolve(entry, name);
             if (!isKnown(dependency)) return OutsideDependency{name, dependency, EntryKind::kDependsOn};
@@ -85,12 +95,23 @@ private:
             if (outside) return outside;
         }
 
-        return std::nullopt;
+        return checkInputs(name);
+    }
+
+    // Finds the first Project that name's inputs reach and that isn't in projects.
+    std::optional<OutsideDependency> checkInputs(const QualifiedName &name) const {
+        if (inputs_check_ == InputsCheck::kSkip) return std::nullopt;
+
+        const std::optional<std::string> missing = reachedInputs(projects_, targetNamed(projects_, name).inputs).missing;
+        if (!missing) return std::nullopt;
+
+        return OutsideDependency{name, QualifiedName{*missing, ""}, EntryKind::kInputs};
     }
 
     bool isKnown(const QualifiedName &name) const { return projectNamed(projects_, name.project) != nullptr; }
 
     std::span<const Project> projects_;
+    InputsCheck inputs_check_;
     std::set<QualifiedName> visited_;  // every Target with a place in the order, or about to get one
     std::vector<RunStage> order_;
 };
@@ -147,7 +168,7 @@ std::vector<QualifiedName> waitsFor(std::span<const Project> projects, const Run
 }  // namespace
 
 std::optional<OutsideDependency> findOutsideDependency(std::span<const Project> projects, std::span<const QualifiedName> targets) {
-    RunOrderWalk walk(projects);
+    RunOrderWalk walk(projects, InputsCheck::kStopAtMissing);
     for (const QualifiedName &name : targets) {
         const std::optional<OutsideDependency> outside = walk.visit(name);
         if (outside) return outside;
@@ -164,7 +185,7 @@ std::vector<QualifiedName> ownDependencies(std::span<const Project> projects, co
 }
 
 std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<const QualifiedName> targets) {
-    RunOrderWalk walk(projects);
+    RunOrderWalk walk(projects, InputsCheck::kSkip);
     for (const QualifiedName &name : targets) {
         [[maybe_unused]] const std::optional<OutsideDependency> outside = walk.visit(name);
         assert(!outside && "runOrder needs every Project it reaches");
