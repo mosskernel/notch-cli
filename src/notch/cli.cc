@@ -60,7 +60,7 @@ constexpr std::string_view kUsage =
         "  version [--all] [--dry-run] [--json] [--release] [<project>...]\n"
         "                      bump the Version from Conventional Commits;\n"
         "                      <project>... or --all versions those projects, or\n"
-        "                      every project, of the workspace;\n"
+        "                      every project that isn't private, of the workspace;\n"
         "                      --json prints the result as JSON;\n"
         "                      --release also commits and tags\n";
 
