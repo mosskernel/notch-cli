@@ -23,8 +23,9 @@ namespace notch {
 //
 // Looks only at entries whose first part, after a '!' in inputs and any "." parts, is "..",
 // also when the entry leads back into the Project. An entry of Shared Inputs counts from the
-// root of the Project whose list it is in, and not from that of the Target. Each gives at most one problem, with
-// Project::file, of the Project whose file the entry is in, and the position of the entry:
+// root of the Project whose list it is in, and not from that of the Target. Each gives at
+// most one problem, with Project::file, of the Project whose file the entry is in, and the
+// position of the entry:
 // - "'<entry>' is outside the project, but there is no notch-workspace.toml in <root> or
 //   its parents", with the root of that Project, when findWorkspaceFile finds none from there;
 // - "'<entry>' is outside the workspace root <root>", with the folder of the file it

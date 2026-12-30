@@ -33,7 +33,7 @@ struct UnreadableInput {
     std::string reason;  // the system's message, such as "Permission denied"
 };
 
-// An entry without '!' that matches no Input.
+// An entry without '!' that is unmatched by the rules of findInputFiles.
 struct UnmatchedInput {
     std::string project;  // the Project whose Shared Inputs the entry is in, or empty for the Target's own list
     std::string entry;    // as written, so it can be "@<project>"
@@ -70,11 +70,12 @@ struct InputFiles {
 // may be empty when inputs names none. Nothing in the result points into it.
 //
 // The rules for one list are those of spec 0013, under "Paths and patterns" and
-// "Decisions". Left out are what an entry with '!' matches, decided on the text of the path without looking at
-// symlinks, so "!*/a" also leaves out "link/a" when "link" is listed; everything that is the same as or inside an entry
-// of outputs; everything in a folder called .git or .notch and a file called .git, looked
-// for only in the path from root; and what isn't a regular file or a symlink. A folder
-// that is left out as a whole isn't opened, so it is never unreadable.
+// "Decisions". Left out are what an entry with '!' matches, decided on the text of the path
+// without looking at symlinks, so "!*/a" also leaves out "link/a" when "link" is listed;
+// everything that is the same as or inside an entry of outputs; everything in a folder called
+// .git or .notch and a file called .git, looked for only in the path from root; and what
+// isn't a regular file or a symlink. A folder that is left out as a whole isn't opened, so it
+// is never unreadable.
 //
 // With entries that name a Project, there are several lists: inputs, and the Shared Inputs
 // of each Project that it reaches. Then these rules hold too:

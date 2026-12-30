@@ -215,9 +215,10 @@ std::optional<std::filesystem::path> findProjectFile(const std::filesystem::path
 //   inputs", for an entry of [project] that names this Project; "inputs names project
 //   '<name>', which has no inputs", for an entry of a Target that names this Project, when
 //   [project] has no inputs key, whatever its value would be; "invalid input '<entry>':
-//   expected a relative path or pattern, with '..' only at the start", when what follows its '!', if any, is empty, is
-//   absolute, or has ".." after another part than "." or ".."; and "invalid input
-//   '<entry>': '**' must be a whole folder name", when a part holds "**" and more;
+//   expected a relative path or pattern, with '..' only at the start", when what follows
+//   its '!', if any, is empty, is absolute, or has ".." after another part than "." or
+//   ".."; and "invalid input '<entry>': '**' must be a whole folder name", when a part
+//   holds "**" and more;
 // - at an entry of outputs, the first of these that applies: "outputs lists '<entry>'
 //   more than once"; "invalid output '<entry>': expected a relative path without '*',
 //   with '..' only at the start", when it is empty, is absolute, holds '*', or has ".."
