@@ -21,7 +21,10 @@ namespace notch {
 // and loadWorkspace make sure: together the entries form no cycle, no Parallel
 // Target lists another one, and nothing in a list, except a Service, has to finish
 // before that list starts. An entry with an empty project is in the Project of the
-// Target that has it.
+// Target that has it. The entries of inputs that name a Project keep the rules of spec 0016
+// in the same way: a Project in projects that one names has Shared Inputs, and those form no
+// cycle. Such an entry is no Dependency, so only findOutsideDependency and runTargets look
+// at them.
 
 // How a run names its Targets in the lines it writes.
 enum class NameStyle {
@@ -32,27 +35,37 @@ enum class NameStyle {
 // How a run that names its Targets in style calls the Target name. Checks nothing.
 std::string shownName(const QualifiedName &name, NameStyle style);
 
-// Which list of a Target an entry is in.
+// Which list of a Target an entry is in, or is reached from.
 enum class EntryKind {
     kDependsOn,
     kParallel,
+    kInputs,
 };
 
-// An entry of depends_on or parallel that a run can't follow without the
+// An entry of depends_on, parallel or inputs that a run can't follow without the
 // Workspace.
 struct OutsideDependency {
-    QualifiedName target;      // the Target that has the entry
-    QualifiedName dependency;  // what the entry names, in a Project that projects lacks
-    EntryKind kind;            // the list of target that the entry is in
+    QualifiedName target;      // the Target that has the entry, or for kInputs, whose inputs lead to it
+    QualifiedName dependency;  // what the entry names, in a Project that projects lacks; for kInputs, its target is empty
+    EntryKind kind;            // the list of target that the entry is in; for kInputs, it can also be in Shared Inputs that the list reaches
 };
 
-// Returns the first entry of depends_on or parallel whose Project isn't in
+// Returns the first entry of depends_on, parallel or inputs whose Project isn't in
 // projects, or std::nullopt when there is none. Walks as runOrder(projects,
 // targets) does: a Target's depends_on in order, each entry followed by what it
 // leads to, and then, for a Parallel Target, its parallel in the same way.
-// Doesn't look past the entry it returns. Every name in targets, and every entry
-// reached whose Project is in projects, must exist there. When it returns
-// std::nullopt, runOrder can be called with the same arguments.
+//
+// For every Target in the Run order, also a Dependency or one that a Parallel Target
+// lists, it looks at the inputs right after everything that the depends_on of that same
+// Target leads to, and before the next entry of the list through which it got there.
+// There it finds the missing of reachedInputs (shared_inputs.h): the first Project that the
+// inputs reach, directly or through Shared Inputs, and that projects lacks. The Targets of
+// the Projects that inputs reach don't count.
+//
+// Doesn't look past the entry it returns. Every name in targets, and every entry of
+// depends_on and parallel reached whose Project is in projects, must exist there. When it
+// returns std::nullopt, runOrder, findOutsideEntries and runTargets can be called with the
+// same projects and targets.
 std::optional<OutsideDependency> findOutsideDependency(std::span<const Project> projects, std::span<const QualifiedName> targets);
 
 // One place in the Run order: a Target with Steps, or a Parallel Target with
@@ -96,7 +109,8 @@ struct RunStage {
 //
 // Targets with the same name in different Projects are different Targets.
 // Every name in targets, and every entry of depends_on and parallel reached,
-// must exist in projects (see findOutsideDependency).
+// must exist in projects (see findOutsideDependency). Doesn't look at inputs, so a Project
+// that only those name may be missing.
 std::vector<RunStage> runOrder(std::span<const Project> projects, std::span<const QualifiedName> targets);
 
 // The Targets that the depends_on of the Target called target stands for, each once: its
@@ -156,7 +170,8 @@ struct RunOptions {
     bool force = false;
 };
 
-// Runs the stages of runOrder(projects, targets), which has the same conditions.
+// Runs the stages of runOrder(projects, targets), which has the same conditions. Every
+// Project that the inputs of a Target in the Run order reach must be in projects too.
 // Runs each of a Target's Steps in order through shell, in root / cwd of the
 // Target's own Project, with the Target's env merged into notch's environment. A
 // Target fails when one of its Steps does or can't be started, and its later Steps
