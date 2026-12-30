@@ -158,7 +158,7 @@ spec, including its Decisions. Problems and warnings use the exact texts of the 
   - Test in `fingerprint_test.cc`: moving entries, with and without `!`, from a Target to its Project gives the same
     Fingerprint, and a changed file of an included Project gives another.
 - **Verify:** `notch run test -- -R 'UpToDateCheckTest|Fingerprint'`
-- [ ] Done
+- [x] Done
 
 ### G. The README explains Shared Inputs
 
