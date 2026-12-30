@@ -56,22 +56,29 @@ Selection selectFromAll(std::span<const std::string_view> names, std::span<const
 
 // The Projects that the names of one `notch version` select.
 struct ProjectSelection {
-    // The Projects found, in the order of the given projects, each once. They
-    // point into those, so they live as long as they do.
+    // The Projects found, in the order of the given projects, each once. Never holds a
+    // private Project. They point into those, so they live as long as they do.
     std::vector<const Project *> projects;
 
-    // "unknown project '<name>'" for each name that no Project has, without the
+    // "unknown project '<name>'" for each name that no Project has, and
+    // privateProjectProblem for each name of a private Project, without the
     // "notch: " prefix, each message once, in the order of the names. When this
     // isn't empty, nothing should run.
     std::vector<std::string> problems;
 };
 
+// Returns the problem with versioning project, which is private: "project '<name>' is
+// private and has no version", without the "notch: " prefix. Doesn't check that project is
+// private.
+std::string privateProjectProblem(const Project &project);
+
 // Selects the Projects for `notch version --all` and `notch version
 // <project>...`.
 //
 // names are Project names as typed, in any order, and one given twice counts
-// once. Without names, selects every Project. projects are all of the
-// Workspace's, in Member order, with unique names.
+// once. Without names, selects every Project that isn't private, and leaves out the
+// private ones silently, so the result can be empty without a problem. projects are all
+// of the Workspace's, in Member order, with unique names.
 ProjectSelection selectProjects(std::span<const std::string_view> names, std::span<const Project> projects);
 
 }  // namespace notch

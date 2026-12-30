@@ -42,9 +42,9 @@ struct ChosenVersions {
 //
 // workspace is as loadWorkspace returns it: every entry of bundles and uses names
 // one of its Projects, and no Projects bundle each other. The result points into
-// it. chosen point into workspace.projects, in Member order, each once. git is what
-// findGit returned. date and report_skipped are as for workOutVersion, and style
-// chooses its prefix.
+// it. chosen point into workspace.projects, in Member order, each once, and none is
+// private. git is what findGit returned. date and report_skipped are as for
+// workOutVersion, and style chooses its prefix.
 //
 // The current Version of a Project is its new one when this run gives it one, and
 // the one in its Project file otherwise, so always the latter for a Project that
@@ -62,7 +62,8 @@ struct ChosenVersions {
 //
 // When git failed for a chosen Project, prints nothing more and returns kExitGit.
 // Otherwise prints the notices, one line for each pair of <project> and <name>, in
-// this order. Each kind goes by the Member order of <project>, then by <name>:
+// this order. Each kind goes by the Member order of <project>, then by <name>. A private
+// Project can be the <project> of the third kind, but never the <name> of any:
 //
 //  1. For a chosen <project> that bundles <name>, directly or through a chain of
 //     chosen or unchosen Projects, when <name> isn't chosen and has something to
