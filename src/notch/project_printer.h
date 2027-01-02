@@ -14,8 +14,10 @@
 namespace notch {
 
 // Writes the `notch project` report for project to out, in the spec's format. The
-// lines `bundles: types 1.2.0` and `uses: api 1, auth 3` come after the description,
-// or where it would be, each only when project has such relationships.
+// line `main: true` comes after `version` and `tag` (when set) and before the
+// description, only when project.is_main is true. The lines `bundles: types 1.2.0`
+// and `uses: api 1, auth 3` come after the description, or where it would be, each
+// only when project has such relationships.
 void printProject(const Project &project, std::ostream &out);
 
 // Writes one line to out for each of project's Targets, in name order: indent,

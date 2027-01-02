@@ -99,6 +99,16 @@ that the run needs gives it back once it is ready.
   object, not this
 - **See also:** [Parallel Target](#parallel-target), [Run order](#run-order), [Target](#target)
 
+## Main Project
+
+The Project that a repository is mainly about, such as the product among its plugins. Its
+newest GitHub release is meant to be the repository's latest. A repository has at most one,
+and only when a Project file says so.
+
+- **Avoid:** primary project, root project (the one in the Workspace root need not be it), latest
+- **In code:** the `main` key of `notch.toml`; `Project::is_main` in `src/notch/project.h`
+- **See also:** [Project](#project), [Release](#release)
+
 ## Member
 
 A Project that belongs to a Workspace, because the Workspace file lists its folder

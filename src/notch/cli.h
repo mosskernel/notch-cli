@@ -32,7 +32,8 @@ constexpr int kExitUsage = 2;
 // used with, for `run`, an Input or Output outside its Project without a Workspace
 // file or outside the Workspace root, for `version` without --all or names, a
 // private current Project, and, for `version` with --all or names, two Members in
-// one repository with the same Tag pattern, private ones not counted.
+// one repository with the same Tag pattern, private ones not counted, or both
+// marked as main.
 constexpr int kExitProject = 3;
 
 // Exit code for `version` when no commit since the Version tag and no bundled
@@ -73,7 +74,8 @@ constexpr int kExitInterrupted = 130;
 // that a Service would keep from going on, and kExitProject when the Project file, or a
 // Workspace file the command needs, is missing, unreadable or invalid, when an Input or
 // Output is outside its Project where it can't be, when plain version runs in a private
-// Project, or when Members that aren't private share a Tag pattern.
+// Project, when Members that aren't private share a Tag pattern, or when two
+// Members in one repository are both marked as main.
 //
 // The run subcommand runs Targets and their Dependencies, passing the arguments
 // after the first `--` to the last Step of the one Target named before it. A

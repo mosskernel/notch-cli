@@ -63,7 +63,8 @@ std::string projectObject(const ExpectedProject &project) {
            R"(","version":")" + project.version +
            R"(","bump":")" + project.bump +
            R"(","tag":")" + project.tag +
-           R"(","changelog":")" + escapedLines(project.changelog) +
+           R"(","main":false)" +
+           R"(,"changelog":")" + escapedLines(project.changelog) +
            R"(","commits":[)" + project.commits +
            R"(],"bundles":[)" + project.bundles +
            R"(],"release_commit":)" + (released ? '"' + project.release_commit + '"' : "null") +

@@ -148,6 +148,11 @@ protected:
         repository.tag(name + "@0.1.0");
     }
 
+    // Marks the Member called name as the Main Project in memory only.
+    void markMain(std::string_view name) {
+        std::ranges::find(workspace_.projects, name, &Project::name)->is_main = true;
+    }
+
     // As addTaggedMember, for a Member that bundles each of bundled, with recorded
     // as their recorded Version.
     void addBundler(const TestRepository &repository, const std::string &name, const std::vector<std::string> &bundled,
@@ -384,6 +389,185 @@ TEST_F(WorkspaceVersionTest, ATagPatternSharedNextToAPrivateProjectIsRefused) {
     EXPECT_EQ(result.out, "");
     EXPECT_EQ(result.err,
               "notch: projects 'app' and 'core' share the tag pattern 'v{version}' in one repository; set tag in notch.toml\n");
+}
+
+// Main Projects
+
+TEST_F(WorkspaceVersionTest, TwoMainProjectsInOneRepositoryAreRefused) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    markMain("axon");
+    markMain("cursor");
+    repository_.commit("feat: a", "axon/file.txt");
+    const std::string before = snapshot({&repository_});
+
+    for (const VersionOptions &options : {kWrite, kDryRun, kRelease}) {
+        const Result result = run(options);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err,
+                  "notch: projects 'axon' and 'cursor' are both marked as main in one repository; remove main from one notch.toml\n");
+        EXPECT_EQ(snapshot({&repository_}), before);
+    }
+}
+
+TEST_F(WorkspaceVersionTest, TwoMainProjectsAreRefusedWhenOnlyAThirdMemberIsChosen) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    addTaggedMember(repository_, "cli");
+    markMain("axon");
+    markMain("cursor");
+    repository_.commit("feat: a", "cli/file.txt");
+    const std::string before = snapshot({&repository_});
+
+    for (const VersionOptions &options : {kWrite, kDryRun, kRelease}) {
+        const Result result = run(options, {"cli"});
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err,
+                  "notch: projects 'axon' and 'cursor' are both marked as main in one repository; remove main from one notch.toml\n");
+        EXPECT_EQ(snapshot({&repository_}), before);
+    }
+}
+
+TEST_F(WorkspaceVersionTest, ThreeMainProjectsReportEachLaterMemberAgainstTheFirst) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    addTaggedMember(repository_, "net");
+    addTaggedMember(repository_, "ui");
+    markMain("axon");
+    markMain("cursor");
+    markMain("ui");
+    repository_.commit("feat: a", "axon/file.txt");
+    const std::string before = snapshot({&repository_});
+
+    for (const VersionOptions &options : {kWrite, kDryRun, kRelease}) {
+        const Result result = run(options);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err,
+                  "notch: projects 'axon' and 'cursor' are both marked as main in one repository; remove main from one notch.toml\n"
+                  "notch: projects 'axon' and 'ui' are both marked as main in one repository; remove main from one notch.toml\n");
+        EXPECT_EQ(snapshot({&repository_}), before);
+    }
+}
+
+TEST_F(WorkspaceVersionTest, SharedTagPatternsAreReportedBeforeTwoMainProjects) {
+    addMember(repository_.dir(), "axon", "axon", "v{version}");
+    addMember(repository_.dir(), "cursor", "cursor", "v{version}");
+    markMain("axon");
+    markMain("cursor");
+    repository_.commit("feat: a", "axon/file.txt");
+    const std::string before = snapshot({&repository_});
+
+    for (const VersionOptions &options : {kWrite, kDryRun, kRelease}) {
+        const Result result = run(options);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err,
+                  "notch: projects 'axon' and 'cursor' share the tag pattern 'v{version}' in one repository; set tag in notch.toml\n"
+                  "notch: projects 'axon' and 'cursor' are both marked as main in one repository; remove main from one notch.toml\n");
+        EXPECT_EQ(snapshot({&repository_}), before);
+    }
+}
+
+TEST_F(WorkspaceVersionTest, SharedTagPatternsInASecondRepositoryComeBeforeMainProjectsInTheFirst) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    markMain("axon");
+    markMain("cursor");
+    repository_.commit("feat: a", "axon/file.txt");
+    const TestRepository second;
+    addMember(second.dir(), "net", "net", "v{version}");
+    addMember(second.dir(), "ui", "ui", "v{version}");
+    second.commit("feat: b", "net/file.txt");
+    const std::string before = snapshot({&repository_, &second});
+
+    const Result result = run(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitProject);
+    EXPECT_EQ(result.out, "");
+    EXPECT_EQ(result.err,
+              "notch: projects 'net' and 'ui' share the tag pattern 'v{version}' in one repository; set tag in notch.toml\n"
+              "notch: projects 'axon' and 'cursor' are both marked as main in one repository; remove main from one notch.toml\n");
+    EXPECT_EQ(snapshot({&repository_, &second}), before);
+}
+
+TEST_F(WorkspaceVersionTest, OneMainProjectInEachOfTwoRepositoriesIsFine) {
+    addTaggedMember(repository_, "axon");
+    markMain("axon");
+    repository_.commit("feat: a", "axon/file.txt");
+    const TestRepository second;
+    addTaggedMember(second, "core");
+    markMain("core");
+    second.commit("feat: b", "core/file.txt");
+
+    const Result result = run(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "axon: 0.1.0 -> 0.2.0\ncore: 0.1.0 -> 0.2.0\n");
+    EXPECT_EQ(result.err, "");
+}
+
+TEST_F(WorkspaceVersionTest, TwoMainProjectsInEachOfTwoRepositoriesAreAllReported) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    markMain("axon");
+    markMain("cursor");
+    repository_.commit("feat: a", "axon/file.txt");
+    const TestRepository second;
+    addTaggedMember(second, "core");
+    addTaggedMember(second, "ui");
+    markMain("core");
+    markMain("ui");
+    second.commit("feat: b", "core/file.txt");
+    const std::string before = snapshot({&repository_, &second});
+
+    for (const VersionOptions &options : {kWrite, kDryRun, kRelease}) {
+        const Result result = run(options);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err,
+                  "notch: projects 'axon' and 'cursor' are both marked as main in one repository; remove main from one notch.toml\n"
+                  "notch: projects 'core' and 'ui' are both marked as main in one repository; remove main from one notch.toml\n");
+        EXPECT_EQ(snapshot({&repository_, &second}), before);
+    }
+}
+
+TEST_F(WorkspaceVersionTest, TwoMainProjectsInTheRepositoryOfNoChosenProjectAreFine) {
+    addTaggedMember(repository_, "axon");
+    repository_.commit("feat: a", "axon/file.txt");
+    const TestRepository second;
+    addTaggedMember(second, "core");
+    addTaggedMember(second, "ui");
+    markMain("core");
+    markMain("ui");
+
+    const Result result = run(kWrite, {"axon"});
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "axon: 0.1.0 -> 0.2.0\n");
+    EXPECT_EQ(result.err, "");
+}
+
+TEST_F(WorkspaceVersionTest, OneMainProjectNextToUnmarkedOnesIsFine) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    addTaggedMember(repository_, "cli");
+    markMain("axon");
+    repository_.commit("feat: a", "axon/file.txt");
+    repository_.commit("feat: b", "cursor/file.txt");
+
+    const Result result = run(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitOk);
+    EXPECT_EQ(result.out, "axon: 0.1.0 -> 0.2.0\ncursor: 0.1.0 -> 0.2.0\n");
+    EXPECT_EQ(result.err, "notch: cli: no releasable commits since cli@0.1.0\n");
 }
 
 // git
@@ -1231,6 +1415,7 @@ struct ExpectedProject {
     std::string commits;    // the items of the JSON array
     std::string version = "0.2.0";
     std::string bump = "minor";
+    bool main = false;
     std::string bundles = "";  // the items of the JSON array
     std::optional<std::string> release_commit = std::nullopt;
     bool tagged = false;
@@ -1265,7 +1450,8 @@ std::string document(const std::vector<ExpectedProject> &projects) {
                  "\",\"previous_version\":\"0.1.0\",\"version\":\"" + project.version +
                  "\",\"bump\":\"" + project.bump +
                  "\",\"tag\":\"" + project.name + "@" + project.version +
-                 "\",\"changelog\":\"" + changelog +
+                 "\",\"main\":" + (project.main ? "true" : "false") +
+                 ",\"changelog\":\"" + changelog +
                  "\",\"commits\":[" + project.commits +
                  "],\"bundles\":[" + project.bundles +
                  "],\"release_commit\":" + (project.release_commit ? "\"" + *project.release_commit + "\"" : "null") +
@@ -1606,6 +1792,94 @@ TEST_F(WorkspaceVersionJsonTest, ASharedTagPatternGivesNoDocument) {
 
     EXPECT_EQ(result.exit_code, kExitProject);
     EXPECT_EQ(result.out, "");
+}
+
+TEST_F(WorkspaceVersionJsonTest, TwoMainProjectsGiveNoDocument) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    markMain("axon");
+    markMain("cursor");
+    repository_.commit("feat: a", "axon/file.txt");
+
+    for (const VersionOptions &options : {kWrite, kDryRun, kRelease}) {
+        const Result result = runJson(options);
+
+        EXPECT_EQ(result.exit_code, kExitProject);
+        EXPECT_EQ(result.out, "");
+        EXPECT_EQ(result.err,
+                  "notch: projects 'axon' and 'cursor' are both marked as main in one repository; remove main from one notch.toml\n");
+    }
+}
+
+TEST_F(WorkspaceVersionJsonTest, ReportsMainForAMarkedAndAnUnmarkedProject) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    markMain("axon");
+    const std::string a = repository_.commit("feat: a", "axon/file.txt");
+    const std::string b = repository_.commit("feat: a", "cursor/file.txt");
+
+    ExpectedProject axon = withFeature("axon", "axon", a);
+    axon.main = true;
+    const ExpectedProject cursor = withFeature("cursor", "cursor", b);
+
+    for (const VersionOptions &options : {kDryRun, kWrite}) {
+        const Result result = runJson(options);
+
+        EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+        EXPECT_EQ(result.out, document({axon, cursor}));
+        EXPECT_EQ(result.err, "");
+    }
+}
+
+TEST_F(WorkspaceVersionJsonTest, ReportsMainForAMarkedAndAnUnmarkedProjectWithRelease) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    markMain("axon");
+    const std::string a = repository_.commit("feat: a", "axon/file.txt");
+    const std::string b = repository_.commit("feat: a", "cursor/file.txt");
+
+    const Result result = runJson(kRelease);
+
+    const std::string commit = head(repository_);
+    ExpectedProject axon = released(withFeature("axon", "axon", a), commit, true);
+    axon.main = true;
+    const ExpectedProject cursor = released(withFeature("cursor", "cursor", b), commit, true);
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_EQ(result.out, document({axon, cursor}));
+    EXPECT_EQ(result.err, "");
+}
+
+TEST_F(WorkspaceVersionJsonTest, OnlyTheUnmarkedProjectWithSomethingToReleaseIsListed) {
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(repository_, "cursor");
+    markMain("axon");
+    const std::string b = repository_.commit("feat: a", "cursor/file.txt");
+
+    const Result result = runJson(kWrite);
+
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_EQ(result.out, document({withFeature("cursor", "cursor", b)}));
+    EXPECT_EQ(result.err, "notch: axon: no releasable commits since axon@0.1.0\n");
+}
+
+TEST_F(WorkspaceVersionJsonTest, OneMainProjectInEachOfTwoRepositoriesIsMarkedTrue) {
+    const TestRepository second;
+    addTaggedMember(repository_, "axon");
+    addTaggedMember(second, "core");
+    markMain("axon");
+    markMain("core");
+    const std::string a = repository_.commit("feat: a", "axon/file.txt");
+    const std::string b = second.commit("feat: a", "core/file.txt");
+
+    const Result result = runJson(kWrite, {&second});
+
+    ExpectedProject axon = withFeature("axon", "axon", a);
+    axon.main = true;
+    ExpectedProject core = withFeature("core", besideFolder(second, "core"), b);
+    core.main = true;
+    EXPECT_EQ(result.exit_code, kExitOk) << result.err;
+    EXPECT_EQ(result.out, document({axon, core}));
+    EXPECT_EQ(result.err, "");
 }
 
 TEST_F(WorkspaceVersionJsonTest, AChosenProjectOutsideAnyRepositoryGivesNoDocument) {

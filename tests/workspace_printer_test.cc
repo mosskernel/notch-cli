@@ -209,6 +209,79 @@ TEST(WorkspacePrinterTest, RelationshipsFollowTheFolder) {
               "  auth   3.1.0  auth\n");
 }
 
+TEST(WorkspacePrinterTest, PrintsTheMainProjectSpecExample) {
+    Project axon = member("axon", "0.2.0", "kernel", {});
+    axon.is_main = true;
+
+    Project cursor = member("cursor", "0.1.0", "plugins/cursor", {});
+    cursor.uses = {{"axon", "0"}};
+
+    Project app = member("app", "1.4.0", "app", {});
+    app.is_main = true;
+    app.bundles = {{"types", "1.2.0"}};
+    app.uses = {{"api", "1"}};
+
+    const std::string output = print(workspace({axon, cursor, app}));
+
+    EXPECT_EQ(output,
+              "root: /home/me/work\n"
+              "file: /home/me/work/notch-workspace.toml\n"
+              "\n"
+              "projects:\n"
+              "  axon    0.2.0  kernel  (main)\n"
+              "  cursor  0.1.0  plugins/cursor  (uses axon 0)\n"
+              "  app     1.4.0  app  (main; bundles types 1.2.0; uses api 1)\n");
+}
+
+TEST(WorkspacePrinterTest, PrintsMainWithOnlyBundles) {
+    Project app = member("app", "1.4.0", "app", {});
+    app.is_main = true;
+    app.bundles = {{"types", "1.2.0"}};
+
+    const std::string output = print(workspace({app}));
+
+    EXPECT_EQ(output,
+              "root: /home/me/work\n"
+              "file: /home/me/work/notch-workspace.toml\n"
+              "\n"
+              "projects:\n"
+              "  app  1.4.0  app  (main; bundles types 1.2.0)\n");
+}
+
+TEST(WorkspacePrinterTest, PrintsMainWithOnlyUses) {
+    Project app = member("app", "1.4.0", "app", {});
+    app.is_main = true;
+    app.uses = {{"api", "1"}};
+
+    const std::string output = print(workspace({app}));
+
+    EXPECT_EQ(output,
+              "root: /home/me/work\n"
+              "file: /home/me/work/notch-workspace.toml\n"
+              "\n"
+              "projects:\n"
+              "  app  1.4.0  app  (main; uses api 1)\n");
+}
+
+TEST(WorkspacePrinterTest, UnmarkedProjectsPrintNoMainNote) {
+    Project plain = member("types", "1.2.0", "types", {});
+    plain.is_main = false;
+
+    Project related = member("api", "1.4.0", "api", {});
+    related.is_main = false;
+    related.bundles = {{"types", "1.2.0"}};
+
+    const std::string output = print(workspace({plain, related}));
+
+    EXPECT_EQ(output,
+              "root: /home/me/work\n"
+              "file: /home/me/work/notch-workspace.toml\n"
+              "\n"
+              "projects:\n"
+              "  types  1.2.0  types\n"
+              "  api    1.4.0  api  (bundles types 1.2.0)\n");
+}
+
 TEST(WorkspacePrinterTest, TargetsFollowTheLineWithTheRelationships) {
     Project api = member("api", "1.4.0", "services/api", {target("build", "Build the server")});
     api.bundles = {{"auth", "3.0.0-rc.1"}, {"types", "1.2.0"}};

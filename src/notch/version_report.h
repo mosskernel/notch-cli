@@ -28,6 +28,7 @@ struct ReportedProject {
 
     std::string previous_version;  // the Version before this run
     PendingVersion pending;        // the new Version and what it is made of
+    bool is_main = false;          // whether the Project file has main = true
 
     // The full hash of the release commit that this run made for the Project;
     // std::nullopt as long as there is none. The Projects of one repository have
@@ -47,8 +48,8 @@ struct VersionReport {
 };
 
 // The entry for project, which gets pending, before any Release: release_commit is
-// std::nullopt and tagged is false. name and previous_version are project's name
-// and version, so call it with the Project as it was loaded.
+// std::nullopt and tagged is false. name, previous_version and is_main are project's
+// name, version and is_main, so call it with the Project as it was loaded.
 //
 // folder is project.root relative to the current folder at the time of the call,
 // in UTF-8 and with "/" between folders on every platform: "." when they are the
@@ -71,6 +72,7 @@ ReportedProject reportedProject(const Project &project, const PendingVersion &pe
 // - "version": string, pending.version
 // - "bump": string, "major", "minor" or "patch", for pending.bump
 // - "tag": string, pending.tag, whether or not the run created it
+// - "main": boolean, is_main
 // - "changelog": string, pending.section
 // - "commits": array, an object for each of pending.commits, in the same order;
 //   may be empty. Its keys are "hash", "type", "scope", "subject", "breaking" and
