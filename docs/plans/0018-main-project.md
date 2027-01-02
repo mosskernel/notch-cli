@@ -46,7 +46,7 @@ Tests, finished here:
 
 **Verify:** `notch run test lint`: no warnings, and everything passes. In existing tests, only the new key in the JSON changed.
 
-- [ ] Done
+- [x] Done
 
 ## Tasks
 
