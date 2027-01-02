@@ -123,6 +123,6 @@ for each task.
 | Earlier specs still hold | the full suite, where `git diff develop -- tests` changes no existing expectation but the new key in the JSON |
 | README | read it against the spec, and run its example with `build/debug/notch` in a temporary folder |
 
-- [ ] Done
+- [x] Done
 
 ## Deviations
