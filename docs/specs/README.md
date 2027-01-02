@@ -19,3 +19,4 @@
 | [0015 Windows and CI improvements](0015-windows-and-ci-improvements.md) | Implemented | Gives contributors faster and steadier CI, with builds and tests on all cores, and keeps the memory of long runs on Windows from growing with every Step. |
 | [0016 Shared Inputs](0016-shared-inputs.md) | Implemented | Lets a developer write down the files of a Project once, and use that list in its Targets and in Projects that depend on its code. |
 | [0017 Private Projects](0017-private-projects.md) | Implemented | Lets a developer mark a Project that is never released as private, so that `notch version` leaves it alone while its Targets keep working. |
+| [0018 Main Project](0018-main-project.md) | Accepted | Lets a developer mark the main Project of a repository, so that CI can make its release the latest one on GitHub. |
