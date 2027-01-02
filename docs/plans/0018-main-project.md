@@ -2,7 +2,7 @@
 
 - **Spec:** [0018](../specs/0018-main-project.md)
 - **Branch:** `feat/main-project`
-- **Status:** Approved
+- **Status:** In progress
 
 ## Tree
 
