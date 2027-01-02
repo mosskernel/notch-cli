@@ -1,6 +1,6 @@
 # 0018. Main Project
 
-- **Status:** Accepted
+- **Status:** Implemented
 - **Date:** 2027-01-02
 
 Builds on [spec 0008](0008-version-several-projects.md), [spec 0010](0010-version-output-as-json.md) and
