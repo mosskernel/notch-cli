@@ -106,7 +106,7 @@ newest GitHub release is meant to be the repository's latest. A repository has a
 and only when a Project file says so.
 
 - **Avoid:** primary project, root project (the one in the Workspace root need not be it), latest
-- **In code:** the `main` key of `notch.toml`
+- **In code:** the `main` key of `notch.toml`; `Project::is_main` in `src/notch/project.h`
 - **See also:** [Project](#project), [Release](#release)
 
 ## Member

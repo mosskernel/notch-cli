@@ -150,34 +150,34 @@ Both print nothing about it for other Projects, also with `main = false`.
 
 Project file:
 
-- [ ] `main = true` and `main = false` load, and so does a Project file without `main`.
-- [ ] `main = "true"` and `main = 1` give `main must be true or false` at the value, and exit 3.
-- [ ] `main = true`, `main = false` and `main = "x"` in a private Project each give only the message about private
+- [x] `main = true` and `main = false` load, and so does a Project file without `main`.
+- [x] `main = "true"` and `main = 1` give `main must be true or false` at the value, and exit 3.
+- [x] `main = true`, `main = false` and `main = "x"` in a private Project each give only the message about private
       projects, at the key, and exit 3.
 
 Printing:
 
-- [ ] `notch project` prints `main: true` after `version`, and after `tag` when that is set. With `main = false` or
+- [x] `notch project` prints `main: true` after `version`, and after `tag` when that is set. With `main = false` or
       without the key it prints what it did before.
-- [ ] `notch workspace` prints `(main)`, and `(main; bundles ...; uses ...)` with relationships. Lines of other Projects
+- [x] `notch workspace` prints `(main)`, and `(main; bundles ...; uses ...)` with relationships. Lines of other Projects
       don't change.
 
 Versioning:
 
-- [ ] `notch version --all --json` with a marked `axon` and an unmarked `cursor`, both with something to release, gives
+- [x] `notch version --all --json` with a marked `axon` and an unmarked `cursor`, both with something to release, gives
       `"main":true` and `"main":false`, right after `tag`. So it does with `--dry-run` and with `--release`.
-- [ ] When only `cursor` has something to release, the document holds only `cursor`, with `"main":false`.
-- [ ] Plain `notch version --json` gives `"main":true` in a marked Project, also without a Workspace file, and
+- [x] When only `cursor` has something to release, the document holds only `cursor`, with `"main":false`.
+- [x] Plain `notch version --json` gives `"main":true` in a marked Project, also without a Workspace file, and
       `"main":false` in an unmarked one.
-- [ ] Two marked Members in one repository give the message and exit 3 with `--all`, and with the name of a third
+- [x] Two marked Members in one repository give the message and exit 3 with `--all`, and with the name of a third
       Member in that repository. No file changes, no commit or tag is made, and stdout is empty, also with `--json`.
-- [ ] Three marked Members give two lines, each naming the first one.
-- [ ] Two marked Members that also share a Tag pattern give both messages, the Tag pattern first.
-- [ ] Two marked Members in different repositories are versioned with `--all`, each with `"main":true`.
-- [ ] Two marked Members in one repository don't stop `notch run --all`, `notch workspace`, or plain `notch version`
+- [x] Three marked Members give two lines, each naming the first one.
+- [x] Two marked Members that also share a Tag pattern give both messages, the Tag pattern first.
+- [x] Two marked Members in different repositories are versioned with `--all`, each with `"main":true`.
+- [x] Two marked Members in one repository don't stop `notch run --all`, `notch workspace`, or plain `notch version`
       in one of them.
-- [ ] Without `--json`, marking a Project changes nothing in the output, Version, Changelog or tags of `notch version`.
+- [x] Without `--json`, marking a Project changes nothing in the output, Version, Changelog or tags of `notch version`.
 
 Documentation:
 
-- [ ] The README explains how to mark the Main Project, and that publishing its release as the latest is up to CI.
+- [x] The README explains how to mark the Main Project, and that publishing its release as the latest is up to CI.
