@@ -1,3 +1,9 @@
+## 0.5.0 (2027-01-02)
+
+### Features
+
+- mark a project as the main project of its repository (#23) (77b99a1)
+
 ## 0.4.0 (2026-12-30)
 
 ### Features
