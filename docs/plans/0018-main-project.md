@@ -65,7 +65,7 @@ for each task.
   - Test `main: true` with and without `tag` and a description. For the Workspace, test the three lines of the spec's example, `main`
     with only `bundles` and with only `uses`, and that the lines of other Projects stay the same.
 - **Verify:** `notch run test -- -R 'ProjectPrinterTest|WorkspacePrinterTest'`
-- [ ] Done
+- [x] Done
 
 ### B. Two Main Projects in one repository are refused
 
@@ -83,7 +83,7 @@ for each task.
     and `kRelease`; only the unmarked one has something to release; one marked in each of two repositories.
   - Members in these tests are built by hand, so set `is_main` on the `Project`. Loading it from a file is for integration.
 - **Verify:** `notch run test -- -R 'WorkspaceVersionTest|WorkspaceVersionJsonTest'`
-- [ ] Done
+- [x] Done
 
 ### C. The README explains the Main Project
 
@@ -96,7 +96,7 @@ for each task.
   output. When the main project isn't in the document, CI should leave the latest release as it was. Say that CI needs a notch
   that knows the key, since an older one reports it as unknown. Link spec 0018 and "Versioning in CI".
 - **Verify:** read against the spec; every TOML example is valid by its rules, and the `jq` line gives the output shown.
-- [ ] Done
+- [x] Done
 
 ## Integration
 
