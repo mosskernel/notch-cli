@@ -415,6 +415,38 @@ A private project can have `uses`, to be warned about a new major version of ano
 project, but no `tag` or `bundles`. No project can name a private one in its own `bundles`
 or `uses`. [Spec 0017](docs/specs/0017-private-projects.md) has the exact rules.
 
+### The main project
+
+Mark a project as the main one when its newest release should be the repository's latest. In
+`kernel/notch.toml`:
+
+```toml
+[project]
+name = "axon"
+version = "0.2.0"
+main = true
+```
+
+A repository can have at most one main project. `notch version` with `--all` or project names
+refuses two in the same repository, before it writes anything. A private project can't be the
+main one, and marking a project changes no version, tag or changelog.
+
+notch publishes nothing itself: CI reads `main` from `--json` (see
+[Versioning in CI](#versioning-in-ci)) and decides which release becomes the latest:
+
+```sh
+jq -r '.projects[] | "\(.tag) --latest=\(.main)"' <<< "$result"
+```
+
+```
+axon@0.3.0 --latest=true
+cursor@0.2.0 --latest=false
+```
+
+When the main project isn't in the document, CI should leave the latest release as it was. CI
+needs a notch that knows `main`, since an older one reports it as an unknown key.
+[Spec 0018](docs/specs/0018-main-project.md) has the exact rules.
+
 ### Versioning in CI
 
 With `--json`, `notch version` prints one JSON document instead of text, for a script to
