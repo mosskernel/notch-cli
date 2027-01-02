@@ -97,6 +97,10 @@ struct Project {
     // Always false in a private Project that loadProject returned.
     bool sets_tag_pattern = false;
 
+    // Whether the Project file has project.main = true (spec 0018). Always false
+    // in a private Project that loadProject returned.
+    bool is_main = false;
+
     // The Projects whose code this one ships as part of itself, each with the
     // Version it last shipped. Sorted by name, names unique; empty when
     // project.bundles is absent or empty, and always in a private Project that
@@ -179,7 +183,7 @@ bool declaresPrivateProject(const std::filesystem::path &file);
 // Reads, parses and validates the Project file at file. Throws ProjectError
 // listing every problem when the file cannot be read, does not parse, or
 // breaks a rule of spec 0001 or of the "File format: notch.toml" of spec 0007,
-// 0008, 0009, 0011, 0013, 0014, 0016 or 0017.
+// 0008, 0009, 0011, 0013, 0014, 0016, 0017 or 0018.
 //
 // project.version is a SemVer Version or exactly kPrivateVersion, which makes the
 // Project private. The problems about that are:
@@ -187,10 +191,15 @@ bool declaresPrivateProject(const std::filesystem::path &file);
 //   'private'", at the value of project.version, when it is a string but neither;
 // - "tag cannot be used in a private project, which has no version tags", at the tag
 //   key of a private Project;
+// - "main cannot be used in a private project, which has no releases", at the main
+//   key of a private Project;
 // - "bundles cannot be used in a private project, which has no version to raise", at
 //   the bundles key of a private Project, also when it is empty.
-// The last two replace every other problem with the value of that key. The value of
+// The last three replace every other problem with the value of that key. The value of
 // uses is checked as in any Project, also against the names in the forbidden bundles.
+//
+// project.main, when present in a Project that isn't private, must be a TOML
+// boolean; otherwise "main must be true or false", at the value.
 //
 // The problems with project.bundles and project.uses, which may be regular
 // tables, inline tables or dotted keys, are:
@@ -311,8 +320,8 @@ bool declaresPrivateProject(const std::filesystem::path &file);
 // that Project exists, and whether Projects bundle each other, is for
 // loadWorkspace to check, as is whether it is private.
 //
-// A private Project has no bundles, its sets_tag_pattern is false and its
-// tag_pattern is the default. Its uses, inputs and Targets are as in any other.
+// A private Project has no bundles, its sets_tag_pattern and is_main are false and
+// its tag_pattern is the default. Its uses, inputs and Targets are as in any other.
 Project loadProject(const std::filesystem::path &file);
 
 // Returns the Project called name, or nullptr when projects has none. The

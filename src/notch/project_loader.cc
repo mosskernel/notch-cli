@@ -287,8 +287,8 @@ void rejectInPrivateProject(const toml::table &table, std::string_view key, cons
     problems.add(entry->first.source().begin, std::string(key) + " cannot be used in a private project, which has " + reason);
 }
 
-// Reads the keys of [project] that only a Project with a Version can have, tag and
-// bundles, into project, whose name is already read.
+// Reads the keys of [project] that only a Project with a Version can have: tag,
+// main and bundles, into project, whose name is already read.
 void readVersioningKeys(const toml::table &table, Project &project, Problems &problems) {
     if (const std::optional<std::string> tag = readString(table, "tag", problems)) {
         if (!isValidTagPattern(*tag)) {
@@ -296,6 +296,14 @@ void readVersioningKeys(const toml::table &table, Project &project, Problems &pr
         }
         project.tag_pattern = *tag;
         project.sets_tag_pattern = true;
+    }
+
+    if (const toml::node *main = table.get("main")) {
+        if (const auto *value = main->as_boolean()) {
+            project.is_main = value->get();
+        } else {
+            problems.add(main->source().begin, "main must be true or false");
+        }
     }
 
     project.bundles = readRelationships(table, RelationshipKind::kBundles, project.name, problems);
@@ -315,7 +323,7 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
         return;
     }
 
-    checkKnownKeys(*table, {"name", "version", "tag", "description", "bundles", "uses", "inputs"}, "[project]", problems);
+    checkKnownKeys(*table, {"name", "version", "tag", "main", "description", "bundles", "uses", "inputs"}, "[project]", problems);
     requireKey(*table, "name", "[project]", problems);
     requireKey(*table, "version", "[project]", problems);
 
@@ -335,6 +343,7 @@ void readProjectTable(const toml::table &document, Project &project, Problems &p
 
     if (project.isPrivate()) {
         rejectInPrivateProject(*table, "tag", "no version tags", problems);
+        rejectInPrivateProject(*table, "main", "no releases", problems);
         rejectInPrivateProject(*table, "bundles", "no version to raise", problems);
     } else {
         readVersioningKeys(*table, project, problems);

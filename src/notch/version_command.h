@@ -160,13 +160,18 @@ int runVersion(const Project &project, const Workspace *workspace, const Version
 // Then, in order. Steps 1 to 5 write nothing. Each reports every problem it
 // finds before the run stops with the exit code of the first one printed:
 //
-//  1. Compares the Tag patterns, as text, of all Members in the repositories of
-//     the chosen Projects, chosen or not. Each later Member is reported with the
-//     first one in its repository that has its pattern, in Member order: "notch:
+//  1. Checks all Members in the repositories of the chosen Projects, chosen or
+//     not, passing over any Member whose work tree git can't find. First compares
+//     their Tag patterns, as text; each later Member is reported with the first
+//     one in its repository that has its pattern, in Member order: "notch:
 //     projects '<first>' and '<later>' share the tag pattern '<pattern>' in one
-//     repository; set tag in notch.toml", kExitProject. A Member whose work tree
-//     git can't find is passed over. A private Member doesn't count here, and git
-//     isn't asked about it.
+//     repository; set tag in notch.toml", kExitProject. A private Member doesn't
+//     count here, and git isn't asked about it. Then checks that no two Members
+//     in one repository have main = true, in Member order, reporting each later
+//     one against the first: "notch: projects '<first>' and '<other>' are both
+//     marked as main in one repository; remove main from one notch.toml",
+//     kExitProject. All problems with Tag patterns come before any problem with
+//     two Main Projects.
 //  2. Checks that each chosen Project is in a repository with commits: "notch:
 //     <project>: <reason>", kExitGit.
 //  3. With release, checks each repository of a chosen Project once: "notch:

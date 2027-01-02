@@ -1,6 +1,6 @@
 # Architecture
 
-Verified against e5a801e on 2026-12-30.
+Verified against f46741d on 2027-01-02.
 
 notch is a single C++20 executable. It finds and validates a `notch.toml`, then
 prints the Project, runs its Targets through the Shell, one by one or at the same time and without
@@ -103,8 +103,9 @@ in several `.cc` files.
   or `cmd.exe` and appends them to a Step.
 - [`version_command.h`](src/notch/version_command.h): the two entries of `notch version`.
   `runVersion` (`version_command.cc`) versions one Project; `runWorkspaceVersion`
-  (`workspace_version.cc`) versions several, checking all of them before the first write and
-  releasing one repository at a time, one with a bundled Project before that of its bundler.
+  (`workspace_version.cc`) versions several, checking Tag patterns and Main Projects across all
+  Members of the chosen repositories before the first write, and releasing one repository at a time,
+  one with a bundled Project before that of its bundler.
   Neither gets a Private Project to version, and `workspace_version.cc` never asks git about private Members.
   Both are built on `chosen_versions` and `version_steps`, and fill a `version_report`.
 - [`version_report.h`](src/notch/version_report.h): the result of a run, with an entry for each
@@ -306,8 +307,8 @@ its turn. [Spec 0014](docs/specs/0014-services.md) has the rules.
 - **Nested Projects come from git's index, not from the Workspace**, so that every kind of run gives
   the same Version. Any tracked `notch.toml` below a Project root, also a test fixture, takes its
   folder out of that Project's commits, unless the file on disk says that its Project is private.
-- **Only a Workspace run notices a shared Tag pattern.** Plain `notch version` doesn't check
-  for one, also when it reads the Workspace.
+- **Only a Workspace run notices a shared Tag pattern or two Main Projects.** Plain `notch version`
+  doesn't check for either, also when it reads the Workspace.
 - **A Workspace run points into its `Workspace`.** `ProjectSelection`, `ChosenVersions` and
   `runWorkspaceVersion` hold `Project` pointers, so the `Workspace` must outlive them and not change.
   `runVersion` with a Workspace needs the Workspace's own copy of the Project, not an equal one.

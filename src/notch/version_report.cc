@@ -186,6 +186,7 @@ std::string projectJson(const ReportedProject &project) {
            ",\"version\":" + jsonString(pending.version) +
            ",\"bump\":" + jsonString(bumpName(pending.bump)) +
            ",\"tag\":" + jsonString(pending.tag) +
+           ",\"main\":" + jsonBoolean(project.is_main) +
            ",\"changelog\":" + jsonString(pending.section) +
            ",\"commits\":" + jsonArray(pending.commits, commitJson) +
            ",\"bundles\":" + jsonArray(pending.raised, bundleJson) +
@@ -198,7 +199,7 @@ std::string projectJson(const ReportedProject &project) {
 ReportedProject reportedProject(const Project &project, const PendingVersion &pending) {
     const std::u8string folder = folderFromCurrent(project.root).generic_u8string();
 
-    return {project.name, std::string(folder.begin(), folder.end()), project.version, pending, std::nullopt, false};
+    return {project.name, std::string(folder.begin(), folder.end()), project.version, pending, project.is_main, std::nullopt, false};
 }
 
 void printVersionReport(const VersionReport &report, std::ostream &out) {

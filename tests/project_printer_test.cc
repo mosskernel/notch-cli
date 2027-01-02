@@ -117,6 +117,101 @@ TEST(ProjectPrinterTest, PrintsATagPatternThatIsSetAfterTheVersion) {
     }
 }
 
+TEST(ProjectPrinterTest, PrintsMainAfterTagAndBeforeDescription) {
+    Project main_project = project("Core kernel");
+    main_project.name = "axon";
+    main_project.version = "0.2.0";
+    main_project.tag_pattern = "axon@{version}";
+    main_project.sets_tag_pattern = true;
+    main_project.is_main = true;
+
+    const std::string output = print(main_project);
+
+    EXPECT_EQ(output,
+              "name: axon\n"
+              "version: 0.2.0\n"
+              "tag: axon@{version}\n"
+              "main: true\n"
+              "description: Core kernel\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
+TEST(ProjectPrinterTest, PrintsMainAfterTagWithoutDescription) {
+    Project main_project = project("");
+    main_project.name = "axon";
+    main_project.version = "0.2.0";
+    main_project.tag_pattern = "axon@{version}";
+    main_project.sets_tag_pattern = true;
+    main_project.is_main = true;
+
+    const std::string output = print(main_project);
+
+    EXPECT_EQ(output,
+              "name: axon\n"
+              "version: 0.2.0\n"
+              "tag: axon@{version}\n"
+              "main: true\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
+TEST(ProjectPrinterTest, PrintsMainAfterVersionWithoutTagWithDescription) {
+    Project main_project = project("Core kernel");
+    main_project.is_main = true;
+
+    const std::string output = print(main_project);
+
+    EXPECT_EQ(output,
+              "name: notch\n"
+              "version: 0.1.0\n"
+              "main: true\n"
+              "description: Core kernel\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
+TEST(ProjectPrinterTest, PrintsMainAfterVersionWithoutTagOrDescription) {
+    Project main_project = project("");
+    main_project.is_main = true;
+
+    const std::string output = print(main_project);
+
+    EXPECT_EQ(output,
+              "name: notch\n"
+              "version: 0.1.0\n"
+              "main: true\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
+TEST(ProjectPrinterTest, ProjectNotMarkedAsMainPrintsNothingAboutMain) {
+    Project regular = project("Core kernel");
+    regular.tag_pattern = "axon@{version}";
+    regular.sets_tag_pattern = true;
+    regular.is_main = false;
+
+    const std::string output = print(regular);
+
+    EXPECT_EQ(output,
+              "name: notch\n"
+              "version: 0.1.0\n"
+              "tag: axon@{version}\n"
+              "description: Core kernel\n"
+              "root: /home/dev/notch\n"
+              "file: /home/dev/notch/notch.toml\n"
+              "\n"
+              "targets: none\n");
+}
+
 TEST(ProjectPrinterTest, PrintsBundledProjectsAfterTheDescription) {
     Project related = project("Core library");
     related.bundles = {{"types", "1.2.0"}};
