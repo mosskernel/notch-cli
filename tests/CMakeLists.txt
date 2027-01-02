@@ -22,6 +22,7 @@ add_executable(notch_tests
     fingerprint_test.cc
     git_test.cc
     input_files_test.cc
+    main_project_end_to_end_test.cc
     outside_entries_test.cc
     parallel_end_to_end_test.cc
     parallel_run_services_test.cc
