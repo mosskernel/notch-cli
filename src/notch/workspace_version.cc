@@ -123,22 +123,39 @@ std::vector<std::filesystem::path> repositoriesOf(std::span<const Project *const
     return repositories;
 }
 
-// Step 1: no two Members in one of repositories share a Tag pattern. Passes over
-// Members without a top folder, such as private ones.
-int checkTagPatterns(const Workspace &workspace, const TopFolders &tops,
-                     std::span<const std::filesystem::path> repositories, std::ostream &err) {
-    ProblemReport problems(err);
-    std::map<std::pair<std::filesystem::path, std::string>, const Project *> first_with;
-
+// Step 1: checks that no two Members in one of repositories share a Tag pattern,
+// and that no two are marked as main. Passes over Members without a top folder,
+// such as private ones. Reports every Tag pattern problem before any Main Project
+// problem, both in Member order.
+int checkRepositoryProjects(const Workspace &workspace, const TopFolders &tops,
+                            std::span<const std::filesystem::path> repositories, std::ostream &err) {
+    std::vector<std::pair<const Project *, const std::filesystem::path *>> members;
     for (const Project &project : workspace.projects) {
         const auto top = tops.find(&project);
         if (top == tops.end() || std::ranges::find(repositories, top->second) == repositories.end()) continue;
 
-        const auto [first, added] = first_with.try_emplace({top->second, project.tag_pattern}, &project);
+        members.emplace_back(&project, &top->second);
+    }
+
+    ProblemReport problems(err);
+    std::map<std::pair<std::filesystem::path, std::string>, const Project *> first_with_tag;
+    for (const auto &[project, top] : members) {
+        const auto [first, added] = first_with_tag.try_emplace({*top, project->tag_pattern}, project);
         if (!added) {
-            problems.add(kExitProject, "projects '" + first->second->name + "' and '" + project.name +
-                                               "' share the tag pattern '" + project.tag_pattern +
+            problems.add(kExitProject, "projects '" + first->second->name + "' and '" + project->name +
+                                               "' share the tag pattern '" + project->tag_pattern +
                                                "' in one repository; set tag in notch.toml");
+        }
+    }
+
+    std::map<std::filesystem::path, const Project *> first_main;
+    for (const auto &[project, top] : members) {
+        if (!project->is_main) continue;
+
+        const auto [first, added] = first_main.try_emplace(*top, project);
+        if (!added) {
+            problems.add(kExitProject, "projects '" + first->second->name + "' and '" + project->name +
+                                               "' are both marked as main in one repository; remove main from one notch.toml");
         }
     }
 
@@ -449,7 +466,7 @@ int runSteps(const Workspace &workspace, std::span<const Project *const> chosen,
     const WorkTrees trees = findWorkTrees(git, workspace);
     const std::vector<std::filesystem::path> repositories = repositoriesOf(chosen, trees.tops);
 
-    int exit_code = checkTagPatterns(workspace, trees.tops, repositories, err);
+    int exit_code = checkRepositoryProjects(workspace, trees.tops, repositories, err);
     if (exit_code != kExitOk) return exit_code;
 
     exit_code = checkRepositories(git, chosen, trees, err);
