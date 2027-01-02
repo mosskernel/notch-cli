@@ -139,6 +139,10 @@ Both print nothing about it for other Projects, also with `main = false`.
 - **No ADR.** The key and the JSON field are small, and follow from specs 0008, 0010 and 0017.
 - **Assumption:** `main = false` is allowed, and means the same as no key. In a private Project it is still an error, as
   an empty `bundles` is.
+- **Assumption:** when a run covers several repositories, the Tag pattern problems of all of them come before the first
+  problem with two Main Projects. Both are in Member order.
+- **Assumption:** in a Project file with several problems, the one with `main` comes after that with `tag` and before those
+  with `bundles`.
 - **Known limitation:** an older notch reports `main` as an unknown key, so CI must have a notch with this feature
   before a Project file uses it.
 
