@@ -28,6 +28,7 @@ constexpr std::string_view kPrivateProjectTable =
 
 // The problems that a private Project gets for a key that it can't have, without their position.
 constexpr std::string_view kPrivateTag = "tag cannot be used in a private project, which has no version tags";
+constexpr std::string_view kPrivateMain = "main cannot be used in a private project, which has no releases";
 constexpr std::string_view kPrivateBundles = "bundles cannot be used in a private project, which has no version to raise";
 
 // Writes content as notch.toml in temp and loads it.
@@ -269,6 +270,21 @@ TEST(ProjectLoaderTest, LoadsTheTagPatternAsWritten) {
         EXPECT_EQ(project.tag_pattern, pattern);
         EXPECT_TRUE(project.sets_tag_pattern);
     }
+}
+
+TEST(ProjectLoaderTest, WithoutMainAProjectIsNotMain) {
+    const TempDir temp;
+
+    const Project project = loadContent(temp, kProjectTable);
+
+    EXPECT_FALSE(project.is_main);
+}
+
+TEST(ProjectLoaderTest, LoadsMainAsABoolean) {
+    const TempDir temp;
+
+    EXPECT_TRUE(loadContent(temp, std::string(kProjectTable) + "main = true\n").is_main);
+    EXPECT_FALSE(loadContent(temp, std::string(kProjectTable) + "main = false\n").is_main);
 }
 
 TEST(ProjectLoaderTest, AcceptsValidTargetNames) {
@@ -636,6 +652,32 @@ TEST(ProjectLoaderTest, RejectsInvalidTagPatternsAtTheValue) {
     }
 }
 
+TEST(ProjectLoaderTest, RejectsNonBooleanMainValuesAtTheValue) {
+    for (const std::string value : {"\"true\"", "1", "[true]"}) {
+        SCOPED_TRACE(value);
+        const TempDir temp;
+
+        const auto problems = problemsIn(temp, std::string(kProjectTable) + "main = " + value + "\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"4:8: main must be true or false"});
+    }
+}
+
+TEST(ProjectLoaderTest, ReportsMainBetweenTagAndBundlesWhenAllThreeAreWrong) {
+    const TempDir temp;
+
+    const auto problems = problemsIn(temp, std::string(kProjectTable) +
+                                                   "tag = \"core\"\n"
+                                                   "main = \"true\"\n"
+                                                   "bundles = 1\n");
+
+    EXPECT_EQ(problems, (std::vector<std::string>{
+                                "4:7: invalid tag 'core': expected a git tag name with {version} in it, such as core@{version}",
+                                "5:8: main must be true or false",
+                                "6:11: bundles must be a table",
+                        }));
+}
+
 // The relationships in [project]
 
 TEST(ProjectLoaderTest, RelationshipsThatAreNotATableAreAWrongType) {
@@ -792,6 +834,7 @@ TEST(ProjectLoaderTest, LoadsAPrivateProject) {
     EXPECT_EQ(project.version, "private");
     EXPECT_TRUE(project.isPrivate());
     EXPECT_FALSE(project.sets_tag_pattern);
+    EXPECT_FALSE(project.is_main);
     EXPECT_EQ(project.tag_pattern, "v{version}");
     EXPECT_TRUE(project.bundles.empty());
 }
@@ -826,6 +869,17 @@ TEST(ProjectLoaderTest, RejectsATagInAPrivateProjectAtTheKeyWhateverItsValue) {
         const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) + "tag = " + value + "\n");
 
         EXPECT_EQ(problems, std::vector<std::string>{"4:1: " + std::string(kPrivateTag)});
+    }
+}
+
+TEST(ProjectLoaderTest, RejectsMainInAPrivateProjectAtTheKeyWhateverItsValue) {
+    for (const std::string value : {"true", "false", "\"x\""}) {
+        SCOPED_TRACE(value);
+        const TempDir temp;
+
+        const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) + "main = " + value + "\n");
+
+        EXPECT_EQ(problems, std::vector<std::string>{"4:1: " + std::string(kPrivateMain)});
     }
 }
 
@@ -870,6 +924,7 @@ TEST(ProjectLoaderTest, ReportsTheProblemsOfAPrivateProjectWithTheOthersInTheFil
 
     const auto problems = problemsIn(temp, std::string(kPrivateProjectTable) +
                                                    "tag = \"core\"\n"
+                                                   "main = \"x\"\n"
                                                    "bundles = { api = \"1.2\" }\n"
                                                    "uses = { api = \"^1\", contracts = \"1\" }\n"
                                                    "[targets.build]\n"
@@ -877,11 +932,12 @@ TEST(ProjectLoaderTest, ReportsTheProblemsOfAPrivateProjectWithTheOthersInTheFil
 
     EXPECT_EQ(problems, (std::vector<std::string>{
                                 "4:1: " + std::string(kPrivateTag),
-                                "5:1: " + std::string(kPrivateBundles),
-                                "6:10: project 'api' is in both bundles and uses",
-                                "6:16: invalid major version '^1': expected a number such as 2",
-                                "6:22: project 'contracts' cannot use itself",
-                                "8:11: command must not be empty",
+                                "5:1: " + std::string(kPrivateMain),
+                                "6:1: " + std::string(kPrivateBundles),
+                                "7:10: project 'api' is in both bundles and uses",
+                                "7:16: invalid major version '^1': expected a number such as 2",
+                                "7:22: project 'contracts' cannot use itself",
+                                "9:11: command must not be empty",
                         }));
 }
 

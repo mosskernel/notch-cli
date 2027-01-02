@@ -1231,6 +1231,7 @@ struct ExpectedProject {
     std::string commits;    // the items of the JSON array
     std::string version = "0.2.0";
     std::string bump = "minor";
+    bool main = false;
     std::string bundles = "";  // the items of the JSON array
     std::optional<std::string> release_commit = std::nullopt;
     bool tagged = false;
@@ -1265,7 +1266,8 @@ std::string document(const std::vector<ExpectedProject> &projects) {
                  "\",\"previous_version\":\"0.1.0\",\"version\":\"" + project.version +
                  "\",\"bump\":\"" + project.bump +
                  "\",\"tag\":\"" + project.name + "@" + project.version +
-                 "\",\"changelog\":\"" + changelog +
+                 "\",\"main\":" + (project.main ? "true" : "false") +
+                 ",\"changelog\":\"" + changelog +
                  "\",\"commits\":[" + project.commits +
                  "],\"bundles\":[" + project.bundles +
                  "],\"release_commit\":" + (project.release_commit ? "\"" + *project.release_commit + "\"" : "null") +

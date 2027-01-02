@@ -56,7 +56,7 @@ ReportedProject coreProject() {
 
 // How coreProject is printed, without the brackets around it.
 constexpr std::string_view kCoreObject =
-        R"({"name":"core","folder":".","previous_version":"1.2.0","version":"1.2.1","bump":"patch","tag":"v1.2.1",)"
+        R"({"name":"core","folder":".","previous_version":"1.2.0","version":"1.2.1","bump":"patch","tag":"v1.2.1","main":false,)"
         R"("changelog":"text","commits":[],"bundles":[],"release_commit":null,"tagged":false})";
 
 std::string documentWith(std::string_view objects) {
@@ -104,7 +104,7 @@ TEST(VersionReportTest, PrintsEveryKeyOnOneLine) {
 
     EXPECT_EQ(printed({{project}}),
               R"({"projects":[{"name":"api","folder":"services/api","previous_version":"1.4.0","version":"1.5.0",)"
-              R"("bump":"minor","tag":"api@1.5.0",)"
+              R"("bump":"minor","tag":"api@1.5.0","main":false,)"
               R"("changelog":"## 1.5.0 (2026-12-27)\n\n### Features\n\n- **auth:** add tokens (1a2b3c4)\n\n)"
               R"(### Bundled projects\n\n- types 1.2.0 -> 1.3.0\n\n",)"
               R"("commits":[{"hash":"1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d","type":"feat","scope":"auth",)"
@@ -112,6 +112,13 @@ TEST(VersionReportTest, PrintsEveryKeyOnOneLine) {
               R"("bundles":[{"name":"types","previous_version":"1.2.0","version":"1.3.0"}],)"
               R"("release_commit":null,"tagged":false}]})"
               "\n");
+}
+
+TEST(VersionReportTest, PrintsAMarkedProjectAsMain) {
+    ReportedProject project = coreProject();
+    project.is_main = true;
+
+    EXPECT_EQ(printed({{project}}), documentWith(replaced(kCoreObject, R"("main":false)", R"("main":true)")));
 }
 
 TEST(VersionReportTest, AbsentScopeAndNoteAreNullAndPresentOnesStrings) {
@@ -195,7 +202,7 @@ TEST(VersionReportTest, EscapesEveryText) {
 
     EXPECT_EQ(printed({{project}}),
               R"({"projects":[{"name":"\"1","folder":"\"2","previous_version":"\"3","version":"\"4","bump":"patch",)"
-              R"("tag":"\"5","changelog":"\"6","commits":[{"hash":"\"7","type":"\"8","scope":"\"9","subject":"\"10",)"
+              R"("tag":"\"5","main":false,"changelog":"\"6","commits":[{"hash":"\"7","type":"\"8","scope":"\"9","subject":"\"10",)"
               R"("breaking":true,"breaking_note":"\"11"}],)"
               R"("bundles":[{"name":"\"12","previous_version":"\"13","version":"\"14"}],)"
               R"("release_commit":"\"15","tagged":false}]})"
@@ -290,6 +297,20 @@ TEST_F(ReportedProjectTest, HoldsTheProjectBeforeAnyRelease) {
                                     R"("commits":[{"hash":"aaa","type":"fix","scope":null,"subject":"close it",)"
                                     R"("breaking":false,"breaking_note":null}],)"
                                     R"("bundles":[{"name":"types","previous_version":"1.0.0","version":"1.0.1"}])")));
+}
+
+TEST_F(ReportedProjectTest, CopiesMainFromTheProject) {
+    Project project;
+    project.name = "core";
+    project.version = "1.2.0";
+    project.root = root_;
+    project.is_main = true;
+    const ScopedCurrentPath current(root_);
+
+    const ReportedProject reported = reportedProject(project, coreProject().pending);
+
+    EXPECT_TRUE(reported.is_main);
+    EXPECT_EQ(printed({{reported}}), documentWith(replaced(kCoreObject, R"("main":false)", R"("main":true)")));
 }
 
 TEST_F(ReportedProjectTest, FolderIsRelativeToTheCurrentFolder) {
